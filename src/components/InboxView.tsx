@@ -34,7 +34,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
     return issues
       .filter((i) => !readMap.get(i.id)?.dismissed)
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-      .slice(0, 30);
+      .slice(0, 40);
   }, [issues, readMap]);
 
   const [selectedId, setSelectedId] = useState<string | null>(() => inboxItems[0]?.id ?? null);
@@ -68,25 +68,24 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
   return (
     <div className="flex-1 flex h-full min-w-0 bg-[var(--bg-canvas)]">
-      {/* Left Inbox Stream */}
-      <div className="w-[340px] shrink-0 border-r border-[var(--border-subtle)] flex flex-col h-full">
-        <header className="h-[44px] px-4 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
+      {/* Left Inbox Stream (Screenshot 1 craft) */}
+      <div className="w-[348px] shrink-0 border-r border-[var(--border-subtle)] flex flex-col h-full">
+        <header className="h-[46px] px-4 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
-            <h1 className="text-[13.5px] font-semibold text-[var(--text-primary)]">Inbox</h1>
+            <h1 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-[-0.015em]">Inbox</h1>
             <span className="text-[12px] text-[var(--text-muted)] tabular-nums">{inboxItems.length}</span>
           </div>
           <button
             type="button"
             onClick={() => void handleMarkAllRead()}
             title="Mark all as read"
-            className="flex items-center gap-1 h-[24px] px-2 rounded-[5px] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
-            <CheckCheck className="w-3.5 h-3.5" />
-            <span>Mark all read</span>
+            <CheckCheck className="w-4 h-4" />
           </button>
         </header>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+        <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
           {inboxItems.length === 0 ? (
             <div className="py-16 px-6 text-center text-[13px] text-[var(--text-muted)] flex flex-col items-center gap-2">
               <InboxIcon className="w-6 h-6 opacity-50" />
@@ -100,49 +99,52 @@ export const InboxView: React.FC<InboxViewProps> = ({
                 <div
                   key={issue.id}
                   onClick={() => setSelectedId(issue.id)}
-                  className={`group px-3.5 py-2.5 cursor-pointer transition-colors flex items-start gap-2.5 ${
+                  className={`group px-2.5 py-2.5 rounded-[8px] cursor-pointer transition-colors flex items-center gap-3 ${
                     selected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
                   }`}
                 >
-                  <div className="relative mt-0.5 shrink-0">
-                    <UserAvatar user={issue.user} size={22} />
-                    {unread && (
-                      <span className="absolute -left-1 -top-0.5 w-2 h-2 rounded-full bg-[var(--accent)] ring-2 ring-[var(--bg-canvas)]" />
-                    )}
-                  </div>
+                  <UserAvatar user={issue.user} size={30} />
+
                   <div className="flex-1 min-w-0 space-y-0.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono-tabular text-[11px] text-[var(--text-muted)] truncate">
-                        {issue.repoFullName.split('/')[1]} #{issue.number}
-                      </span>
-                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
-                        {formatRelativeDate(issue.updated_at)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <StatusIcon status={getIssueWorkflowStatus(issue)} size={12} className="shrink-0" />
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {unread && <span className="w-[6px] h-[6px] rounded-full bg-[var(--accent)] shrink-0" />}
                       <span
-                        className={`text-[12.5px] truncate ${
+                        className={`text-[13px] truncate ${
                           unread ? 'font-medium text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
                         }`}
                       >
+                        <span className="font-mono-tabular text-[var(--text-muted)] mr-1.5">
+                          #{issue.number}
+                        </span>
                         {issue.title}
                       </span>
                     </div>
-                    <div className="text-[11.5px] text-[var(--text-muted)] truncate">
+                    <div className="text-[12px] text-[var(--text-muted)] truncate">
                       {issue.commentsCount > 0
-                        ? `${issue.commentsCount} comment${issue.commentsCount === 1 ? '' : 's'} · updated by ${issue.user.login}`
-                        : `Opened by ${issue.user.login}`}
+                        ? `${issue.user.name ?? issue.user.login} · ${issue.commentsCount} comment${issue.commentsCount === 1 ? '' : 's'}`
+                        : `Opened by ${issue.user.name ?? issue.user.login}`}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => void handleDismiss(issue.id, e)}
-                    title="Dismiss from inbox"
-                    className="opacity-0 group-hover:opacity-100 w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                  </button>
+
+                  {/* Right Stacked Status + Timestamp (or hover Dismiss) */}
+                  <div className="flex flex-col items-end justify-center gap-1 shrink-0 min-w-[30px]">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={(e) => void handleDismiss(issue.id, e)}
+                        title="Archive from inbox"
+                        className="hidden group-hover:flex w-5 h-5 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface)] cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                      <span className="group-hover:hidden">
+                        <StatusIcon status={getIssueWorkflowStatus(issue)} size={14} />
+                      </span>
+                    </div>
+                    <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                      {formatRelativeDate(issue.updated_at)}
+                    </span>
+                  </div>
                 </div>
               );
             })

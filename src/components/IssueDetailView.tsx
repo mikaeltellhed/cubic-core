@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
@@ -10,15 +10,15 @@ import {
   Diamond,
   Edit3,
   ExternalLink,
-  FolderGit2,
   GitCommit,
   Link2,
   Lock,
   Pencil,
-  Plus,
   Quote,
+  Tag,
   Trash2,
   Unlock,
+  UserCircle2,
 } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine } from '../services/syncEngine';
@@ -42,7 +42,7 @@ import {
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { formatDueDate, formatFullDate, formatRelativeDate } from '../utils/time';
-import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
+import { PriorityIcon, ProgressRing, StatusIcon, UserAvatar } from './Icons';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ReactionBar } from './ReactionBar';
 import { SelectMenu } from './SelectMenu';
@@ -107,10 +107,81 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(null);
 
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [priorityMenuOpen, setPriorityMenuOpen] = useState(false);
+  const [milestoneMenuOpen, setMilestoneMenuOpen] = useState(false);
   const [lockMenuOpen, setLockMenuOpen] = useState(false);
   const [labelPickerOpen, setLabelPickerOpen] = useState(false);
   const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
   const [labelSearch, setLabelSearch] = useState('');
+  const [assigneeSearch, setAssigneeSearch] = useState('');
+
+  const assigneeMenuRef = useRef<HTMLDivElement>(null);
+  const labelMenuRef = useRef<HTMLDivElement>(null);
+  const lockMenuRef = useRef<HTMLDivElement>(null);
+
+  // Close custom sidebar popovers on outside click / Escape
+  useEffect(() => {
+    if (!assigneePickerOpen && !labelPickerOpen && !lockMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (assigneePickerOpen && !assigneeMenuRef.current?.contains(t)) setAssigneePickerOpen(false);
+      if (labelPickerOpen && !labelMenuRef.current?.contains(t)) setLabelPickerOpen(false);
+      if (lockMenuOpen && !lockMenuRef.current?.contains(t)) setLockMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAssigneePickerOpen(false);
+        setLabelPickerOpen(false);
+        setLockMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [assigneePickerOpen, labelPickerOpen, lockMenuOpen]);
+
+  // Quick property shortcuts inside Issue Detail (S, P, A, L, M)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 's') {
+        e.preventDefault();
+        setStatusMenuOpen(true);
+      } else if (k === 'p') {
+        e.preventDefault();
+        setPriorityMenuOpen(true);
+      } else if (k === 'a') {
+        e.preventDefault();
+        setAssigneeSearch('');
+        setAssigneePickerOpen(true);
+      } else if (k === 'l') {
+        e.preventDefault();
+        setLabelSearch('');
+        setLabelPickerOpen(true);
+      } else if (k === 'm') {
+        e.preventDefault();
+        setMilestoneMenuOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Prefetch details silently when opening an issue + mark as read in inbox
   useEffect(() => {
@@ -260,69 +331,52 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     setTimeout(() => setCopiedLink(false), 1600);
   };
 
+  const handleCopyId = () => {
+    void navigator.clipboard?.writeText(`#${issue.number}`);
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 1600);
+  };
+
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      {/* Top Breadcrumb Bar */}
-      <header className="h-[44px] px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+      {/* Top Breadcrumb Bar (matching reference: ID + truncated title) */}
+      <header className="h-[46px] px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onBack}
             title="Back to issues (Esc)"
-            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-          <div className="flex items-center gap-1.5 text-[12.5px] min-w-0">
-            <FolderGit2 className="w-3.5 h-3.5 text-[var(--accent-fg)] shrink-0" />
-            <span className="text-[var(--text-secondary)] truncate">{repoShort}</span>
-            <span className="text-[var(--text-muted)]">›</span>
-            <span className="font-mono-tabular text-[var(--text-primary)] font-medium">
-              {issue.number > 0 ? `#${issue.number}` : 'NEW'}
+          <div className="flex items-center gap-2 text-[13px] min-w-0">
+            <span className="font-mono-tabular text-[var(--text-muted)] shrink-0">
+              {repoShort} {issue.number > 0 ? `#${issue.number}` : 'NEW'}
             </span>
+            <span className="text-[var(--text-primary)] font-medium truncate">{issue.title}</span>
           </div>
 
           {issue.syncStatus === 'error' && (
             <span
               title={issue.lastSyncError}
-              className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--danger-soft)] text-[var(--danger)]"
+              className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--danger-soft)] text-[var(--danger)] shrink-0"
             >
               Sync error
             </span>
           )}
           {issue.locked && (
-            <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
               <Lock className="w-2.5 h-2.5" />
-              Locked ({issue.active_lock_reason ?? 'restricted'})
+              Locked
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleCopyUrl}
-            title="Copy GitHub issue URL"
-            className="h-[26px] px-2 flex items-center gap-1 rounded-[5px] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            {copiedLink ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Link2 className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{copiedLink ? 'Copied' : 'Copy link'}</span>
-          </button>
-
-          <a
-            href={issue.html_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Open on GitHub"
-            className="h-[26px] px-2 flex items-center gap-1 rounded-[5px] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">GitHub</span>
-          </a>
-
           {currentIdx >= 0 && (
-            <div className="flex items-center gap-1 pl-2 ml-1 border-l border-[var(--border-subtle)]">
+            <div className="flex items-center gap-1">
               <span className="text-[12px] text-[var(--text-muted)] tabular-nums mr-1">
                 {currentIdx + 1} / {orderedIssueIds.length}
               </span>
@@ -331,7 +385,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                 disabled={!prevId}
                 onClick={() => prevId && onOpenIssue(prevId)}
                 title="Previous issue"
-                className="w-6 h-6 flex items-center justify-center rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                className="w-7 h-7 flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
               >
                 <ChevronUp className="w-3.5 h-3.5" />
               </button>
@@ -340,7 +394,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                 disabled={!nextId}
                 onClick={() => nextId && onOpenIssue(nextId)}
                 title="Next issue"
-                className="w-6 h-6 flex items-center justify-center rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35 cursor-pointer"
+                className="w-7 h-7 flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
               >
                 <ChevronDown className="w-3.5 h-3.5" />
               </button>
@@ -376,7 +430,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                     setEditingTitle(true);
                   }}
                   title="Click to edit title"
-                  className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] leading-snug cursor-text hover:bg-[var(--bg-hover)] rounded-[6px] -mx-2 px-2 py-0.5 transition-colors"
+                  className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] leading-[1.26] cursor-text hover:bg-[var(--bg-hover)] rounded-[7px] -mx-2 px-2 py-0.5 transition-colors"
                 >
                   {issue.title}
                 </h1>
@@ -769,150 +823,205 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
         </main>
 
         {/* Right Properties Sidebar */}
-        <aside className="w-[264px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-y-auto p-4 space-y-5 hidden md:block">
-          {/* Header */}
-          <div className="flex items-center justify-between">
-            <span className="text-[12px] font-medium text-[var(--text-muted)]">Properties</span>
+        <aside className="w-[268px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-y-auto px-5 py-4 space-y-6 hidden md:block">
+          {/* Top Quick Action Pills (Copy URL, Copy #ID, Open on GitHub) */}
+          <div className="flex items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={handleCopyUrl}
-              title="Copy issue URL"
-              className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              title="Copy GitHub issue URL"
+              className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedLink ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Link2 className="w-3.5 h-3.5" />}
             </button>
+            <button
+              type="button"
+              onClick={handleCopyId}
+              title="Copy issue number"
+              className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              {copiedId ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5" />}
+            </button>
+            <a
+              href={issue.html_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open on GitHub"
+              className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           </div>
 
-          {/* Primary Properties */}
-          <div className="space-y-1">
-            {/* Workflow Status */}
-            <SelectMenu
-              ariaLabel="Issue status"
-              variant="ghost"
-              align="right"
-              menuWidth={210}
-              value={status}
-              onChange={(next) => void syncEngine.updateIssueLocal(issue.id, { workflowStatus: next })}
-              options={WORKFLOW_STATUS_ORDER.map((s) => ({
-                value: s,
-                label: WORKFLOW_STATUS_META[s].label,
-                icon: <StatusIcon status={s} size={14} />,
-              }))}
-            />
+          {/* Primary Properties (clean borderless rows, no chevrons) */}
+          <div className="space-y-2">
+            <div className="text-[12px] font-medium text-[var(--text-muted)]">Properties</div>
+            <div className="space-y-0.5">
+              {/* Workflow Status */}
+              <SelectMenu
+                ariaLabel="Issue status"
+                searchPlaceholder="Change status…"
+                shortcutKey="S"
+                showIndexShortcuts
+                showChevron={false}
+                variant="ghost"
+                align="right"
+                menuWidth={232}
+                open={statusMenuOpen}
+                onOpenChange={setStatusMenuOpen}
+                value={status}
+                onChange={(next) => void syncEngine.updateIssueLocal(issue.id, { workflowStatus: next })}
+                options={WORKFLOW_STATUS_ORDER.map((s) => ({
+                  value: s,
+                  label: WORKFLOW_STATUS_META[s].label,
+                  icon: <StatusIcon status={s} size={15} />,
+                }))}
+              />
 
-            {/* Priority */}
-            <SelectMenu
-              ariaLabel="Issue priority"
-              variant="ghost"
-              align="right"
-              menuWidth={200}
-              value={String(priority)}
-              onChange={(next) =>
-                void syncEngine.updateIssueLocal(issue.id, {
-                  priority: Number(next) as PriorityLevel,
-                })
-              }
-              options={PRIORITY_ORDER.map((p) => ({
-                value: String(p),
-                label: p === 0 ? 'Set priority' : PRIORITY_META[p].label,
-                icon: <PriorityIcon priority={p} size={14} />,
-                muted: p === 0,
-              }))}
-            />
+              {/* Priority */}
+              <SelectMenu
+                ariaLabel="Issue priority"
+                searchPlaceholder="Set priority…"
+                shortcutKey="P"
+                showIndexShortcuts
+                showChevron={false}
+                variant="ghost"
+                align="right"
+                menuWidth={224}
+                open={priorityMenuOpen}
+                onOpenChange={setPriorityMenuOpen}
+                value={String(priority)}
+                onChange={(next) =>
+                  void syncEngine.updateIssueLocal(issue.id, {
+                    priority: Number(next) as PriorityLevel,
+                  })
+                }
+                options={PRIORITY_ORDER.map((p) => ({
+                  value: String(p),
+                  label: p === 0 ? 'Set priority' : PRIORITY_META[p].label,
+                  icon: <PriorityIcon priority={p} size={15} />,
+                  muted: p === 0,
+                }))}
+              />
 
-            {/* Assignees (Multi-select) */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setAssigneePickerOpen((v) => !v)}
-                className="w-full flex items-center gap-2.5 min-h-[30px] py-1 px-2 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] text-left cursor-pointer"
-              >
-                {issue.assignees.length > 0 ? (
-                  <div className="flex flex-col gap-1.5 flex-1">
-                    {issue.assignees.map((a) => (
-                      <span key={a.login} className="flex items-center gap-2 text-[13px] text-[var(--text-primary)]">
-                        <UserAvatar user={a} size={18} />
-                        <span className="truncate">{a.name ?? a.login}</span>
-                      </span>
-                    ))}
-                  </div>
-                ) : (
-                  <span className="text-[13px] text-[var(--text-muted)]">Assign…</span>
-                )}
-              </button>
-
-              {assigneePickerOpen && (
-                <div className="cubic-popover absolute right-0 top-[calc(100%+4px)] z-40 w-[228px] max-h-[240px] overflow-y-auto py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
-                  <div className="px-2.5 py-1 text-[11px] text-[var(--text-muted)] flex justify-between">
-                    <span>Assignees</span>
-                    <button
-                      type="button"
-                      onClick={() => setAssigneePickerOpen(false)}
-                      className="hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      Done
-                    </button>
-                  </div>
-                  {collaborators.map((u) => {
-                    const assigned = issue.assignees.some((a) => a.login === u.login);
-                    return (
-                      <button
-                        key={u.login}
-                        type="button"
-                        onClick={() => handleToggleAssignee(u)}
-                        className="w-full flex items-center justify-between px-2.5 h-[30px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 truncate">
-                          <UserAvatar user={u} size={16} />
-                          <span className="truncate">{u.name ?? u.login}</span>
-                        </span>
-                        {assigned && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="border-t border-[var(--border-subtle)]" />
-
-          {/* Labels Section */}
-          <div className="space-y-2 relative">
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[var(--text-muted)]">Labels</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setLabelSearch('');
-                  setLabelPickerOpen((v) => !v);
-                }}
-                aria-label="Add label"
-                className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {displayLabels.length === 0 && (
+              {/* Assignees (Command-style popup with search & A keycap) */}
+              <div ref={assigneeMenuRef} className="relative">
                 <button
                   type="button"
-                  onClick={() => setLabelPickerOpen(true)}
-                  className="text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+                  onClick={() => {
+                    setAssigneeSearch('');
+                    setAssigneePickerOpen((v) => !v);
+                  }}
+                  className={`w-full flex items-center gap-2.5 min-h-[32px] py-1 px-2.5 -mx-2.5 rounded-[7px] hover:bg-[var(--bg-hover)] text-left cursor-pointer transition-colors ${
+                    assigneePickerOpen ? 'bg-[var(--bg-hover)]' : ''
+                  }`}
                 >
-                  Add label…
+                  {issue.assignees.length > 0 ? (
+                    <div className="flex flex-col gap-1.5 flex-1">
+                      {issue.assignees.map((a) => (
+                        <span key={a.login} className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+                          <UserAvatar user={a} size={18} />
+                          <span className="truncate">{a.name ?? a.login}</span>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
+                      <UserCircle2 className="w-[15px] h-[15px]" />
+                      <span>Assign…</span>
+                    </span>
+                  )}
                 </button>
-              )}
+
+                {assigneePickerOpen && (
+                  <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[252px] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
+                    <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
+                      <input
+                        type="text"
+                        autoFocus
+                        value={assigneeSearch}
+                        onChange={(e) => setAssigneeSearch(e.target.value)}
+                        placeholder="Assign to…"
+                        className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                      />
+                      <kbd className="kbd-key">A</kbd>
+                    </div>
+                    <div className="p-1.5 max-h-[260px] overflow-y-auto space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void syncEngine.updateIssueLocal(issue.id, { assignees: [] });
+                          setAssigneePickerOpen(false);
+                        }}
+                        className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <UserCircle2 className="w-4 h-4 text-[var(--text-muted)]" />
+                          <span>No assignee</span>
+                        </span>
+                        <span className="flex items-center gap-2">
+                          {issue.assignees.length === 0 && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                          <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)]">0</span>
+                        </span>
+                      </button>
+
+                      {collaborators.length > 0 && (
+                        <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-[var(--text-muted)]">
+                          Collaborators
+                        </div>
+                      )}
+
+                      {collaborators
+                        .filter(
+                          (u) =>
+                            !assigneeSearch.trim() ||
+                            (u.name ?? u.login).toLowerCase().includes(assigneeSearch.trim().toLowerCase())
+                        )
+                        .map((u, idx) => {
+                          const assigned = issue.assignees.some((a) => a.login === u.login);
+                          return (
+                            <button
+                              key={u.login}
+                              type="button"
+                              onClick={() => handleToggleAssignee(u)}
+                              className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2.5 truncate">
+                                <UserAvatar user={u} size={18} />
+                                <span className="truncate">{u.name ?? u.login}</span>
+                              </span>
+                              <span className="flex items-center gap-2 shrink-0">
+                                {assigned && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                                {idx < 9 && (
+                                  <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)]">
+                                    {idx + 1}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Labels Section (Screenshot 5 style) */}
+          <div ref={labelMenuRef} className="space-y-2.5 relative">
+            <span className="text-[12px] font-medium text-[var(--text-muted)] block">Labels</span>
+
+            <div className="flex flex-wrap gap-1.5">
               {displayLabels.map((name) => {
                 const meta = repoLabels.find((l) => l.name.toLowerCase() === name.toLowerCase());
                 return (
                   <span
                     key={name}
-                    className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-primary)]"
+                    className="inline-flex items-center gap-1.5 h-[25px] px-2.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)]"
                   >
                     <span
-                      className="w-[6px] h-[6px] rounded-full"
+                      className="w-[6.5px] h-[6.5px] rounded-full"
                       style={{ backgroundColor: `#${meta?.color ?? '6e7bf2'}` }}
                     />
                     <span>{name}</span>
@@ -927,61 +1036,75 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   </span>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLabelSearch('');
+                  setLabelPickerOpen((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1.5 h-[28px] px-2.5 -ml-0.5 rounded-full text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  labelPickerOpen ? 'bg-[var(--bg-active)] text-[var(--text-primary)]' : ''
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                <span>Add label</span>
+              </button>
             </div>
 
             {labelPickerOpen && (
-              <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-40 w-[236px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
-                <input
-                  type="text"
-                  autoFocus
-                  value={labelSearch}
-                  onChange={(e) => setLabelSearch(e.target.value)}
-                  placeholder="Filter labels..."
-                  className="w-full h-[32px] px-2.5 bg-transparent border-b border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] outline-none"
-                />
-                <div className="max-h-[200px] overflow-y-auto py-1">
-                  {filteredRepoLabels.map((l) => {
-                    const active = issue.labels.includes(l.name);
-                    return (
-                      <button
-                        key={l.id}
-                        type="button"
-                        onClick={() => handleToggleLabel(l.name)}
-                        className="w-full flex items-center justify-between px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 truncate">
-                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: `#${l.color}` }} />
-                          <span className="truncate">{l.name}</span>
-                        </span>
-                        {active && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
-                      </button>
-                    );
-                  })}
+              <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[252px] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
+                <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={labelSearch}
+                    onChange={(e) => setLabelSearch(e.target.value)}
+                    placeholder="Add labels…"
+                    className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                  />
+                  <kbd className="kbd-key">L</kbd>
                 </div>
-                <div className="px-2.5 py-1.5 border-t border-[var(--border-subtle)] text-right">
-                  <button
-                    type="button"
-                    onClick={() => setLabelPickerOpen(false)}
-                    className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Done
-                  </button>
+                <div className="p-1.5 max-h-[250px] overflow-y-auto space-y-0.5">
+                  {filteredRepoLabels.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">No labels found</div>
+                  ) : (
+                    filteredRepoLabels.map((l) => {
+                      const active = issue.labels.includes(l.name);
+                      return (
+                        <button
+                          key={l.id}
+                          type="button"
+                          onClick={() => handleToggleLabel(l.name)}
+                          className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5 truncate">
+                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: `#${l.color}` }} />
+                            <span className="truncate">{l.name}</span>
+                          </span>
+                          {active && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             )}
           </div>
-
-          <div className="border-t border-[var(--border-subtle)]" />
 
           {/* Milestone Section */}
           <div className="space-y-2">
             <span className="text-[12px] font-medium text-[var(--text-muted)] block">Milestone</span>
             <SelectMenu
               ariaLabel="Milestone"
+              searchPlaceholder="Set milestone…"
+              shortcutKey="M"
+              showChevron={false}
               variant="ghost"
               align="right"
-              menuWidth={228}
-              searchable={repoMilestones.length > 5}
+              menuWidth={240}
+              open={milestoneMenuOpen}
+              onOpenChange={setMilestoneMenuOpen}
               value={issue.milestoneNumber ? String(issue.milestoneNumber) : ''}
               onChange={(next) =>
                 void syncEngine.updateIssueLocal(issue.id, {
@@ -991,7 +1114,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               options={[
                 {
                   value: '',
-                  label: 'No milestone',
+                  label: 'Add to milestone',
                   icon: <Diamond className="w-3.5 h-3.5 text-[var(--text-muted)]" />,
                   muted: true,
                 },
@@ -1003,7 +1126,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               ]}
             />
             {activeMilestone && (
-              <div className="space-y-1 pl-0.5">
+              <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)] pt-0.5">
                 {(() => {
                   const list = milestoneIssues ?? [];
                   const openCount = list.length > 0 ? list.filter((i) => i.state === 'open').length : activeMilestone.open_issues;
@@ -1013,15 +1136,13 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   const due = formatDueDate(activeMilestone.due_on);
                   return (
                     <>
-                      <div className="h-1.5 w-full rounded-full bg-[var(--bg-surface)] overflow-hidden">
-                        <div className="h-full bg-[var(--accent)]" style={{ width: `${pct}%` }} />
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span className="inline-flex items-center gap-1.5 tabular-nums">
+                        <ProgressRing percent={pct} size={14} />
                         <span>{pct}% complete</span>
-                        {due && (
-                          <span className={due.overdue ? 'text-[var(--danger)]' : ''}>Due {due.text}</span>
-                        )}
-                      </div>
+                      </span>
+                      {due && (
+                        <span className={due.overdue ? 'text-[var(--danger)]' : ''}>Due {due.text}</span>
+                      )}
                     </>
                   );
                 })()}
@@ -1029,16 +1150,14 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
             )}
           </div>
 
-          <div className="border-t border-[var(--border-subtle)]" />
-
           {/* GitHub Conversation Controls */}
-          <div className="space-y-2 relative">
+          <div ref={lockMenuRef} className="space-y-2 pt-2 border-t border-[var(--border-subtle)] relative">
             <span className="text-[12px] font-medium text-[var(--text-muted)] block">Conversation</span>
             {issue.locked ? (
               <button
                 type="button"
                 onClick={() => void syncEngine.toggleIssueLockLocal(issue.id, false)}
-                className="w-full flex items-center gap-2 h-[28px] px-2 -mx-2 rounded-[6px] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                className="w-full flex items-center gap-2 h-[30px] px-2.5 -mx-2.5 rounded-[7px] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
                 <Unlock className="w-3.5 h-3.5" />
                 <span>Unlock conversation</span>
@@ -1048,14 +1167,14 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setLockMenuOpen((v) => !v)}
-                  className="w-full flex items-center gap-2 h-[28px] px-2 -mx-2 rounded-[6px] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  className="w-full flex items-center gap-2 h-[30px] px-2.5 -mx-2.5 rounded-[7px] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                 >
                   <Lock className="w-3.5 h-3.5" />
                   <span>Lock conversation…</span>
                 </button>
                 {lockMenuOpen && (
-                  <div className="cubic-popover mt-1 py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
-                    <div className="px-2.5 py-1 text-[11px] text-[var(--text-muted)]">Lock reason</div>
+                  <div className="cubic-popover mt-1 p-1.5 rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] space-y-0.5">
+                    <div className="px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)]">Lock reason</div>
                     {LOCK_REASONS.map((r) => (
                       <button
                         key={r.value}
@@ -1064,7 +1183,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                           setLockMenuOpen(false);
                           void syncEngine.toggleIssueLockLocal(issue.id, true, r.value);
                         }}
-                        className="w-full text-left px-2.5 h-[27px] text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        className="w-full text-left px-2.5 h-[30px] rounded-[7px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
                         {r.label}
                       </button>
@@ -1074,7 +1193,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               </div>
             )}
 
-            <div className="pt-2 space-y-1 text-[11.5px] text-[var(--text-muted)]">
+            <div className="pt-2 space-y-1.5 text-[11.5px] text-[var(--text-muted)]">
               <div className="flex justify-between">
                 <span>GitHub state</span>
                 <span className="text-[var(--text-secondary)]">
@@ -1107,8 +1226,10 @@ const TimelineEventRow: React.FC<{
 }> = ({ event, onClickIssueRef }) => {
   const actorName = event.actor.name ?? event.actor.login;
 
-  let detail: React.ReactNode = <span>{event.event}</span>;
-  if (event.event === 'labeled' && event.label) {
+  let detail: React.ReactNode = <span>{event.event.replace(/_/g, ' ')}</span>;
+  if (event.event === 'comment_deleted') {
+    detail = <span>deleted a comment</span>;
+  } else if (event.event === 'labeled' && event.label) {
     detail = (
       <span className="inline-flex items-center gap-1.5 flex-wrap">
         added label

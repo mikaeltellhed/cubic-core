@@ -13,6 +13,7 @@ const GROUPS = [
     items: [
       { keys: ['⌘', 'K'], label: 'Open command palette & fuzzy search' },
       { keys: ['C'], label: 'Create new issue' },
+      { keys: ['F'], label: 'Add filter' },
       { keys: ['/'], label: 'Focus issue filter search' },
       { keys: ['V'], label: 'Toggle List / Board layout' },
       { keys: ['?'], label: 'Show keyboard shortcuts' },

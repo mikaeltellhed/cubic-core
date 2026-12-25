@@ -37,6 +37,7 @@ export function App() {
   const [createDefaultStatus, setCreateDefaultStatus] = useState<WorkflowStatus>('todo');
   const [connectOpen, setConnectOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [syncRuntime, setSyncRuntime] = useState(() => syncEngine.getState());
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -401,6 +402,12 @@ export function App() {
         return;
       }
 
+      if (key === 'f' && !openIssueId && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setFilterMenuOpen(true);
+        return;
+      }
+
       if (e.key === 'Escape') {
         if (openIssueId) {
           setOpenIssueId(null);
@@ -584,6 +591,8 @@ export function App() {
               isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
               searchInputRef={searchInputRef}
               onSaveView={(name) => void handleSaveView(name)}
+              filterMenuOpen={filterMenuOpen}
+              onFilterMenuOpenChange={setFilterMenuOpen}
             />
           )}
         </div>

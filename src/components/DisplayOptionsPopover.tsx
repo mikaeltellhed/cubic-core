@@ -49,18 +49,19 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
+        title="Display options"
+        aria-label="Display options"
+        className={`w-[29px] h-[29px] flex items-center justify-center rounded-full border transition-colors cursor-pointer ${
           open
-            ? 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)]'
-            : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
+            ? 'bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
+            : 'bg-transparent border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
         }`}
       >
         <SlidersHorizontal className="w-3.5 h-3.5" />
-        <span>Display</span>
       </button>
 
       {open && (
-        <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-40 w-[300px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-3 space-y-3">
+        <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[304px] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-3.5 space-y-3">
           {/* Layout 2-up Segmented Toggle */}
           <div className="grid grid-cols-2 gap-1.5">
             <button

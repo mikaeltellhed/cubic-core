@@ -3,6 +3,7 @@ import { Calendar, CheckCircle2, Diamond, FolderGit2, Plus, RotateCcw, Trash2 } 
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubMilestone, RepoRecord } from '../types/github';
 import { formatDueDate } from '../utils/time';
+import { ProgressRing } from './Icons';
 import { SelectMenu } from './SelectMenu';
 
 interface MilestonesViewProps {
@@ -49,42 +50,43 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
 
   return (
     <div className="flex-1 flex flex-col h-full bg-[var(--bg-canvas)] min-w-0">
-      <header className="h-[46px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3">
-          <h1 className="text-[14px] font-semibold text-[var(--text-primary)]">Milestones</h1>
-          <div className="flex items-center gap-1">
-            {(['open', 'closed', 'all'] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setStateFilter(tab)}
-                className={`h-[24px] px-2.5 rounded-[5px] text-[12px] capitalize cursor-pointer ${
-                  stateFilter === tab
-                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
-          </div>
-        </div>
+      {/* Row 1: Minimal Title + "+ New milestone" */}
+      <header className="h-[44px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+        <h1 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-[-0.015em]">Milestones</h1>
 
         <button
           type="button"
           onClick={() => setShowCreate((v) => !v)}
-          className="flex items-center gap-1.5 h-[26px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer"
+          className="h-[28px] px-2.5 rounded-[7px] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>New milestone</span>
         </button>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-5 space-y-3">
+      {/* Row 2: Capsule Pill Tabs */}
+      <div className="h-[44px] px-5 flex items-center gap-1 shrink-0">
+        {(['open', 'closed', 'all'] as const).map((tab) => (
+          <button
+            key={tab}
+            type="button"
+            onClick={() => setStateFilter(tab)}
+            className={`h-[29px] px-3 rounded-full text-[12.5px] font-medium capitalize transition-colors cursor-pointer ${
+              stateFilter === tab
+                ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            {tab === 'all' ? 'All milestones' : tab}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
         {showCreate && (
           <form
             onSubmit={(e) => void handleCreate(e)}
-            className="p-4 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-default)] space-y-3"
+            className="mx-5 mb-4 p-4 rounded-[10px] bg-[var(--bg-surface)] border border-[var(--border-default)] space-y-3"
           >
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input
@@ -94,13 +96,13 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Milestone title (e.g. v1.2 Release)"
-                className="h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
+                className="h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
               />
               <input
                 type="date"
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
-                className="h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
+                className="h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
               />
               {repos.length > 1 && (
                 <SelectMenu
@@ -120,9 +122,9 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Milestone goals and scope..."
+              placeholder="Milestone goals and scope…"
               rows={2}
-              className="w-full p-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none resize-none"
+              className="w-full p-2.5 rounded-[7px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none resize-none"
             />
             <div className="flex justify-end gap-2">
               <button
@@ -147,109 +149,124 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
             No {stateFilter === 'all' ? '' : stateFilter} milestones found.
           </div>
         ) : (
-          scoped.map((m) => {
-            const msIssues = issues.filter(
-              (i) => i.repoFullName === m.repoFullName && i.milestoneNumber === m.number
-            );
-            const openCount = msIssues.length > 0 ? msIssues.filter((i) => i.state === 'open').length : m.open_issues;
-            const closedCount =
-              msIssues.length > 0 ? msIssues.filter((i) => i.state === 'closed').length : m.closed_issues;
-            const total = openCount + closedCount;
-            const pct = total > 0 ? Math.round((closedCount / total) * 100) : 0;
-            const due = formatDueDate(m.due_on);
+          <div className="w-full">
+            {/* Table Column Headers (Screenshot 6 style) */}
+            <div className="grid grid-cols-[minmax(220px,1fr)_130px_90px_110px_76px] items-center h-[32px] px-5 border-b border-[var(--border-subtle)] text-[12px] text-[var(--text-muted)]">
+              <span>Name</span>
+              <span>Target date</span>
+              <span className="text-right">Issues</span>
+              <span className="pl-5">Progress</span>
+              <span />
+            </div>
 
-            return (
-              <div
-                key={m.id}
-                className="p-4 rounded-[8px] bg-[var(--bg-surface)]/75 border border-[var(--border-subtle)] hover:border-[var(--border-default)] transition-colors space-y-3"
-              >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <Diamond className="w-3.5 h-3.5 text-[var(--accent-fg)] shrink-0" />
+            {/* Table Rows */}
+            <div>
+              {scoped.map((m) => {
+                const msIssues = issues.filter(
+                  (i) => i.repoFullName === m.repoFullName && i.milestoneNumber === m.number
+                );
+                const openCount =
+                  msIssues.length > 0 ? msIssues.filter((i) => i.state === 'open').length : m.open_issues;
+                const closedCount =
+                  msIssues.length > 0 ? msIssues.filter((i) => i.state === 'closed').length : m.closed_issues;
+                const total = openCount + closedCount;
+                const pct = total > 0 ? Math.round((closedCount / total) * 100) : 0;
+                const due = formatDueDate(m.due_on);
+
+                return (
+                  <div
+                    key={m.id}
+                    onClick={() => onFilterByMilestone(m.number)}
+                    className="group grid grid-cols-[minmax(220px,1fr)_130px_90px_110px_76px] items-center h-[48px] px-5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    {/* Name */}
+                    <div className="flex items-center gap-2.5 min-w-0 pr-4">
+                      <Diamond className="w-4 h-4 text-[var(--accent-fg)] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[13.5px] font-medium text-[var(--text-primary)] truncate">
+                            {m.title}
+                          </span>
+                          {repos.length > 1 && (
+                            <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                              {m.repoFullName.split('/')[1]}
+                            </span>
+                          )}
+                        </div>
+                        {m.description && (
+                          <div className="text-[11.5px] text-[var(--text-muted)] truncate">{m.description}</div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Target Date */}
+                    <div className="text-[12.5px] tabular-nums">
+                      {due ? (
+                        <span
+                          className={`inline-flex items-center gap-1.5 ${
+                            due.overdue && m.state === 'open'
+                              ? 'text-[var(--danger)]'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <Calendar className="w-3.5 h-3.5 shrink-0" />
+                          <span>{due.text}</span>
+                        </span>
+                      ) : (
+                        <span className="text-[var(--text-faint)]">—</span>
+                      )}
+                    </div>
+
+                    {/* Issues Count */}
+                    <div className="text-right text-[13px] text-[var(--text-primary)] tabular-nums">
+                      {total}
+                    </div>
+
+                    {/* Radial Progress Ring + % */}
+                    <div className="pl-5 flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)] tabular-nums">
+                      <ProgressRing
+                        percent={pct}
+                        size={15}
+                        color={pct === 100 ? 'var(--success)' : 'var(--status-triage)'}
+                      />
+                      <span>{pct}%</span>
+                    </div>
+
+                    {/* Hover Actions */}
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                    >
                       <button
                         type="button"
-                        onClick={() => onFilterByMilestone(m.number)}
-                        className="text-[14px] font-semibold text-[var(--text-primary)] hover:underline text-left cursor-pointer"
+                        onClick={() =>
+                          void syncEngine.updateMilestoneLocal(m.id, {
+                            state: m.state === 'open' ? 'closed' : 'open',
+                          })
+                        }
+                        title={m.state === 'open' ? 'Close milestone' : 'Reopen milestone'}
+                        className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer"
                       >
-                        {m.title}
+                        {m.state === 'open' ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        )}
                       </button>
-                      <span className="text-[11px] font-mono-tabular px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)]">
-                        {m.repoFullName.split('/')[1]}
-                      </span>
-                      {m.state === 'closed' && (
-                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-fg)]">
-                          Closed
-                        </span>
-                      )}
-                    </div>
-                    {m.description && (
-                      <p className="text-[12.5px] text-[var(--text-secondary)]">{m.description}</p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void syncEngine.updateMilestoneLocal(m.id, {
-                          state: m.state === 'open' ? 'closed' : 'open',
-                        })
-                      }
-                      title={m.state === 'open' ? 'Close milestone' : 'Reopen milestone'}
-                      className="h-[26px] px-2.5 flex items-center gap-1 rounded-[5px] bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      {m.state === 'open' ? (
-                        <>
-                          <CheckCircle2 className="w-3 h-3" />
-                          <span>Close</span>
-                        </>
-                      ) : (
-                        <>
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Reopen</span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void syncEngine.deleteMilestoneLocal(m.id)}
-                      title="Delete milestone"
-                      className="w-[26px] h-[26px] flex items-center justify-center rounded-[5px] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="h-[6px] w-full rounded-full bg-[var(--bg-canvas)] overflow-hidden border border-[var(--border-subtle)]">
-                    <div
-                      className="h-full bg-[var(--accent)] transition-all"
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[12px] text-[var(--text-muted)] tabular-nums">
-                    <div className="flex items-center gap-3">
-                      <span className="text-[var(--text-primary)] font-medium">{pct}% complete</span>
-                      <span>{openCount} open</span>
-                      <span>{closedCount} closed</span>
-                    </div>
-                    {due && (
-                      <span
-                        className={`inline-flex items-center gap-1 ${
-                          due.overdue && m.state === 'open' ? 'text-[var(--danger)]' : ''
-                        }`}
+                      <button
+                        type="button"
+                        onClick={() => void syncEngine.deleteMilestoneLocal(m.id)}
+                        title="Delete milestone"
+                        className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] cursor-pointer"
                       >
-                        <Calendar className="w-3 h-3" />
-                        Due {due.text}
-                      </span>
-                    )}
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </div>
-            );
-          })
+                );
+              })}
+            </div>
+          </div>
         )}
       </div>
     </div>

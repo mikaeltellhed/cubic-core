@@ -187,6 +187,36 @@ export const UserAvatar: React.FC<{
   );
 };
 
+export const ProgressRing: React.FC<{
+  percent: number;
+  size?: number;
+  color?: string;
+  className?: string;
+}> = ({ percent, size = 14, color = 'var(--accent)', className = '' }) => {
+  const clamped = Math.max(0, Math.min(100, percent));
+  const r = 5.4;
+  const c = 2 * Math.PI * r;
+  const offset = c - (clamped / 100) * c;
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={`shrink-0 ${className}`} aria-hidden="true">
+      <circle cx="8" cy="8" r={r} stroke="var(--border-strong)" strokeWidth="1.6" strokeDasharray={clamped === 0 ? '2 2' : undefined} />
+      {clamped > 0 && (
+        <circle
+          cx="8"
+          cy="8"
+          r={r}
+          stroke={color}
+          strokeWidth="1.7"
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+          strokeLinecap="round"
+          transform="rotate(-90 8 8)"
+        />
+      )}
+    </svg>
+  );
+};
+
 export const AvatarStack: React.FC<{ users: GitHubUser[]; size?: number; max?: number }> = ({
   users,
   size = 18,

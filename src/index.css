@@ -63,29 +63,29 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --bg-shell: #f3f4f6;
-  --bg-sidebar: #f6f7f9;
+  --bg-shell: #f4f5f6;
+  --bg-sidebar: #f4f5f6;
   --bg-canvas: #ffffff;
-  --bg-group: #f8f9fb;
-  --bg-surface: #f4f5f7;
+  --bg-group: #f7f7f8;
+  --bg-surface: #f5f6f7;
   --bg-elevated: #ffffff;
   --bg-hover: rgba(15, 23, 42, 0.045);
-  --bg-active: rgba(15, 23, 42, 0.08);
-  --bg-selected-row: rgba(94, 106, 210, 0.1);
+  --bg-active: rgba(15, 23, 42, 0.075);
+  --bg-selected-row: rgba(94, 106, 210, 0.09);
   --bg-input: #ffffff;
 
-  --border-subtle: rgba(15, 23, 42, 0.075);
-  --border-default: rgba(15, 23, 42, 0.12);
-  --border-strong: rgba(15, 23, 42, 0.22);
+  --border-subtle: rgba(15, 23, 42, 0.065);
+  --border-default: rgba(15, 23, 42, 0.115);
+  --border-strong: rgba(15, 23, 42, 0.2);
 
-  --text-primary: #111318;
-  --text-secondary: #4e5361;
-  --text-muted: #7c8191;
-  --text-faint: #a1a6b4;
+  --text-primary: #15171c;
+  --text-secondary: #3c404b;
+  --text-muted: #767b87;
+  --text-faint: #9da2ae;
 
   --accent: #5e6ad2;
   --accent-hover: #4e5ac2;
-  --accent-soft: rgba(94, 106, 210, 0.12);
+  --accent-soft: rgba(94, 106, 210, 0.11);
   --accent-fg: #4b57c4;
   --accent-text: #ffffff;
 
@@ -95,11 +95,11 @@
   --success: #16a34a;
   --warning-fg: #b45309;
   --warning-soft: rgba(217, 119, 6, 0.12);
-  --code-bg: #f5f6f8;
-  --shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.12), 0 0 0 1px var(--border-default);
-  --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.18), 0 0 0 1px var(--border-default);
+  --code-bg: #f6f7f9;
+  --shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.1), 0 2px 8px rgba(15, 23, 42, 0.06), 0 0 0 1px var(--border-default);
+  --shadow-modal: 0 24px 64px rgba(15, 23, 42, 0.16), 0 0 0 1px var(--border-default);
 
-  --scrollbar-thumb: rgba(15, 23, 42, 0.18);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
   --scrollbar-track: transparent;
 }
 
@@ -195,9 +195,9 @@ dialog.cubic-dialog::backdrop {
 
 /* Crisp Markdown Prose */
 .cubic-prose {
-  color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.62;
+  color: var(--text-primary);
+  font-size: 14.5px;
+  line-height: 1.65;
   word-wrap: break-word;
 }
 

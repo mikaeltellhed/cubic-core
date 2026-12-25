@@ -5,10 +5,10 @@ import {
   CircleDot,
   FolderGit2,
   Kanban,
-  Layers,
   List,
   Plus,
   RefreshCw,
+  Search,
 } from 'lucide-react';
 import type {
   DisplayOptions,
@@ -32,7 +32,7 @@ import {
 import { BoardView } from './BoardView';
 import { BulkActionBar } from './BulkActionBar';
 import { DisplayOptionsPopover } from './DisplayOptionsPopover';
-import { FilterBar } from './FilterBar';
+import { FilterBar, FilterMenuButton } from './FilterBar';
 import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 import { IssueRow } from './IssueRow';
 
@@ -65,6 +65,8 @@ interface IssueListViewProps {
   isSyncing: boolean;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onSaveView?: (name: string) => void;
+  filterMenuOpen?: boolean;
+  onFilterMenuOpenChange?: (open: boolean) => void;
 }
 
 interface IssueGroup {
@@ -101,8 +103,28 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   isSyncing,
   searchInputRef,
   onSaveView,
+  filterMenuOpen: controlledFilterOpen,
+  onFilterMenuOpenChange,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [internalFilterOpen, setInternalFilterOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  const filterOpen = controlledFilterOpen ?? internalFilterOpen;
+  const setFilterOpen = (next: boolean) => {
+    setInternalFilterOpen(next);
+    onFilterMenuOpenChange?.(next);
+  };
+
+  const activeFilterCount =
+    filters.states.length +
+    filters.statuses.length +
+    filters.priorities.length +
+    filters.labels.length +
+    filters.assignees.length +
+    filters.milestones.length +
+    (filters.locked ? 1 : 0) +
+    (filters.hasComments ? 1 : 0);
 
   const labelColorMap = useMemo(() => new Map(labels.map((l) => [l.id, l])), [labels]);
   const milestoneMap = useMemo(() => new Map(milestones.map((m) => [m.id, m])), [milestones]);
@@ -200,94 +222,129 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
 
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
-      {/* Top Header & View Tabs */}
-      <header className="h-[44px] px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2 min-w-0 overflow-x-auto">
-          <div className="flex items-center gap-2 shrink-0 mr-1">
-            <Layers className="w-3.5 h-3.5 text-[var(--accent-fg)]" />
-            <h1 className="text-[13.5px] font-semibold text-[var(--text-primary)] tracking-[-0.01em] truncate">
-              {title}
-            </h1>
-            <span className="text-[12px] text-[var(--text-muted)] tabular-nums">{issues.length}</span>
-          </div>
-
-          {showTabs && (
-            <div className="flex items-center gap-1 shrink-0">
-              {(
-                [
-                  ['all', 'All issues'],
-                  ['active', 'Active'],
-                  ['backlog', 'Backlog'],
-                  ['triage', 'Triage'],
-                  ['closed', 'Closed'],
-                ] as [IssueTab, string][]
-              ).map(([tabKey, tabLabel]) => {
-                const active = activeTab === tabKey;
-                return (
-                  <button
-                    key={tabKey}
-                    type="button"
-                    onClick={() => onSelectTab(tabKey)}
-                    className={`h-[25px] px-2.5 rounded-[6px] text-[12px] font-medium transition-colors cursor-pointer border ${
-                      active
-                        ? 'bg-[var(--bg-elevated)] border-[var(--border-default)] text-[var(--text-primary)]'
-                        : 'bg-transparent border-transparent text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    {tabLabel}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+      {/* Row 1: Minimal Page Title + "+ New issue" */}
+      <header className="h-[44px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-[-0.015em] truncate">
+            {title}
+          </h1>
+          <span className="text-[12px] text-[var(--text-muted)] tabular-nums">{issues.length}</span>
         </div>
 
-        {/* Right Controls: Sync, Layout Quick Switch, Display Popover */}
+        <button
+          type="button"
+          onClick={() => onCreateIssue()}
+          className="h-[28px] px-2.5 rounded-[7px] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>New issue</span>
+        </button>
+      </header>
+
+      {/* Row 2: Capsule Tabs + Circular Icon Controls */}
+      <div className="h-[46px] px-5 flex items-center justify-between gap-3 shrink-0 bg-[var(--bg-canvas)]">
+        <div className="flex items-center gap-1 min-w-0 overflow-x-auto">
+          {showTabs &&
+            (
+              [
+                ['all', 'All issues'],
+                ['active', 'Active'],
+                ['backlog', 'Backlog'],
+                ['triage', 'Triage'],
+                ['closed', 'Closed'],
+              ] as [IssueTab, string][]
+            ).map(([tabKey, tabLabel]) => {
+              const active = activeTab === tabKey;
+              return (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => onSelectTab(tabKey)}
+                  className={`h-[29px] px-3 rounded-full text-[12.5px] font-medium transition-colors cursor-pointer shrink-0 ${
+                    active
+                      ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                      : 'bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {tabLabel}
+                </button>
+              );
+            })}
+        </div>
+
+        {/* Right Circular Controls */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {searchOpen || filters.search ? (
+            <div className="relative flex items-center">
+              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                autoFocus={searchOpen}
+                value={filters.search}
+                onChange={(e) => onChangeFilters({ ...filters, search: e.target.value })}
+                onBlur={() => {
+                  if (!filters.search.trim()) setSearchOpen(false);
+                }}
+                placeholder="Search issues…"
+                aria-label="Filter issues"
+                className="h-[29px] w-[190px] pl-8 pr-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--border-strong)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+              />
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              title="Search issues (/)"
+              aria-label="Search issues"
+              className="w-[29px] h-[29px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          <FilterMenuButton
+            open={filterOpen}
+            onOpenChange={setFilterOpen}
+            filters={filters}
+            onChange={onChangeFilters}
+            labels={labels}
+            milestones={milestones}
+            collaborators={collaborators}
+            activeCount={activeFilterCount}
+          />
+
+          <DisplayOptionsPopover display={display} onChange={onChangeDisplay} />
+
+          <button
+            type="button"
+            onClick={() =>
+              onChangeDisplay({ ...display, layout: display.layout === 'list' ? 'board' : 'list' })
+            }
+            title={display.layout === 'list' ? 'Switch to Board (V)' : 'Switch to List (V)'}
+            aria-label="Toggle list or board view"
+            className={`w-[29px] h-[29px] flex items-center justify-center rounded-full border transition-colors cursor-pointer ${
+              display.layout === 'board'
+                ? 'bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
+                : 'bg-transparent border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            {display.layout === 'list' ? <Kanban className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}
+          </button>
+
           <button
             type="button"
             onClick={onSyncNow}
-            title="Sync with GitHub (ETag delta poll)"
-            aria-label="Sync with GitHub"
-            className="w-[26px] h-[26px] flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            title="Refresh from GitHub"
+            aria-label="Refresh from GitHub"
+            className="w-[29px] h-[29px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-[var(--accent-fg)]' : ''}`} />
           </button>
-
-          <div className="hidden sm:flex items-center p-0.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-            <button
-              type="button"
-              onClick={() => onChangeDisplay({ ...display, layout: 'list' })}
-              title="List view (V)"
-              aria-label="List layout"
-              className={`w-[24px] h-[21px] flex items-center justify-center rounded-[4px] cursor-pointer ${
-                display.layout === 'list'
-                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-              }`}
-            >
-              <List className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeDisplay({ ...display, layout: 'board' })}
-              title="Board view (V)"
-              aria-label="Board layout"
-              className={`w-[24px] h-[21px] flex items-center justify-center rounded-[4px] cursor-pointer ${
-                display.layout === 'board'
-                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
-              }`}
-            >
-              <Kanban className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <DisplayOptionsPopover display={display} onChange={onChangeDisplay} />
         </div>
-      </header>
+      </div>
 
-      {/* Filter Bar */}
+      {/* Active Filter Chips Strip (hidden when clean) */}
       <FilterBar
         filters={filters}
         onChange={onChangeFilters}
@@ -333,13 +390,13 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
               return (
                 <section key={group.key}>
                   {display.groupBy !== 'none' && (
-                    <div className="sticky top-0 z-10 h-[34px] px-4 bg-[var(--bg-group)] border-b border-[var(--border-subtle)] flex items-center justify-between select-none">
+                    <div className="sticky top-0 z-10 h-[36px] px-5 bg-[var(--bg-group)] flex items-center justify-between select-none">
                       <button
                         type="button"
                         onClick={() =>
                           setCollapsedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
                         }
-                        className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer"
+                        className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
                       >
                         {isCollapsed ? (
                           <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -348,7 +405,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
                         )}
                         {group.icon}
                         <span>{group.label}</span>
-                        <span className="text-[12px] font-normal text-[var(--text-muted)] tabular-nums">
+                        <span className="text-[12.5px] font-normal text-[var(--text-muted)] tabular-nums">
                           {group.items.length}
                         </span>
                       </button>
@@ -358,7 +415,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
                         onClick={() => onCreateIssue(group.createStatus)}
                         title={`Add issue to ${group.label}`}
                         aria-label={`Add issue to ${group.label}`}
-                        className="w-6 h-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        className="w-6 h-6 flex items-center justify-center rounded-[5px] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
                       </button>

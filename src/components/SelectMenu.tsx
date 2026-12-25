@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Search } from 'lucide-react';
+import { Check, ChevronDown } from 'lucide-react';
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -9,6 +9,7 @@ export interface SelectOption<T extends string = string> {
   icon?: React.ReactNode;
   shortcut?: string;
   muted?: boolean;
+  group?: string;
 }
 
 interface SelectMenuProps<T extends string = string> {
@@ -22,8 +23,12 @@ interface SelectMenuProps<T extends string = string> {
   menuWidth?: number;
   searchable?: boolean;
   searchPlaceholder?: string;
+  shortcutKey?: string;
+  showIndexShortcuts?: boolean;
   triggerClassName?: string;
   showChevron?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function SelectMenu<T extends string = string>({
@@ -34,13 +39,23 @@ export function SelectMenu<T extends string = string>({
   placeholder = 'Select…',
   variant = 'pill',
   align = 'left',
-  menuWidth = 212,
-  searchable,
-  searchPlaceholder = 'Filter…',
+  menuWidth = 228,
+  searchable = true,
+  searchPlaceholder,
+  shortcutKey,
+  showIndexShortcuts = false,
   triggerClassName = '',
   showChevron = true,
+  open: controlledOpen,
+  onOpenChange,
 }: SelectMenuProps<T>) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (next: boolean) => {
+    setInternalOpen(next);
+    onOpenChange?.(next);
+  };
+
   const [query, setQuery] = useState('');
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [coords, setCoords] = useState<{ top?: number; bottom?: number; left: number } | null>(null);
@@ -49,7 +64,6 @@ export function SelectMenu<T extends string = string>({
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const showSearch = searchable ?? options.length > 7;
   const selectedOption = options.find((o) => o.value === value);
 
   const filteredOptions = useMemo(() => {
@@ -66,7 +80,7 @@ export function SelectMenu<T extends string = string>({
     const btn = triggerRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    const estimatedHeight = Math.min(300, options.length * 30 + (showSearch ? 44 : 12));
+    const estimatedHeight = Math.min(340, options.length * 32 + (searchable ? 46 : 16));
     const spaceBelow = window.innerHeight - rect.bottom;
     const openUp = spaceBelow < estimatedHeight + 12 && rect.top > estimatedHeight;
 
@@ -74,9 +88,9 @@ export function SelectMenu<T extends string = string>({
     left = Math.max(8, Math.min(left, window.innerWidth - menuWidth - 8));
 
     if (openUp) {
-      setCoords({ bottom: window.innerHeight - rect.top + 5, left });
+      setCoords({ bottom: window.innerHeight - rect.top + 6, left });
     } else {
-      setCoords({ top: rect.bottom + 5, left });
+      setCoords({ top: rect.bottom + 6, left });
     }
   };
 
@@ -89,7 +103,7 @@ export function SelectMenu<T extends string = string>({
     );
     setHighlightIdx(currentIndex);
     setQuery('');
-    if (showSearch) {
+    if (searchable) {
       setTimeout(() => searchRef.current?.focus(), 10);
     }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -122,6 +136,19 @@ export function SelectMenu<T extends string = string>({
           setOpen(false);
           triggerRef.current?.focus();
         }
+      } else if (
+        showIndexShortcuts &&
+        !query &&
+        /^[0-9]$/.test(e.key) &&
+        document.activeElement !== searchRef.current
+      ) {
+        const idx = Number(e.key);
+        const opt = filteredOptions[idx];
+        if (opt) {
+          e.preventDefault();
+          onChange(opt.value);
+          setOpen(false);
+        }
       }
     };
     const onScrollOrResize = () => updatePosition();
@@ -136,7 +163,7 @@ export function SelectMenu<T extends string = string>({
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('scroll', onScrollOrResize, true);
     };
-  }, [open, filteredOptions, highlightIdx, onChange]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, filteredOptions, highlightIdx, onChange, query, showIndexShortcuts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setHighlightIdx(0);
@@ -144,18 +171,19 @@ export function SelectMenu<T extends string = string>({
 
   const variantClasses =
     variant === 'ghost'
-      ? `w-full h-[30px] px-2 -mx-2 rounded-[6px] justify-between hover:bg-[var(--bg-hover)] ${
+      ? `w-full h-[32px] px-2.5 -mx-2.5 rounded-[7px] justify-between hover:bg-[var(--bg-hover)] ${
           open ? 'bg-[var(--bg-hover)]' : ''
         }`
       : variant === 'field'
-        ? `h-[32px] px-2.5 rounded-[6px] justify-between bg-[var(--bg-input)] border ${
+        ? `h-[32px] px-2.5 rounded-[7px] justify-between bg-[var(--bg-input)] border ${
             open ? 'border-[var(--border-strong)]' : 'border-[var(--border-default)] hover:border-[var(--border-strong)]'
           }`
-        : `h-[26px] px-2 rounded-[6px] gap-1.5 bg-[var(--bg-surface)] border ${
+        : `h-[26px] px-2.5 rounded-full gap-1.5 bg-[var(--bg-surface)] border ${
             open ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)]' : 'border-[var(--border-default)] hover:bg-[var(--bg-elevated)]'
           }`;
 
   const portalTarget = triggerRef.current?.closest('dialog') ?? document.body;
+  let lastGroup = '';
 
   return (
     <>
@@ -166,9 +194,9 @@ export function SelectMenu<T extends string = string>({
         aria-expanded={open}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen((v) => !v);
+          setOpen(!open);
         }}
-        className={`inline-flex items-center text-[12.5px] transition-colors cursor-pointer select-none min-w-0 ${variantClasses} ${triggerClassName}`}
+        className={`inline-flex items-center text-[13px] transition-colors cursor-pointer select-none min-w-0 ${variantClasses} ${triggerClassName}`}
       >
         <span className="flex items-center gap-2 min-w-0 truncate">
           {selectedOption?.icon && <span className="shrink-0 flex items-center">{selectedOption.icon}</span>}
@@ -204,62 +232,76 @@ export function SelectMenu<T extends string = string>({
               left: coords.left,
               width: menuWidth,
             }}
-            className="cubic-popover z-[70] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden"
+            className="cubic-popover z-[70] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden"
           >
-            {showSearch && (
-              <div className="flex items-center gap-1.5 px-2.5 h-[34px] border-b border-[var(--border-subtle)]">
-                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            {searchable && (
+              <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
                 <input
                   ref={searchRef}
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder={searchPlaceholder}
-                  className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                  placeholder={searchPlaceholder ?? `${ariaLabel}…`}
+                  className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                 />
+                {shortcutKey && <kbd className="kbd-key">{shortcutKey}</kbd>}
               </div>
             )}
 
-            <div className="py-1 max-h-[260px] overflow-y-auto">
+            <div className="p-1.5 max-h-[280px] overflow-y-auto space-y-0.5">
               {filteredOptions.length === 0 ? (
                 <div className="px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">No matches</div>
               ) : (
                 filteredOptions.map((opt, idx) => {
                   const isSelected = opt.value === value;
                   const isHighlighted = idx === highlightIdx;
+                  const showGroupHeader = Boolean(opt.group && opt.group !== lastGroup);
+                  if (opt.group) lastGroup = opt.group;
+                  const numKey = showIndexShortcuts && idx < 10 ? String(idx) : opt.shortcut;
+
                   return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onMouseEnter={() => setHighlightIdx(idx)}
-                      onClick={() => {
-                        onChange(opt.value);
-                        setOpen(false);
-                        triggerRef.current?.focus();
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 h-[30px] text-[12.5px] text-left transition-colors cursor-pointer ${
-                        isHighlighted ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        {opt.icon && <span className="shrink-0 flex items-center">{opt.icon}</span>}
-                        <span
-                          className={`truncate ${
-                            opt.muted
-                              ? 'text-[var(--text-muted)]'
-                              : isSelected || isHighlighted
-                                ? 'text-[var(--text-primary)] font-medium'
-                                : 'text-[var(--text-primary)]'
-                          }`}
-                        >
-                          {opt.label}
+                    <React.Fragment key={opt.value}>
+                      {showGroupHeader && (
+                        <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-[var(--text-muted)]">
+                          {opt.group}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onMouseEnter={() => setHighlightIdx(idx)}
+                        onClick={() => {
+                          onChange(opt.value);
+                          setOpen(false);
+                          triggerRef.current?.focus();
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 h-[32px] rounded-[7px] text-[13px] text-left transition-colors cursor-pointer ${
+                          isHighlighted
+                            ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          {opt.icon && <span className="shrink-0 flex items-center">{opt.icon}</span>}
+                          <span
+                            className={`truncate ${
+                              opt.muted
+                                ? 'text-[var(--text-secondary)]'
+                                : 'text-[var(--text-primary)] font-normal'
+                            }`}
+                          >
+                            {opt.label}
+                          </span>
                         </span>
-                      </span>
-                      <span className="flex items-center gap-1.5 shrink-0">
-                        {opt.shortcut && <kbd className="kbd-key">{opt.shortcut}</kbd>}
-                        {isSelected && <Check className="w-3.5 h-3.5 text-[var(--accent)]" />}
-                      </span>
-                    </button>
+                        <span className="flex items-center gap-2 shrink-0">
+                          {isSelected && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                          {numKey && (
+                            <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)] w-3 text-right">
+                              {numKey}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </React.Fragment>
                   );
                 })
               )}

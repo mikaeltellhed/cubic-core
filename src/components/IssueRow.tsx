@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckSquare, Diamond, Lock, MessageSquare } from 'lucide-react';
+import { Diamond, Lock, MessageSquare } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, PriorityLevel, WorkflowStatus } from '../types/github';
 import { parseTaskStats } from '../utils/markdown';
@@ -13,7 +13,7 @@ import {
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { formatRelativeDate } from '../utils/time';
-import { AvatarStack, PriorityIcon, StatusIcon } from './Icons';
+import { AvatarStack, PriorityIcon, ProgressRing, StatusIcon } from './Icons';
 
 interface IssueRowProps {
   issue: GitHubIssue;
@@ -81,7 +81,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
         onKeyDown={(e) => {
           if (e.key === 'Enter') onOpen(issue.id);
         }}
-        className={`group relative flex items-center gap-2.5 h-[40px] px-4 border-b border-[var(--border-subtle)] cursor-pointer select-none transition-colors ${
+        className={`group relative flex items-center gap-2.5 h-[42px] px-5 cursor-pointer select-none transition-colors ${
           index >= 25 ? 'issue-row-deferred' : ''
         } ${
           selected
@@ -219,13 +219,13 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
 
         {/* Right Metadata Cluster */}
         <div className="flex items-center gap-2 shrink-0">
-          {/* Task list progress */}
+          {/* Task list progress ring pill */}
           {display.showTasks && tasks.total > 0 && (
             <span
               title={`${tasks.completed} of ${tasks.total} tasks completed`}
-              className="hidden sm:inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] tabular-nums"
+              className="hidden sm:inline-flex items-center gap-1.5 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] tabular-nums"
             >
-              <CheckSquare className="w-3 h-3" />
+              <ProgressRing percent={(tasks.completed / tasks.total) * 100} size={13} />
               <span>
                 {tasks.completed}/{tasks.total}
               </span>
@@ -234,16 +234,16 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
 
           {/* Labels */}
           {display.showLabels && visibleLabels.length > 0 && (
-            <div className="hidden md:flex items-center gap-1">
+            <div className="hidden md:flex items-center gap-1.5">
               {visibleLabels.slice(0, 3).map((labelName) => {
                 const meta = labelColorMap.get(`${issue.repoFullName}::${labelName.toLowerCase()}`);
                 const hex = meta?.color ?? '6e7bf2';
                 return (
                   <span
                     key={labelName}
-                    className="inline-flex items-center gap-1.5 h-[21px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] max-w-[110px]"
+                    className="inline-flex items-center gap-1.5 h-[23px] px-2.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] max-w-[120px]"
                   >
-                    <span className="w-[6px] h-[6px] rounded-full shrink-0" style={{ backgroundColor: `#${hex}` }} />
+                    <span className="w-[6.5px] h-[6.5px] rounded-full shrink-0" style={{ backgroundColor: `#${hex}` }} />
                     <span className="truncate">{labelName}</span>
                   </span>
                 );
@@ -256,8 +256,8 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
 
           {/* Milestone Pill */}
           {display.showMilestone && milestone && (
-            <span className="hidden lg:inline-flex items-center gap-1 h-[21px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] max-w-[135px]">
-              <Diamond className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" />
+            <span className="hidden lg:inline-flex items-center gap-1.5 h-[23px] px-2.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] max-w-[155px]">
+              <Diamond className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
               <span className="truncate">{milestone.title}</span>
             </span>
           )}
@@ -278,22 +278,22 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
             </span>
           )}
 
-          {/* Updated Date */}
-          {display.showUpdated && (
-            <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums min-w-[36px] text-right shrink-0">
-              {formatRelativeDate(issue.updated_at)}
-            </span>
-          )}
-
           {/* Assignee */}
           {display.showAssignee && (
-            <div className="min-w-[32px] flex items-center justify-end shrink-0">
+            <div className="min-w-[26px] flex items-center justify-end shrink-0 ml-0.5">
               {issue.assignees.length > 0 ? (
-                <AvatarStack users={issue.assignees} size={18} max={2} />
+                <AvatarStack users={issue.assignees} size={20} max={2} />
               ) : (
-                <span className="w-[18px] h-[18px] rounded-full border border-dashed border-[var(--border-default)] opacity-40" />
+                <span className="w-[18px] h-[18px] rounded-full border border-dashed border-[var(--border-default)] opacity-35" />
               )}
             </div>
+          )}
+
+          {/* Updated Date (right of avatar, matching reference) */}
+          {display.showUpdated && (
+            <span className="text-[12px] text-[var(--text-muted)] tabular-nums min-w-[46px] text-right shrink-0">
+              {formatRelativeDate(issue.updated_at)}
+            </span>
           )}
         </div>
       </div>
