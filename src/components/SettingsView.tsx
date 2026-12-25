@@ -24,6 +24,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { updateSettings } from '../db/database';
+import { getEffectiveToken, useAuthSession } from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import { syncEngine } from '../services/syncEngine';
@@ -61,6 +62,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenShortcuts,
   onBack,
 }) => {
+  useAuthSession();
+  const effectiveToken = getEffectiveToken(settings.githubToken);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [tokenInput, setTokenInput] = useState(settings.githubToken);
   const [repoInput, setRepoInput] = useState('');
@@ -72,7 +75,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   >([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
 
-  const refreshGitHubRepos = async (token = settings.githubToken) => {
+  const refreshGitHubRepos = async (token = effectiveToken) => {
     if (!token) {
       setUserRepos([]);
       return;
@@ -90,10 +93,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   useEffect(() => {
-    if (tab === 'github' && settings.githubToken) {
-      void refreshGitHubRepos(settings.githubToken);
+    if (tab === 'github' && effectiveToken) {
+      void refreshGitHubRepos(effectiveToken);
     }
-  }, [tab, settings.githubToken]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, effectiveToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const total304Hits = repos.reduce((sum, r) => sum + (r.cacheHits304 ?? 0), 0);
   const resetMinutes =
@@ -403,7 +406,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 )}
 
-                {settings.githubToken && (
+                {effectiveToken && (
                   <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
                     <div className="px-4 h-[38px] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
                       <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">

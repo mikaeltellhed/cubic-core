@@ -12,6 +12,13 @@ import {
   Sun,
 } from 'lucide-react';
 import { updateSettings } from '../db/database';
+import {
+  clearAuthError,
+  getEffectiveToken,
+  signOutAll,
+  startOAuthLogin,
+  useAuthSession,
+} from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import {
   DEFAULT_GITHUB_APP_SLUG,
@@ -30,6 +37,9 @@ interface WelcomeScreenProps {
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetTheme }) => {
+  const auth = useAuthSession();
+  const effectiveToken = getEffectiveToken(settings.githubToken);
+
   const [device, setDevice] = useState<DeviceCodeResponse | null>(null);
   const [copied, setCopied] = useState(false);
   const [startingAuth, setStartingAuth] = useState(false);
@@ -50,7 +60,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
     return () => abortRef.current?.abort();
   }, []);
 
-  const fetchRepos = async (token = settings.githubToken) => {
+  const fetchRepos = async (token = effectiveToken) => {
     if (!token) {
       setUserRepos([]);
       return;
@@ -68,10 +78,20 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
   };
 
   useEffect(() => {
-    if (settings.githubToken) {
-      void fetchRepos(settings.githubToken);
+    if (effectiveToken) {
+      void fetchRepos(effectiveToken);
     }
-  }, [settings.githubToken]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [effectiveToken]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleContinueWithGitHub = async () => {
+    clearAuthError();
+    if (auth.oauthEnabled) {
+      setStartingAuth(true);
+      startOAuthLogin();
+      return;
+    }
+    await handleStartDeviceLogin();
+  };
 
   const handleStartDeviceLogin = async () => {
     const clientId = (settings.githubClientId || DEFAULT_GITHUB_CLIENT_ID).trim();
@@ -196,24 +216,24 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
           <CubicLogo size={48} />
 
           <h1 className="mt-6 text-[21px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
-            {settings.githubToken ? 'Select a repository' : 'Log in to Cubic'}
+            {effectiveToken ? 'Select a repository' : 'Log in to Cubic'}
           </h1>
 
           {/* NOT SIGNED IN: Ultra-clean single pill CTA */}
-          {!settings.githubToken && !device && (
+          {!effectiveToken && !device && (
             <div className="mt-7 w-full flex flex-col items-center space-y-4">
               <button
                 type="button"
-                disabled={startingAuth}
-                onClick={() => void handleStartDeviceLogin()}
+                disabled={startingAuth || auth.hydrating}
+                onClick={() => void handleContinueWithGitHub()}
                 className="w-full max-w-[296px] h-[44px] rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-55 text-white text-[14px] font-medium inline-flex items-center justify-center gap-2.5 shadow-sm transition-colors cursor-pointer"
               >
-                {startingAuth ? (
+                {startingAuth || auth.hydrating ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Github className="w-4 h-4" />
                 )}
-                <span>Continue with GitHub</span>
+                <span>{auth.hydrating ? 'Signing in…' : 'Continue with GitHub'}</span>
               </button>
 
               {altMode === 'none' && (
@@ -309,7 +329,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
           )}
 
           {/* DEVICE CODE STEP (Clean inline pill display) */}
-          {device && !settings.githubToken && (
+          {device && !effectiveToken && (
             <div className="mt-7 w-full max-w-[310px] space-y-4">
               <p className="text-[13px] text-[var(--text-muted)]">
                 Enter this code on GitHub to finish signing in
@@ -361,7 +381,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
           )}
 
           {/* SIGNED IN: Clean Repo Selector */}
-          {settings.githubToken && (
+          {effectiveToken && (
             <div className="mt-5 w-full space-y-4">
               {settings.viewer && (
                 <div className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
@@ -370,7 +390,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
                   <span>·</span>
                   <button
                     type="button"
-                    onClick={() => void updateSettings({ githubToken: '' })}
+                    onClick={() => void signOutAll()}
                     className="hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     Log out
@@ -437,9 +457,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
             </div>
           )}
 
-          {error && (
+          {(error || auth.authError) && (
             <div className="mt-4 w-full max-w-[296px] p-2.5 rounded-[8px] bg-[var(--danger-soft)] text-[var(--danger)] text-[12px]">
-              {error}
+              {error ?? auth.authError}
             </div>
           )}
         </div>

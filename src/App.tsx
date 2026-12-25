@@ -13,6 +13,13 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { db, DEFAULT_SETTINGS, updateSettings } from './db/database';
+import {
+  hydrateOAuthSession,
+  initAuthConfig,
+  setAuthError,
+  signOutAll,
+} from './services/authSession';
+import { githubApi } from './services/githubApi';
 import { syncEngine } from './services/syncEngine';
 import type {
   DisplayOptions,
@@ -43,10 +50,26 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const chordRef = useRef<{ key: string; at: number } | null>(null);
 
-  // Boot: seed demo workspace, handle 1-click GitHub App Manifest callback, and start background delta sync
+  // Boot: handle OAuth/Manifest callbacks, hydrate in-memory session token, and start background delta sync
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const manifestCode = params.get('cubic_manifest_cb') ? params.get('code') : null;
+    const authStatus = params.get('auth');
+    const authErr = params.get('auth_error');
+
+    if (authStatus || authErr) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+      if (authErr) {
+        setAuthError(
+          authErr === 'access_denied'
+            ? 'GitHub sign-in was canceled.'
+            : authErr === 'invalid_state'
+              ? 'Sign-in session expired. Please try again.'
+              : `GitHub sign-in failed (${authErr}).`
+        );
+      }
+    }
+
     if (manifestCode) {
       window.history.replaceState({}, document.title, window.location.pathname);
       void fetch(`https://api.github.com/app-manifests/${encodeURIComponent(manifestCode)}/conversions`, {
@@ -66,6 +89,24 @@ export function App() {
         })
         .catch(() => {});
     }
+
+    // Hydrate in-memory OAuth access token from Worker HttpOnly cookie (never persisted to IndexedDB)
+    void (async () => {
+      const cfg = await initAuthConfig();
+      if (cfg.oauthEnabled || authStatus === 'ok') {
+        const res = await hydrateOAuthSession();
+        if (res.authenticated && res.accessToken) {
+          try {
+            const viewer = await githubApi.getViewer(res.accessToken);
+            await updateSettings({ viewer });
+          } catch {
+            // Viewer will refresh next time online
+          }
+          void syncEngine.flushMutations();
+          void syncEngine.syncAllRepos();
+        }
+      }
+    })();
 
     // Clean up any legacy demo/test repositories left from earlier sessions
     void (async () => {
@@ -493,7 +534,7 @@ export function App() {
         }}
         onOpenConnectRepo={() => setConnectOpen(true)}
         onSetTheme={handleSetTheme}
-        onLogOut={() => void updateSettings({ githubToken: '' })}
+        onLogOut={() => void signOutAll()}
       />
 
       {/* Framed Main Workspace Canvas */}

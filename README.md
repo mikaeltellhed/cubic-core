@@ -40,14 +40,23 @@ pnpm dev
 
 Cubic opens straight into a clean onboarding screen where you can connect your GitHub repositories via:
 
-1. **Sign in with GitHub (Zero-Config Device Flow)**:
-   - Open **Settings → GitHub & Repos** and click **Sign in with GitHub**.
-   - Enter the 8-character code on `github.com/login/device`, approve read/write access to your selected repositories' Issues, and you're in—no tokens or client secrets required.
-   - During `pnpm dev`, Vite proxies `/api/github-device/*` automatically. For hosted static deployments (Cloudflare Pages / Vercel), deploy the included zero-secret CORS worker in `proxy/cloudflare-worker.ts` and set `VITE_GITHUB_DEVICE_PROXY_URL` (and optionally `VITE_GITHUB_CLIENT_ID` to use your own GitHub App).
+1. **Sign in with GitHub**:
+   - **Hosted (Cloudflare Workers)**: 1-click GitHub OAuth via the included Auth Broker Worker (`worker/index.ts`). The Worker stores the refresh token inside an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie and hands a short-lived access token to the browser in memory only. **All GitHub Issues API traffic flows directly from your browser to `api.github.com`—never through the Worker.**
+   - **Local dev (`pnpm dev`) / zero-secret forks**: Automatically falls back to GitHub OAuth Device Flow (8-character code on `github.com/login/device`) with Vite's local `/api/github-device/*` proxy—no secrets required.
 2. **Fine-Grained Personal Access Token (PAT)**:
    - Stored exclusively in your browser's IndexedDB and sent directly to `api.github.com`.
 3. **Public Repositories (Read-Only)**:
    - Load any public `owner/repo` immediately without signing in.
+
+## Deploying to Cloudflare Workers (Zero Secrets in Git)
+
+Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/index.ts), and strict CSP headers in [public/_headers](public/_headers):
+
+1. Connect your repository in **Cloudflare Dashboard → Workers & Pages → Create → Import a repository** (build command: `pnpm build`, deploy command: `npx wrangler deploy`).
+2. Add two encrypted runtime secrets in **Worker → Settings → Variables and Secrets** (never commit these to Git):
+   - `GITHUB_CLIENT_SECRET` — from your GitHub App settings
+   - `SESSION_SECRET` — random 32-byte key (`openssl rand -base64 32`)
+3. Add `https://<your-domain>/api/auth/callback` as a Callback URL on your GitHub App and attach your domain under **Worker → Settings → Domains & Routes**.
 
 ## Scripts
 

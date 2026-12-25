@@ -10,6 +10,10 @@
       "enabled": true
     }
   },
+  // Public GitHub App Client ID (safe to commit; secrets are set in Cloudflare Dashboard)
+  "vars": {
+    "GITHUB_CLIENT_ID": "Iv23livgohMysE7sLDTS"
+  },
   "assets": {
     "directory": "./dist",
     "not_found_handling": "single-page-application",

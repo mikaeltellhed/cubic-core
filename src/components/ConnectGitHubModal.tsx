@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, FolderGit2, KeyRound, Loader2, Plus, ShieldCheck, X } from 'lucide-react';
 import { updateSettings } from '../db/database';
+import { getEffectiveToken, useAuthSession } from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import { syncEngine } from '../services/syncEngine';
 import type { AppSettings, RepoRecord } from '../types/github';
@@ -21,6 +22,8 @@ export const ConnectGitHubModal: React.FC<ConnectGitHubModalProps> = ({
   settings,
   repos,
 }) => {
+  useAuthSession();
+  const effectiveToken = getEffectiveToken(settings.githubToken);
   const [tokenInput, setTokenInput] = useState(settings.githubToken);
   const [repoInput, setRepoInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -112,7 +115,7 @@ export const ConnectGitHubModal: React.FC<ConnectGitHubModalProps> = ({
                 <label htmlFor="gh-pat" className="text-[11.5px] text-[var(--text-muted)]">
                   Fine-grained or classic PAT
                 </label>
-                {settings.githubToken && settings.viewer && (
+                {effectiveToken && settings.viewer && (
                   <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--success)]">
                     <UserAvatar user={settings.viewer} size={15} />
                     @{settings.viewer.login}

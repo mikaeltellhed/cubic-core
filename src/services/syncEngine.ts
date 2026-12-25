@@ -22,6 +22,7 @@ import {
   PRIORITY_META,
   WORKFLOW_STATUS_META,
 } from '../utils/priority';
+import { ensureFreshToken } from './authSession';
 import {
   githubApi,
   GitHubApiError,
@@ -760,10 +761,24 @@ class SyncEngine {
           if (repo.isDemo) {
             await this.executeDemoMutation(mut);
           } else {
-            if (!latestSettings.githubToken) {
-              throw new Error('Connect a GitHub Personal Access Token to push changes to GitHub.');
+            let token = await ensureFreshToken(latestSettings.githubToken);
+            if (!token) {
+              throw new Error('Sign in with GitHub to push changes.');
             }
-            await this.executeGitHubMutation(mut, repo, latestSettings.githubToken);
+            try {
+              await this.executeGitHubMutation(mut, repo, token);
+            } catch (firstErr) {
+              if (firstErr instanceof GitHubApiError && firstErr.status === 401 && !latestSettings.githubToken) {
+                token = await ensureFreshToken('', { forceRefresh: true });
+                if (token) {
+                  await this.executeGitHubMutation(mut, repo, token);
+                } else {
+                  throw firstErr;
+                }
+              } else {
+                throw firstErr;
+              }
+            }
           }
           await db.mutations.delete(mut.id);
         } catch (err) {
@@ -1097,7 +1112,8 @@ class SyncEngine {
       throw new Error('Enter a repository in owner/repo format (e.g. facebook/react)');
     }
     const settings = await getSettings();
-    const record = await githubApi.getRepo(owner, repo, settings.githubToken);
+    const token = await ensureFreshToken(settings.githubToken);
+    const record = await githubApi.getRepo(owner, repo, token);
     await db.repos.put(record);
     await updateSettings({ activeRepo: record.fullName });
     void this.syncRepo(record.fullName, { full: true });
@@ -1145,7 +1161,7 @@ class SyncEngine {
         return;
       }
 
-      const token = settings.githubToken;
+      const token = await ensureFreshToken(settings.githubToken);
       const isFull = Boolean(options.full || !repo.lastFullSyncAt);
 
       // 1. Parallel fetch issues (delta via since + ETag), labels (ETag), milestones (ETag)
@@ -1271,7 +1287,7 @@ class SyncEngine {
 
     this.prefetchedInFlight.add(issueId);
     try {
-      const token = settings.githubToken;
+      const token = await ensureFreshToken(settings.githubToken);
       const [rawComments, rawTimeline] = await Promise.all([
         githubApi.listComments(repo.owner, repo.name, issue.number, token),
         githubApi.listTimeline(repo.owner, repo.name, issue.number, token).catch(() => []),

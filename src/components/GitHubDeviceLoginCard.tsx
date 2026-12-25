@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, Github, Loader2, LogOut, Sparkles } from 'lucide-react';
 import { updateSettings } from '../db/database';
+import { getEffectiveToken, signOutAll, startOAuthLogin, useAuthSession } from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import {
   DEFAULT_GITHUB_APP_SLUG,
@@ -21,6 +22,8 @@ interface GitHubDeviceLoginCardProps {
 }
 
 export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ settings, onSignedIn }) => {
+  const auth = useAuthSession();
+  const effectiveToken = getEffectiveToken(settings.githubToken);
   const [clientId, setClientId] = useState(
     () => settings.githubClientId || DEFAULT_GITHUB_CLIENT_ID || ''
   );
@@ -118,7 +121,7 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
   };
 
   const handleSignOut = async () => {
-    await updateSettings({ githubToken: '' });
+    await signOutAll();
   };
 
   const handleCopyCode = () => {
@@ -135,7 +138,7 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
           <Github className="w-4 h-4 text-[var(--text-primary)]" />
           <span className="text-[13px] font-semibold text-[var(--text-primary)]">Sign in with GitHub</span>
         </div>
-        {settings.githubToken && settings.viewer && (
+        {effectiveToken && settings.viewer && (
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--success)]">
               <UserAvatar user={settings.viewer} size={16} />@{settings.viewer.login}
@@ -208,14 +211,20 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
             <button
               type="button"
               disabled={loading}
-              onClick={() => void handleStartDeviceLogin()}
+              onClick={() => {
+                if (auth.oauthEnabled) {
+                  startOAuthLogin();
+                } else {
+                  void handleStartDeviceLogin();
+                }
+              }}
               className="h-[33px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[12.5px] font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
             >
               {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Github className="w-3.5 h-3.5" />}
-              <span>{settings.githubToken ? 'Re-authenticate with GitHub' : 'Sign in with GitHub'}</span>
+              <span>{effectiveToken ? 'Re-authenticate with GitHub' : 'Sign in with GitHub'}</span>
             </button>
 
-            {settings.githubToken && DEFAULT_GITHUB_APP_SLUG && (
+            {effectiveToken && DEFAULT_GITHUB_APP_SLUG && (
               <a
                 href={`https://github.com/apps/${DEFAULT_GITHUB_APP_SLUG}/installations/new`}
                 target="_blank"

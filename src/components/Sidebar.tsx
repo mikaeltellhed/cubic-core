@@ -23,6 +23,7 @@ import {
   WifiOff,
   Zap,
 } from 'lucide-react';
+import { getEffectiveToken, useAuthSession } from '../services/authSession';
 import type { AppSettings, RepoRecord, SavedView } from '../types/github';
 import { CubicLogo } from './Icons';
 import type { SettingsTab } from './SettingsView';
@@ -73,6 +74,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSetTheme,
   onLogOut,
 }) => {
+  useAuthSession();
+  const isAuthenticated = Boolean(getEffectiveToken(settings.githubToken));
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(true);
@@ -181,7 +184,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>Connect repository…</span>
               </button>
 
-              {settings.githubToken && (
+              {isAuthenticated && (
                 <>
                   <div className="my-1 border-t border-[var(--border-subtle)]" />
                   <button
