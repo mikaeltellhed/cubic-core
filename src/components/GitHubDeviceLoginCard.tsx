@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, ExternalLink, Github, Loader2, LogOut } from 'lucide-react';
+import { Check, Copy, ExternalLink, Github, Loader2, LogOut, Sparkles } from 'lucide-react';
 import { updateSettings } from '../db/database';
 import { githubApi } from '../services/githubApi';
 import {
@@ -23,11 +23,43 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
   const [clientId, setClientId] = useState(
     () => settings.githubClientId || DEFAULT_GITHUB_CLIENT_ID || ''
   );
+  const [createdAppSlug, setCreatedAppSlug] = useState<string | null>(null);
   const [device, setDevice] = useState<DeviceCodeResponse | null>(null);
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  // Sync clientId input if updated externally (e.g. via 1-click GitHub App Manifest callback)
+  useEffect(() => {
+    if (settings.githubClientId && settings.githubClientId !== clientId) {
+      setClientId(settings.githubClientId);
+    }
+  }, [settings.githubClientId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const slug = sessionStorage.getItem('cubic_created_app_slug');
+    if (slug) {
+      setCreatedAppSlug(slug);
+    }
+  }, []);
+
+  const manifestJson = JSON.stringify({
+    name: 'Cubic Issues',
+    description: 'Local-first, high-speed open-source frontend for GitHub Issues.',
+    url: 'https://github.com/mikaeltellhed/cubic-core',
+    redirect_url: `${window.location.origin}/?cubic_manifest_cb=1`,
+    public: true,
+    hook_attributes: {
+      url: 'https://github.com/mikaeltellhed/cubic-core',
+      active: false,
+    },
+    default_permissions: {
+      issues: 'write',
+      metadata: 'read',
+    },
+    default_events: [],
+  });
 
   useEffect(() => {
     return () => abortRef.current?.abort();
@@ -123,27 +155,51 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
       {!device ? (
         <div className="space-y-2.5">
           {!DEFAULT_GITHUB_CLIENT_ID && (
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
-                <label htmlFor="gh-device-client-id">GitHub App Client ID (Device Flow — no secret needed)</label>
-                <a
-                  href="https://github.com/settings/apps/new"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[var(--accent-fg)] hover:underline inline-flex items-center gap-0.5"
-                >
-                  Create GitHub App
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </a>
+            <div className="space-y-2">
+              {createdAppSlug && (
+                <div className="p-2.5 rounded-[7px] bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[12px] text-[var(--text-primary)] space-y-1.5">
+                  <div className="font-medium">
+                    GitHub App created and Client ID saved automatically!
+                  </div>
+                  <div className="text-[var(--text-secondary)]">
+                    One final checkbox: open your app settings, check <strong>Enable Device Flow</strong>, click{' '}
+                    <strong>Save changes</strong>, then click <strong>Sign in with GitHub</strong> below.
+                  </div>
+                  <a
+                    href={`https://github.com/settings/apps/${createdAppSlug}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[var(--accent-fg)] font-medium hover:underline"
+                  >
+                    <span>Open {createdAppSlug} settings to enable Device Flow</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
+                  <label htmlFor="gh-device-client-id">GitHub App Client ID (Device Flow — no secret needed)</label>
+                  <form action="https://github.com/settings/apps/new" method="post" className="inline">
+                    <input type="hidden" name="manifest" value={manifestJson} />
+                    <button
+                      type="submit"
+                      className="text-[var(--accent-fg)] hover:underline inline-flex items-center gap-1 cursor-pointer font-medium"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>1-Click Create GitHub App</span>
+                    </button>
+                  </form>
+                </div>
+                <input
+                  id="gh-device-client-id"
+                  type="text"
+                  value={clientId}
+                  onChange={(e) => setClientId(e.target.value)}
+                  placeholder="Iv23li... (or click 1-Click Create GitHub App above)"
+                  className="w-full h-[31px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none"
+                />
               </div>
-              <input
-                id="gh-device-client-id"
-                type="text"
-                value={clientId}
-                onChange={(e) => setClientId(e.target.value)}
-                placeholder="Iv23li... (or set VITE_GITHUB_CLIENT_ID in .env)"
-                className="w-full h-[31px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none"
-              />
             </div>
           )}
 

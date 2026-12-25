@@ -42,8 +42,30 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const chordRef = useRef<{ key: string; at: number } | null>(null);
 
-  // Boot: seed demo workspace if IndexedDB is empty & start background delta sync
+  // Boot: seed demo workspace, handle 1-click GitHub App Manifest callback, and start background delta sync
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const manifestCode = params.get('cubic_manifest_cb') ? params.get('code') : null;
+    if (manifestCode) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+      void fetch(`https://api.github.com/app-manifests/${encodeURIComponent(manifestCode)}/conversions`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(async (data: { client_id?: string; slug?: string } | null) => {
+          if (data?.client_id) {
+            await updateSettings({ githubClientId: data.client_id });
+            if (data.slug) sessionStorage.setItem('cubic_created_app_slug', data.slug);
+            setNav({ type: 'settings', tab: 'github' });
+          }
+        })
+        .catch(() => {});
+    }
+
     void seedDemoWorkspace().then(async () => {
       // Quietly rename legacy demo saved view if present
       const legacy = await db.savedViews.get('view-perf');
