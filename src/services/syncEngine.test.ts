@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { db, updateSettings } from '../db/database';
+import { emptyReactions } from '../types/github';
 import { parseTaskStats, toggleTaskInMarkdown } from '../utils/markdown';
 import {
   applyPriorityToLabels,
@@ -8,8 +9,49 @@ import {
   getIssuePriority,
   getIssueWorkflowStatus,
 } from '../utils/priority';
-import { seedDemoWorkspace } from './demoData';
 import { syncEngine } from './syncEngine';
+
+async function seedTestFixture() {
+  const now = new Date().toISOString();
+  await db.repos.put({
+    fullName: 'acme/app',
+    owner: 'acme',
+    name: 'app',
+    description: 'Test repo',
+    private: false,
+    defaultBranch: 'main',
+    openIssuesCount: 1,
+    html_url: 'https://github.com/acme/app',
+    isDemo: true,
+    cacheHits304: 0,
+    addedAt: now,
+  });
+
+  await db.issues.put({
+    id: 'acme/app#142',
+    githubId: 90142,
+    repoFullName: 'acme/app',
+    number: 142,
+    title: 'Initial test issue',
+    body: '- [ ] Task one',
+    state: 'open',
+    state_reason: null,
+    locked: false,
+    active_lock_reason: null,
+    user: { id: 1, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+    assignees: [],
+    labels: ['priority:urgent', 'status:in-progress'],
+    milestoneNumber: null,
+    commentsCount: 0,
+    reactions: emptyReactions(),
+    created_at: now,
+    updated_at: now,
+    closed_at: null,
+    html_url: 'https://github.com/acme/app/issues/142',
+    syncStatus: 'synced',
+    localUpdatedAt: now,
+  });
+}
 
 describe('Markdown task lists', () => {
   it('counts and toggles task checkboxes accurately', () => {
@@ -72,13 +114,13 @@ describe('Local-first IndexedDB Sync Engine', () => {
         await db.settings.clear();
       }
     );
-    await seedDemoWorkspace();
+    await seedTestFixture();
   });
 
   it('queues edits offline, coalesces rapid updates, and flushes cleanly when back online', async () => {
     await updateSettings({ offlineMode: true });
 
-    const issueId = 'cubic-hq/cubic-core#142';
+    const issueId = 'acme/app#142';
     await syncEngine.updateIssueLocal(issueId, { title: 'Updated title locally' });
     await syncEngine.updateIssueLocal(issueId, { priority: 2 });
 
@@ -108,7 +150,7 @@ describe('Local-first IndexedDB Sync Engine', () => {
     await updateSettings({ offlineMode: true });
 
     const created = await syncEngine.createIssueLocal({
-      repoFullName: 'cubic-hq/cubic-core',
+      repoFullName: 'acme/app',
       title: 'Offline optimistic issue',
       body: '- [ ] Sync me later',
       priority: 1,
@@ -124,8 +166,8 @@ describe('Local-first IndexedDB Sync Engine', () => {
     await updateSettings({ offlineMode: false });
     await syncEngine.flushMutations();
 
-    const allCoreIssues = await db.issues.where('repoFullName').equals('cubic-hq/cubic-core').toArray();
-    const canonical = allCoreIssues.find((i) => i.title === 'Offline optimistic issue');
+    const allRepoIssues = await db.issues.where('repoFullName').equals('acme/app').toArray();
+    const canonical = allRepoIssues.find((i) => i.title === 'Offline optimistic issue');
     expect(canonical).toBeDefined();
     expect(canonical!.number).toBeGreaterThan(100);
     expect(canonical!.syncStatus).toBe('synced');

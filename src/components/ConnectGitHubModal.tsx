@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Check, FolderGit2, KeyRound, Loader2, Plus, ShieldCheck, X } from 'lucide-react';
-import { db, updateSettings } from '../db/database';
-import { seedDemoWorkspace } from '../services/demoData';
+import { updateSettings } from '../db/database';
 import { githubApi } from '../services/githubApi';
 import { syncEngine } from '../services/syncEngine';
 import type { AppSettings, RepoRecord } from '../types/github';
@@ -69,19 +68,6 @@ export const ConnectGitHubModal: React.FC<ConnectGitHubModalProps> = ({
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleRestoreDemo = async () => {
-    await db.repos.where('isDemo').equals(1).delete().catch(() => {});
-    const demoCount = await db.repos.filter((r) => r.isDemo).count();
-    if (demoCount === 0) {
-      // Force re-seed demo repos even if real repos exist
-      const existing = await db.repos.toArray();
-      if (existing.length === 0) {
-        await seedDemoWorkspace();
-      }
-    }
-    onClose();
   };
 
   const connectedSet = new Set(repos.map((r) => r.fullName.toLowerCase()));
@@ -263,12 +249,12 @@ export const ConnectGitHubModal: React.FC<ConnectGitHubModalProps> = ({
         <div className="px-4 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
           <button
             type="button"
-            onClick={() => void handleRestoreDemo()}
+            onClick={onClose}
             className="hover:text-[var(--text-primary)] cursor-pointer"
           >
             Done
           </button>
-          <span>{repos.length} repositories cached locally</span>
+          <span>{repos.length} repositories connected</span>
         </div>
       </div>
     </ModalDialog>

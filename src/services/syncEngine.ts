@@ -22,7 +22,6 @@ import {
   PRIORITY_META,
   WORKFLOW_STATUS_META,
 } from '../utils/priority';
-import { DEMO_USERS } from './demoData';
 import {
   githubApi,
   GitHubApiError,
@@ -92,7 +91,14 @@ class SyncEngine {
 
   private async getCurrentActor(): Promise<GitHubUser> {
     const settings = await getSettings();
-    return settings.viewer ?? DEMO_USERS.mikael;
+    return (
+      settings.viewer ?? {
+        id: 0,
+        login: 'you',
+        avatar_url: '',
+        html_url: 'https://github.com',
+      }
+    );
   }
 
   /** Enqueue a persistent mutation in IndexedDB and schedule immediate background flush */

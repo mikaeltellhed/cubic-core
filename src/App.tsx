@@ -11,8 +11,8 @@ import { MilestonesView } from './components/MilestonesView';
 import { SettingsView } from './components/SettingsView';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar, type NavSection } from './components/Sidebar';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { db, DEFAULT_SETTINGS, updateSettings } from './db/database';
-import { seedDemoWorkspace } from './services/demoData';
 import { syncEngine } from './services/syncEngine';
 import type {
   DisplayOptions,
@@ -66,13 +66,14 @@ export function App() {
         .catch(() => {});
     }
 
-    void seedDemoWorkspace().then(async () => {
-      // Quietly rename legacy demo saved view if present
-      const legacy = await db.savedViews.get('view-perf');
-      if (legacy && legacy.name === 'Sync & Performance') {
-        await db.savedViews.update('view-perf', { name: 'v1.0 Launch' });
+    // Clean up any legacy demo/test repositories left from earlier sessions
+    void (async () => {
+      const legacyDemoRepos = await db.repos.filter((r) => r.isDemo).toArray();
+      for (const r of legacyDemoRepos) {
+        await syncEngine.removeRepository(r.fullName);
       }
-    });
+      await db.savedViews.bulkDelete(['view-urgent-bugs', 'view-perf']).catch(() => {});
+    })();
     const unsubSync = syncEngine.subscribe(setSyncRuntime);
     const unsubRemap = syncEngine.onIssueRemapped((oldId, newId) => {
       setOpenIssueId((curr) => (curr === oldId ? newId : curr));
@@ -89,7 +90,8 @@ export function App() {
 
   // Reactive IndexedDB Live Queries (0ms local reads)
   const settings = useLiveQuery(() => db.settings.get('singleton'), []) ?? DEFAULT_SETTINGS;
-  const repos = useLiveQuery(() => db.repos.toArray(), []) ?? [];
+  const reposQuery = useLiveQuery(() => db.repos.toArray(), []);
+  const repos = reposQuery ?? [];
   const allIssues = useLiveQuery(() => db.issues.toArray(), []) ?? [];
   const allLabels = useLiveQuery(() => db.labels.toArray(), []) ?? [];
   const allMilestones = useLiveQuery(() => db.milestones.toArray(), []) ?? [];
@@ -451,6 +453,16 @@ export function App() {
         : activeRepo === 'all'
           ? 'All issues'
           : activeRepo.split('/')[1] ?? activeRepo;
+
+  // Wait for initial IndexedDB hydration to avoid onboarding flash
+  if (reposQuery === undefined) {
+    return <div className="h-screen w-screen bg-[var(--bg-shell)]" />;
+  }
+
+  // Upfront Sign-In & Repository Onboarding when no repos are connected yet
+  if (repos.length === 0) {
+    return <WelcomeScreen settings={settings} onSetTheme={handleSetTheme} />;
+  }
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-[var(--bg-shell)] text-[var(--text-primary)]">

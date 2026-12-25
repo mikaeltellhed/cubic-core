@@ -38,7 +38,7 @@ pnpm install
 pnpm dev
 ```
 
-Cubic boots immediately with an interactive demo workspace. Open **Settings → GitHub & Repos** (`G S`) to connect your real GitHub repositories via:
+Cubic opens straight into a clean onboarding screen where you can connect your GitHub repositories via:
 
 1. **Sign in with GitHub (Zero-Config Device Flow)**:
    - Open **Settings → GitHub & Repos** and click **Sign in with GitHub**.
