@@ -21,7 +21,10 @@ export interface DeviceTokenResponse {
 }
 
 export const DEFAULT_GITHUB_CLIENT_ID: string =
-  (import.meta.env.VITE_GITHUB_CLIENT_ID as string | undefined)?.trim() ?? '';
+  (import.meta.env.VITE_GITHUB_CLIENT_ID as string | undefined)?.trim() || 'Iv23livgohMysE7sLDTS';
+
+export const DEFAULT_GITHUB_APP_SLUG: string =
+  (import.meta.env.VITE_GITHUB_APP_SLUG as string | undefined)?.trim() || 'cubic-issues';
 
 function getDeviceEndpoint(kind: 'code' | 'token'): string {
   const customBase = (import.meta.env.VITE_GITHUB_DEVICE_PROXY_URL as string | undefined)?.trim();

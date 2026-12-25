@@ -40,10 +40,10 @@ pnpm dev
 
 Cubic boots immediately with an interactive demo workspace. Open **Settings → GitHub & Repos** (`G S`) to connect your real GitHub repositories via:
 
-1. **Sign in with GitHub (Device Flow — no `client_secret` needed)**:
-   - Create a free GitHub App at `https://github.com/settings/apps/new` with **Enable Device Flow** checked and repository permissions **Issues (Read & write)** + **Metadata (Read-only)**.
-   - Paste its public `Client ID` in **Settings → GitHub & Repos** (or set `VITE_GITHUB_CLIENT_ID` in `.env` — see `.env.example`).
-   - During `pnpm dev`, Vite proxies `/api/github-device/*` automatically. For hosted static deployments (Cloudflare Pages / Vercel), deploy the included zero-secret CORS worker in `proxy/cloudflare-worker.ts` and set `VITE_GITHUB_DEVICE_PROXY_URL`.
+1. **Sign in with GitHub (Zero-Config Device Flow)**:
+   - Open **Settings → GitHub & Repos** and click **Sign in with GitHub**.
+   - Enter the 8-character code on `github.com/login/device`, approve read/write access to your selected repositories' Issues, and you're in—no tokens or client secrets required.
+   - During `pnpm dev`, Vite proxies `/api/github-device/*` automatically. For hosted static deployments (Cloudflare Pages / Vercel), deploy the included zero-secret CORS worker in `proxy/cloudflare-worker.ts` and set `VITE_GITHUB_DEVICE_PROXY_URL` (and optionally `VITE_GITHUB_CLIENT_ID` to use your own GitHub App).
 2. **Fine-Grained Personal Access Token (PAT)**:
    - Stored exclusively in your browser's IndexedDB and sent directly to `api.github.com`.
 3. **Public Repositories (Read-Only)**:

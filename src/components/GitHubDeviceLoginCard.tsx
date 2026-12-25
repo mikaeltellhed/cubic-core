@@ -3,6 +3,7 @@ import { Check, Copy, ExternalLink, Github, Loader2, LogOut, Sparkles } from 'lu
 import { updateSettings } from '../db/database';
 import { githubApi } from '../services/githubApi';
 import {
+  DEFAULT_GITHUB_APP_SLUG,
   DEFAULT_GITHUB_CLIENT_ID,
   pollForDeviceToken,
   requestDeviceCode,
@@ -203,15 +204,29 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
             </div>
           )}
 
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void handleStartDeviceLogin()}
-            className="h-[33px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[12.5px] font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Github className="w-3.5 h-3.5" />}
-            <span>{settings.githubToken ? 'Re-authenticate with GitHub' : 'Sign in with GitHub'}</span>
-          </button>
+          <div className="flex items-center flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handleStartDeviceLogin()}
+              className="h-[33px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[12.5px] font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Github className="w-3.5 h-3.5" />}
+              <span>{settings.githubToken ? 'Re-authenticate with GitHub' : 'Sign in with GitHub'}</span>
+            </button>
+
+            {settings.githubToken && DEFAULT_GITHUB_APP_SLUG && (
+              <a
+                href={`https://github.com/apps/${DEFAULT_GITHUB_APP_SLUG}/installations/new`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-[33px] px-3 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-default)] hover:bg-[var(--bg-active)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+              >
+                <span>Manage repo access</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
         </div>
       ) : (
         <div className="p-3.5 rounded-[8px] bg-[var(--bg-canvas)] border border-[var(--border-default)] space-y-3">
