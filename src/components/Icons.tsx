@@ -1,68 +1,37 @@
 import React from 'react';
 import type { GitHubUser, PriorityLevel, WorkflowStatus } from '../types/github';
 
-export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ size = 20, className = '' }) => {
-  const uid = React.useId().replace(/:/g, '');
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 64 64"
-      fill="none"
-      className={`shrink-0 ${className}`}
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id={`cb-bg-${uid}`} x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#232840" />
-          <stop offset="100%" stopColor="#0f111c" />
-        </linearGradient>
-        <linearGradient id={`cb-top-${uid}`} x1="32" y1="11" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#c7d2fe" />
-          <stop offset="100%" stopColor="#6e7bf2" />
-        </linearGradient>
-        <linearGradient id={`cb-left-${uid}`} x1="14" y1="21" x2="32" y2="53" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#5e6ad2" />
-          <stop offset="100%" stopColor="#3730a3" />
-        </linearGradient>
-        <linearGradient id={`cb-right-${uid}`} x1="50" y1="21" x2="32" y2="53" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#818cf8" />
-          <stop offset="100%" stopColor="#4338ca" />
-        </linearGradient>
-      </defs>
+const CUBE_TILES = [14.5, 27, 39.5];
+
+export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ size = 20, className = '' }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 64 64"
+    fill="none"
+    className={`shrink-0 ${className}`}
+    aria-hidden="true"
+  >
+    <g transform="rotate(-16 32 32)">
       <rect
-        x="2"
-        y="2"
-        width="60"
-        height="60"
-        rx="15"
-        fill={`url(#cb-bg-${uid})`}
-        stroke="#818cf8"
-        strokeOpacity="0.38"
-        strokeWidth="2.2"
-      />
-      <path d="M32 12L49.5 22L32 32L14.5 22L32 12Z" fill={`url(#cb-top-${uid})`} />
-      <path d="M14.5 22L32 32V52L14.5 42V22Z" fill={`url(#cb-left-${uid})`} />
-      <path d="M49.5 22L32 32V52L49.5 42V22Z" fill={`url(#cb-right-${uid})`} />
-      <path d="M32 20.5L41.8 26.2L32 31.8L22.2 26.2L32 20.5Z" fill="#0d0f18" fillOpacity="0.28" />
-      <path
-        d="M14.5 22L32 32L49.5 22M32 32V52"
+        x="10.5"
+        y="10.5"
+        width="43"
+        height="43"
+        rx="6.5"
+        fill="#14161b"
         stroke="#ffffff"
-        strokeOpacity="0.48"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        strokeOpacity="0.14"
+        strokeWidth="1.2"
       />
-      <path
-        d="M32 12L49.5 22V42L32 52L14.5 42V22L32 12Z"
-        stroke="#e0e7ff"
-        strokeOpacity="0.4"
-        strokeWidth="1.3"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-};
+      {CUBE_TILES.map((y) =>
+        CUBE_TILES.map((x) => (
+          <rect key={`${x}-${y}`} x={x} y={y} width="10" height="10" rx="2.1" fill="#ffffff" />
+        ))
+      )}
+    </g>
+  </svg>
+);
 
 export const StatusIcon: React.FC<{ status: WorkflowStatus; size?: number; className?: string }> = ({
   status,
