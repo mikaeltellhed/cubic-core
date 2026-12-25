@@ -232,7 +232,7 @@ export function SelectMenu<T extends string = string>({
               left: coords.left,
               width: menuWidth,
             }}
-            className="cubic-popover z-[70] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden"
+            className="cubic-popover z-[70] rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)] overflow-hidden"
           >
             {searchable && (
               <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">

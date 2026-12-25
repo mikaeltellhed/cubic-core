@@ -61,7 +61,7 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
       </button>
 
       {open && (
-        <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[304px] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-3.5 space-y-3">
+        <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[304px] rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)] p-3.5 space-y-3">
           {/* Layout 2-up Segmented Toggle */}
           <div className="grid grid-cols-2 gap-1.5">
             <button

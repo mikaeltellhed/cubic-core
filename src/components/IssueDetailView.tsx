@@ -43,6 +43,7 @@ import {
 } from '../utils/priority';
 import { formatDueDate, formatFullDate, formatRelativeDate } from '../utils/time';
 import { PriorityIcon, ProgressRing, StatusIcon, UserAvatar } from './Icons';
+import { AnchoredPopover } from './AnchoredPopover';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ReactionBar } from './ReactionBar';
 import { SelectMenu } from './SelectMenu';
@@ -117,33 +118,9 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const [labelSearch, setLabelSearch] = useState('');
   const [assigneeSearch, setAssigneeSearch] = useState('');
 
-  const assigneeMenuRef = useRef<HTMLDivElement>(null);
-  const labelMenuRef = useRef<HTMLDivElement>(null);
-  const lockMenuRef = useRef<HTMLDivElement>(null);
-
-  // Close custom sidebar popovers on outside click / Escape
-  useEffect(() => {
-    if (!assigneePickerOpen && !labelPickerOpen && !lockMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (assigneePickerOpen && !assigneeMenuRef.current?.contains(t)) setAssigneePickerOpen(false);
-      if (labelPickerOpen && !labelMenuRef.current?.contains(t)) setLabelPickerOpen(false);
-      if (lockMenuOpen && !lockMenuRef.current?.contains(t)) setLockMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setAssigneePickerOpen(false);
-        setLabelPickerOpen(false);
-        setLockMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [assigneePickerOpen, labelPickerOpen, lockMenuOpen]);
+  const assigneeBtnRef = useRef<HTMLButtonElement>(null);
+  const labelBtnRef = useRef<HTMLButtonElement>(null);
+  const lockBtnRef = useRef<HTMLButtonElement>(null);
 
   // Quick property shortcuts inside Issue Detail (S, P, A, L, M)
   useEffect(() => {
@@ -904,9 +881,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                 }))}
               />
 
-              {/* Assignees (Command-style popup with search & A keycap) */}
-              <div ref={assigneeMenuRef} className="relative">
+              {/* Assignees (Portaled popover — never clipped!) */}
+              <div>
                 <button
+                  ref={assigneeBtnRef}
                   type="button"
                   onClick={() => {
                     setAssigneeSearch('');
@@ -933,83 +911,87 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   )}
                 </button>
 
-                {assigneePickerOpen && (
-                  <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[252px] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
-                    <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
-                      <input
-                        type="text"
-                        autoFocus
-                        value={assigneeSearch}
-                        onChange={(e) => setAssigneeSearch(e.target.value)}
-                        placeholder="Assign to…"
-                        className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                      />
-                      <kbd className="kbd-key">A</kbd>
-                    </div>
-                    <div className="p-1.5 max-h-[260px] overflow-y-auto space-y-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void syncEngine.updateIssueLocal(issue.id, { assignees: [] });
-                          setAssigneePickerOpen(false);
-                        }}
-                        className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2.5">
-                          <UserCircle2 className="w-4 h-4 text-[var(--text-muted)]" />
-                          <span>No assignee</span>
-                        </span>
-                        <span className="flex items-center gap-2">
-                          {issue.assignees.length === 0 && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
-                          <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)]">0</span>
-                        </span>
-                      </button>
-
-                      {collaborators.length > 0 && (
-                        <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-[var(--text-muted)]">
-                          Collaborators
-                        </div>
-                      )}
-
-                      {collaborators
-                        .filter(
-                          (u) =>
-                            !assigneeSearch.trim() ||
-                            (u.name ?? u.login).toLowerCase().includes(assigneeSearch.trim().toLowerCase())
-                        )
-                        .map((u, idx) => {
-                          const assigned = issue.assignees.some((a) => a.login === u.login);
-                          return (
-                            <button
-                              key={u.login}
-                              type="button"
-                              onClick={() => handleToggleAssignee(u)}
-                              className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                            >
-                              <span className="flex items-center gap-2.5 truncate">
-                                <UserAvatar user={u} size={18} />
-                                <span className="truncate">{u.name ?? u.login}</span>
-                              </span>
-                              <span className="flex items-center gap-2 shrink-0">
-                                {assigned && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
-                                {idx < 9 && (
-                                  <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)]">
-                                    {idx + 1}
-                                  </span>
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
-                    </div>
+                <AnchoredPopover
+                  open={assigneePickerOpen}
+                  onClose={() => setAssigneePickerOpen(false)}
+                  anchorRef={assigneeBtnRef}
+                  width={252}
+                  placement="bottom-end"
+                >
+                  <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={assigneeSearch}
+                      onChange={(e) => setAssigneeSearch(e.target.value)}
+                      placeholder="Assign to…"
+                      className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                    />
+                    <kbd className="kbd-key">A</kbd>
                   </div>
-                )}
+                  <div className="p-1.5 max-h-[260px] overflow-y-auto space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void syncEngine.updateIssueLocal(issue.id, { assignees: [] });
+                        setAssigneePickerOpen(false);
+                      }}
+                      className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <UserCircle2 className="w-4 h-4 text-[var(--text-muted)]" />
+                        <span>No assignee</span>
+                      </span>
+                      <span className="flex items-center gap-2">
+                        {issue.assignees.length === 0 && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                        <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)]">0</span>
+                      </span>
+                    </button>
+
+                    {collaborators.length > 0 && (
+                      <div className="px-2.5 pt-2 pb-1 text-[11.5px] font-medium text-[var(--text-muted)]">
+                        Collaborators
+                      </div>
+                    )}
+
+                    {collaborators
+                      .filter(
+                        (u) =>
+                          !assigneeSearch.trim() ||
+                          (u.name ?? u.login).toLowerCase().includes(assigneeSearch.trim().toLowerCase())
+                      )
+                      .map((u, idx) => {
+                        const assigned = issue.assignees.some((a) => a.login === u.login);
+                        return (
+                          <button
+                            key={u.login}
+                            type="button"
+                            onClick={() => handleToggleAssignee(u)}
+                            className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2.5 truncate">
+                              <UserAvatar user={u} size={18} />
+                              <span className="truncate">{u.name ?? u.login}</span>
+                            </span>
+                            <span className="flex items-center gap-2 shrink-0">
+                              {assigned && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                              {idx < 9 && (
+                                <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)]">
+                                  {idx + 1}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </AnchoredPopover>
               </div>
             </div>
           </div>
 
-          {/* Labels Section (Screenshot 5 style) */}
-          <div ref={labelMenuRef} className="space-y-2.5 relative">
+          {/* Labels Section (Portaled to the left of Add label — zero clipping!) */}
+          <div className="space-y-2.5">
             <span className="text-[12px] font-medium text-[var(--text-muted)] block">Labels</span>
 
             <div className="flex flex-wrap gap-1.5">
@@ -1038,6 +1020,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               })}
 
               <button
+                ref={labelBtnRef}
                 type="button"
                 onClick={() => {
                   setLabelSearch('');
@@ -1052,44 +1035,48 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               </button>
             </div>
 
-            {labelPickerOpen && (
-              <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[252px] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
-                <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
-                  <input
-                    type="text"
-                    autoFocus
-                    value={labelSearch}
-                    onChange={(e) => setLabelSearch(e.target.value)}
-                    placeholder="Add labels…"
-                    className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-                  />
-                  <kbd className="kbd-key">L</kbd>
-                </div>
-                <div className="p-1.5 max-h-[250px] overflow-y-auto space-y-0.5">
-                  {filteredRepoLabels.length === 0 ? (
-                    <div className="px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">No labels found</div>
-                  ) : (
-                    filteredRepoLabels.map((l) => {
-                      const active = issue.labels.includes(l.name);
-                      return (
-                        <button
-                          key={l.id}
-                          type="button"
-                          onClick={() => handleToggleLabel(l.name)}
-                          className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                        >
-                          <span className="flex items-center gap-2.5 truncate">
-                            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: `#${l.color}` }} />
-                            <span className="truncate">{l.name}</span>
-                          </span>
-                          {active && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
+            <AnchoredPopover
+              open={labelPickerOpen}
+              onClose={() => setLabelPickerOpen(false)}
+              anchorRef={labelBtnRef}
+              width={252}
+              placement="left-start"
+            >
+              <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
+                <input
+                  type="text"
+                  autoFocus
+                  value={labelSearch}
+                  onChange={(e) => setLabelSearch(e.target.value)}
+                  placeholder="Add labels…"
+                  className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                />
+                <kbd className="kbd-key">L</kbd>
               </div>
-            )}
+              <div className="p-1.5 max-h-[260px] overflow-y-auto space-y-0.5">
+                {filteredRepoLabels.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">No labels found</div>
+                ) : (
+                  filteredRepoLabels.map((l) => {
+                    const active = issue.labels.includes(l.name);
+                    return (
+                      <button
+                        key={l.id}
+                        type="button"
+                        onClick={() => handleToggleLabel(l.name)}
+                        className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: `#${l.color}` }} />
+                          <span className="truncate">{l.name}</span>
+                        </span>
+                        {active && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </AnchoredPopover>
           </div>
 
           {/* Milestone Section */}
@@ -1151,7 +1138,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
           </div>
 
           {/* GitHub Conversation Controls */}
-          <div ref={lockMenuRef} className="space-y-2 pt-2 border-t border-[var(--border-subtle)] relative">
+          <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
             <span className="text-[12px] font-medium text-[var(--text-muted)] block">Conversation</span>
             {issue.locked ? (
               <button
@@ -1165,6 +1152,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
             ) : (
               <div>
                 <button
+                  ref={lockBtnRef}
                   type="button"
                   onClick={() => setLockMenuOpen((v) => !v)}
                   className="w-full flex items-center gap-2 h-[30px] px-2.5 -mx-2.5 rounded-[7px] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
@@ -1172,8 +1160,14 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   <Lock className="w-3.5 h-3.5" />
                   <span>Lock conversation…</span>
                 </button>
-                {lockMenuOpen && (
-                  <div className="cubic-popover mt-1 p-1.5 rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] space-y-0.5">
+                <AnchoredPopover
+                  open={lockMenuOpen}
+                  onClose={() => setLockMenuOpen(false)}
+                  anchorRef={lockBtnRef}
+                  width={200}
+                  placement="left-start"
+                >
+                  <div className="p-1.5 space-y-0.5">
                     <div className="px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)]">Lock reason</div>
                     {LOCK_REASONS.map((r) => (
                       <button
@@ -1189,7 +1183,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                       </button>
                     ))}
                   </div>
-                )}
+                </AnchoredPopover>
               </div>
             )}
 

@@ -141,7 +141,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
               <div
                 onClick={(e) => e.stopPropagation()}
                 onMouseLeave={() => setPriorityMenuOpen(false)}
-                className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[168px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]"
+                className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[168px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
               >
                 {PRIORITY_ORDER.map((p) => (
                   <button
@@ -188,7 +188,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
             <div
               onClick={(e) => e.stopPropagation()}
               onMouseLeave={() => setStatusMenuOpen(false)}
-              className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[172px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]"
+              className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[172px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
             >
               {WORKFLOW_STATUS_ORDER.map((s) => (
                 <button

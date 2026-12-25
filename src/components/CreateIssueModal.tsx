@@ -17,6 +17,7 @@ import {
   WORKFLOW_STATUS_META,
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
+import { AnchoredPopover } from './AnchoredPopover';
 import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 import { ModalDialog } from './ModalDialog';
 import { SelectMenu } from './SelectMenu';
@@ -54,6 +55,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   const [milestoneNumber, setMilestoneNumber] = useState<number | null>(null);
   const [createMore, setCreateMore] = useState(false);
   const [showLabelPicker, setShowLabelPicker] = useState(false);
+  const labelBtnRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -271,9 +273,10 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
             ]}
           />
 
-          {/* Labels toggle */}
-          <div className="relative">
+          {/* Labels toggle (Portaled — never clipped inside modal!) */}
+          <div>
             <button
+              ref={labelBtnRef}
               type="button"
               onClick={() => setShowLabelPicker((v) => !v)}
               className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
@@ -281,8 +284,14 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
               <Tag className="w-3 h-3 text-[var(--text-muted)]" />
               <span>Labels{selectedLabels.length > 0 ? ` (${selectedLabels.length})` : ''}</span>
             </button>
-            {showLabelPicker && (
-              <div className="cubic-popover absolute left-0 bottom-[calc(100%+6px)] z-50 w-[212px] max-h-[220px] overflow-y-auto p-1.5 rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] space-y-0.5">
+            <AnchoredPopover
+              open={showLabelPicker}
+              onClose={() => setShowLabelPicker(false)}
+              anchorRef={labelBtnRef}
+              width={220}
+              placement="bottom-start"
+            >
+              <div className="p-1.5 max-h-[220px] overflow-y-auto space-y-0.5">
                 {repoLabels.map((l) => {
                   const checked = selectedLabels.includes(l.name);
                   return (
@@ -305,7 +314,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
                   );
                 })}
               </div>
-            )}
+            </AnchoredPopover>
           </div>
         </div>
 

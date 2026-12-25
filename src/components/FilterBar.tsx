@@ -127,7 +127,7 @@ export const FilterMenuButton: React.FC<{
       </button>
 
       {open && (
-        <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[264px] rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
+        <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-50 w-[264px] rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)] overflow-hidden">
           <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
             <input
               ref={inputRef}

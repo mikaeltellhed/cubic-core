@@ -135,7 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
 
           {workspaceMenuOpen && (
-            <div className="cubic-popover absolute left-0 top-[calc(100%+6px)] z-50 w-[236px] rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-1.5 text-[13px]">
+            <div className="cubic-popover absolute left-0 top-[calc(100%+6px)] z-50 w-[236px] rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)] p-1.5 text-[13px]">
               <button
                 type="button"
                 onClick={() => {
