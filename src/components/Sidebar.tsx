@@ -1,0 +1,422 @@
+import React, { useState } from 'react';
+import {
+  Activity,
+  AlertCircle,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
+  Flame,
+  FolderGit2,
+  Inbox,
+  Layers,
+  Milestone,
+  Monitor,
+  Moon,
+  Plus,
+  Search,
+  Settings,
+  SquarePen,
+  Sun,
+  Tag,
+  UserCircle2,
+  WifiOff,
+  Zap,
+} from 'lucide-react';
+import type { AppSettings, RepoRecord, SavedView } from '../types/github';
+import { CubicLogo } from './Icons';
+import type { SettingsTab } from './SettingsView';
+
+export type NavSection =
+  | { type: 'inbox' }
+  | { type: 'my_issues' }
+  | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'triage' | 'closed' }
+  | { type: 'milestones' }
+  | { type: 'labels' }
+  | { type: 'saved_view'; viewId: string }
+  | { type: 'settings'; tab?: SettingsTab };
+
+interface SidebarProps {
+  nav: NavSection;
+  onNavigate: (next: NavSection) => void;
+  repos: RepoRecord[];
+  activeRepo: string | 'all';
+  onSelectRepo: (repo: string | 'all') => void;
+  savedViews: SavedView[];
+  settings: AppSettings;
+  inboxUnreadCount: number;
+  triageCountsByRepo: Record<string, number>;
+  pendingMutationsCount: number;
+  failedMutationsCount: number;
+  onOpenCommandPalette: () => void;
+  onOpenNewIssue: () => void;
+  onOpenConnectRepo: () => void;
+  onSetTheme: (theme: 'dark' | 'light' | 'system') => void;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  nav,
+  onNavigate,
+  repos,
+  activeRepo,
+  onSelectRepo,
+  savedViews,
+  settings,
+  inboxUnreadCount,
+  triageCountsByRepo,
+  pendingMutationsCount,
+  failedMutationsCount,
+  onOpenCommandPalette,
+  onOpenNewIssue,
+  onOpenConnectRepo,
+  onSetTheme,
+}) => {
+  const [workspaceOpen, setWorkspaceOpen] = useState(true);
+  const [viewsOpen, setViewsOpen] = useState(true);
+  const [reposOpen, setReposOpen] = useState(true);
+  const [expandedRepos, setExpandedRepos] = useState<Record<string, boolean>>(() => {
+    const map: Record<string, boolean> = {};
+    for (const r of repos) map[r.fullName] = true;
+    return map;
+  });
+
+  const toggleRepoExpand = (fullName: string) => {
+    setExpandedRepos((prev) => ({ ...prev, [fullName]: !(prev[fullName] ?? true) }));
+  };
+
+  const navItemClass = (active: boolean) =>
+    `group flex items-center justify-between w-full h-[29px] px-2 rounded-[6px] text-[13px] transition-colors cursor-pointer select-none ${
+      active
+        ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+    }`;
+
+  return (
+    <aside
+      aria-label="Workspace navigation"
+      className="w-[232px] shrink-0 h-full flex flex-col bg-[var(--bg-sidebar)] select-none"
+    >
+      {/* Top Workspace Bar */}
+      <div className="h-[46px] px-3 flex items-center justify-between shrink-0">
+        <button
+          type="button"
+          onClick={onOpenConnectRepo}
+          className="flex items-center gap-2 px-1.5 py-1 -ml-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer min-w-0"
+          title="Manage GitHub connection & repositories"
+        >
+          <CubicLogo size={22} />
+          <span className="text-[14px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] truncate">
+            Cubic
+          </span>
+          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </button>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="Search & Command Menu (⌘K)"
+            aria-label="Search and command menu"
+            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <Search className="w-[14px] h-[14px]" />
+          </button>
+          <button
+            type="button"
+            onClick={onOpenNewIssue}
+            title="New issue (C)"
+            aria-label="Create new issue"
+            className="w-7 h-7 flex items-center justify-center rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+          >
+            <SquarePen className="w-[13.5px] h-[13.5px]" />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Nav */}
+      <nav className="flex-1 overflow-y-auto px-2 pb-3 space-y-4">
+        {/* Primary Links */}
+        <div className="space-y-0.5">
+          <button
+            type="button"
+            onClick={() => onNavigate({ type: 'inbox' })}
+            className={navItemClass(nav.type === 'inbox')}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Inbox className="w-[14px] h-[14px] text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">Inbox</span>
+            </span>
+            {inboxUnreadCount > 0 && (
+              <span className="px-1.5 py-0.5 text-[11px] leading-none rounded-[4px] bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] tabular-nums">
+                {inboxUnreadCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigate({ type: 'my_issues' })}
+            className={navItemClass(nav.type === 'my_issues')}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <UserCircle2 className="w-[14px] h-[14px] text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">My issues</span>
+            </span>
+          </button>
+        </div>
+
+        {/* Workspace Section */}
+        <div>
+          <button
+            type="button"
+            onClick={() => setWorkspaceOpen((v) => !v)}
+            className="flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer w-full"
+          >
+            <span>Workspace</span>
+            {workspaceOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          </button>
+          {workspaceOpen && (
+            <div className="mt-0.5 space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectRepo('all');
+                  onNavigate({ type: 'all_issues', repo: 'all', tab: 'active' });
+                }}
+                className={navItemClass(nav.type === 'all_issues' && activeRepo === 'all')}
+              >
+                <span className="flex items-center gap-2">
+                  <Layers className="w-[14px] h-[14px] text-[var(--text-muted)]" />
+                  <span>All issues</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate({ type: 'milestones' })}
+                className={navItemClass(nav.type === 'milestones')}
+              >
+                <span className="flex items-center gap-2">
+                  <Milestone className="w-[14px] h-[14px] text-[var(--text-muted)]" />
+                  <span>Milestones</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate({ type: 'labels' })}
+                className={navItemClass(nav.type === 'labels')}
+              >
+                <span className="flex items-center gap-2">
+                  <Tag className="w-[14px] h-[14px] text-[var(--text-muted)]" />
+                  <span>Labels</span>
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Saved Custom Views */}
+        {savedViews.length > 0 && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setViewsOpen((v) => !v)}
+              className="flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer w-full"
+            >
+              <span>Views</span>
+              {viewsOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            </button>
+            {viewsOpen && (
+              <div className="mt-0.5 space-y-0.5">
+                {savedViews.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => onNavigate({ type: 'saved_view', viewId: v.id })}
+                    className={navItemClass(nav.type === 'saved_view' && nav.viewId === v.id)}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {v.icon === 'flame' ? (
+                        <Flame className="w-[13.5px] h-[13.5px] text-[var(--warning-fg)] shrink-0" />
+                      ) : (
+                        <Zap className="w-[13.5px] h-[13.5px] text-[var(--accent-fg)] shrink-0" />
+                      )}
+                      <span className="truncate">{v.name}</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Connected Repositories */}
+        <div>
+          <div className="flex items-center justify-between px-2 py-1">
+            <button
+              type="button"
+              onClick={() => setReposOpen((v) => !v)}
+              className="flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+            >
+              <span>Repositories</span>
+              {reposOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenConnectRepo}
+              title="Connect GitHub repository"
+              aria-label="Connect GitHub repository"
+              className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {reposOpen && (
+            <div className="mt-0.5 space-y-1">
+              {repos.map((repo) => {
+                const isExpanded = expandedRepos[repo.fullName] ?? true;
+                const triageCount = triageCountsByRepo[repo.fullName] ?? 0;
+                const isActiveRepo = nav.type === 'all_issues' && activeRepo === repo.fullName;
+
+                return (
+                  <div key={repo.fullName}>
+                    <button
+                      type="button"
+                      onClick={() => toggleRepoExpand(repo.fullName)}
+                      className="flex items-center gap-1.5 w-full h-[28px] px-2 rounded-[6px] text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <span className="w-4 h-4 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0">
+                        <FolderGit2 className="w-3 h-3" />
+                      </span>
+                      <span className="truncate flex-1 text-left">{repo.name}</span>
+                      {repo.isDemo && (
+                        <span className="text-[10px] px-1 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
+                          demo
+                        </span>
+                      )}
+                      {isExpanded ? (
+                        <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                      )}
+                    </button>
+
+                    {isExpanded && (
+                      <div className="pl-3 mt-0.5 space-y-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectRepo(repo.fullName);
+                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'triage' });
+                          }}
+                          className={navItemClass(isActiveRepo && nav.tab === 'triage')}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Activity className="w-[13.5px] h-[13.5px] text-[var(--status-triage)]" />
+                            <span>Triage</span>
+                          </span>
+                          {triageCount > 0 && (
+                            <span className="px-1.5 py-0.5 text-[11px] leading-none rounded-[4px] bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] tabular-nums">
+                              {triageCount}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectRepo(repo.fullName);
+                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'active' });
+                          }}
+                          className={navItemClass(
+                            isActiveRepo && (nav.tab === 'active' || nav.tab === 'all' || !nav.tab)
+                          )}
+                        >
+                          <span className="flex items-center gap-2">
+                            <CircleDot className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
+                            <span>Issues</span>
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </nav>
+
+      {/* Bottom Settings & Theme Bar (Sync stays invisible unless offline or error) */}
+      <div className="p-2 border-t border-[var(--border-subtle)] space-y-1 shrink-0">
+        {(settings.offlineMode || failedMutationsCount > 0) && (
+          <button
+            type="button"
+            onClick={() => onNavigate({ type: 'settings', tab: 'sync' })}
+            className="w-full flex items-center justify-between px-2 py-1.5 rounded-[6px] text-[12px] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              {settings.offlineMode ? (
+                <WifiOff className="w-3.5 h-3.5 text-[var(--warning-fg)] shrink-0" />
+              ) : (
+                <AlertCircle className="w-3.5 h-3.5 text-[var(--danger)] shrink-0" />
+              )}
+              <span className="text-[var(--text-secondary)] truncate">
+                {settings.offlineMode
+                  ? `Offline${pendingMutationsCount > 0 ? ` · ${pendingMutationsCount} pending` : ''}`
+                  : `${failedMutationsCount} sync error${failedMutationsCount > 1 ? 's' : ''}`}
+              </span>
+            </span>
+          </button>
+        )}
+
+        <div className="flex items-center justify-between gap-1 px-1 py-0.5">
+          <button
+            type="button"
+            onClick={() => onNavigate({ type: 'settings', tab: 'general' })}
+            className={`flex items-center gap-2 h-[28px] px-2 rounded-[6px] min-w-0 flex-1 text-[12.5px] transition-colors cursor-pointer ${
+              nav.type === 'settings'
+                ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title="Workspace Settings (G S)"
+          >
+            <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+            <span className="truncate">Settings</span>
+          </button>
+
+          <div
+            role="group"
+            aria-label="Theme"
+            className="flex items-center p-0.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] shrink-0"
+          >
+            {(
+              [
+                ['light', Sun, 'Light mode'],
+                ['dark', Moon, 'Dark mode'],
+                ['system', Monitor, 'System theme'],
+              ] as const
+            ).map(([mode, Icon, label]) => {
+              const active = settings.theme === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => onSetTheme(mode)}
+                  title={label}
+                  aria-label={label}
+                  aria-pressed={active}
+                  className={`w-[22px] h-[20px] flex items-center justify-center rounded-[4px] transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                  }`}
+                >
+                  <Icon className="w-3 h-3" />
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </aside>
+  );
+};

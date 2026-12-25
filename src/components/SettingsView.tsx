@@ -1,0 +1,661 @@
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Database,
+  FolderGit2,
+  KeyRound,
+  Keyboard,
+  Loader2,
+  Monitor,
+  Moon,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Settings,
+  ShieldCheck,
+  Sliders,
+  Sun,
+  Trash2,
+  Wifi,
+  WifiOff,
+  Zap,
+} from 'lucide-react';
+import { updateSettings } from '../db/database';
+import { githubApi } from '../services/githubApi';
+import { syncEngine } from '../services/syncEngine';
+import type { AppSettings, MutationRecord, RepoRecord } from '../types/github';
+import { formatRelativeDate } from '../utils/time';
+import { GitHubDeviceLoginCard } from './GitHubDeviceLoginCard';
+import { UserAvatar } from './Icons';
+
+export type SettingsTab = 'general' | 'github' | 'sync';
+
+interface SettingsViewProps {
+  initialTab?: SettingsTab;
+  settings: AppSettings;
+  repos: RepoRecord[];
+  mutations: MutationRecord[];
+  cachedCounts: { issues: number; comments: number; labels: number; milestones: number };
+  isSyncing: boolean;
+  onSetTheme: (theme: 'dark' | 'light' | 'system') => void;
+  onToggleOffline: () => void;
+  onSyncAll: (full?: boolean) => void;
+  onOpenShortcuts: () => void;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  initialTab = 'general',
+  settings,
+  repos,
+  mutations,
+  cachedCounts,
+  isSyncing,
+  onSetTheme,
+  onToggleOffline,
+  onSyncAll,
+  onOpenShortcuts,
+}) => {
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [tokenInput, setTokenInput] = useState(settings.githubToken);
+  const [repoInput, setRepoInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [userRepos, setUserRepos] = useState<
+    { full_name: string; description: string; private: boolean; open_issues_count: number }[]
+  >([]);
+
+  const total304Hits = repos.reduce((sum, r) => sum + (r.cacheHits304 ?? 0), 0);
+  const resetMinutes =
+    settings.rateLimitReset && settings.rateLimitReset > Date.now()
+      ? Math.max(1, Math.round((settings.rateLimitReset - Date.now()) / 60_000))
+      : null;
+  const connectedSet = new Set(repos.map((r) => r.fullName.toLowerCase()));
+
+  const handleSaveToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const cleaned = tokenInput.trim();
+      if (!cleaned) {
+        await updateSettings({ githubToken: '' });
+        setUserRepos([]);
+        setStatusMsg('GitHub token cleared.');
+        return;
+      }
+      const viewer = await githubApi.getViewer(cleaned);
+      await updateSettings({ githubToken: cleaned, viewer });
+      const fetchedRepos = await githubApi.listUserRepos(cleaned);
+      setUserRepos(fetchedRepos.slice(0, 20));
+      setStatusMsg(`Connected as @${viewer.login}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to authenticate with GitHub');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddRepo = async (fullName: string) => {
+    setError(null);
+    setStatusMsg(null);
+    setBusy(true);
+    try {
+      const added = await syncEngine.connectRepository(fullName);
+      setRepoInput('');
+      setStatusMsg(`Connected ${added.fullName}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load repository');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const tabs: { id: SettingsTab; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: 'general', label: 'General', icon: <Sliders className="w-3.5 h-3.5" /> },
+    { id: 'github', label: 'GitHub & Repos', icon: <FolderGit2 className="w-3.5 h-3.5" /> },
+    {
+      id: 'sync',
+      label: 'Sync & Performance',
+      icon: <Database className="w-3.5 h-3.5" />,
+      badge: mutations.length > 0 ? mutations.length : undefined,
+    },
+  ];
+
+  return (
+    <div className="flex-1 flex flex-col h-full bg-[var(--bg-canvas)] min-w-0">
+      {/* Header */}
+      <header className="h-[46px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2">
+          <Settings className="w-4 h-4 text-[var(--text-muted)]" />
+          <h1 className="text-[14px] font-semibold text-[var(--text-primary)]">Settings</h1>
+        </div>
+      </header>
+
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Settings Left Sub-Nav */}
+        <nav
+          aria-label="Settings sections"
+          className="w-[210px] shrink-0 border-r border-[var(--border-subtle)] p-3 space-y-0.5 hidden sm:block"
+        >
+          {tabs.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`w-full flex items-center justify-between h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span className="text-[var(--text-muted)]">{t.icon}</span>
+                  <span>{t.label}</span>
+                </span>
+                {t.badge !== undefined && (
+                  <span className="px-1.5 py-0.5 text-[10.5px] leading-none rounded bg-[var(--warning-soft)] text-[var(--warning-fg)] tabular-nums">
+                    {t.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Settings Content Area */}
+        <div className="flex-1 overflow-y-auto p-6">
+          {/* Mobile Tab Strip */}
+          <div className="flex sm:hidden items-center gap-1 mb-5">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id)}
+                className={`h-[28px] px-2.5 rounded-[6px] text-[12px] cursor-pointer ${
+                  tab === t.id
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="max-w-[780px] space-y-6">
+            {/* GENERAL TAB */}
+            {tab === 'general' && (
+              <>
+                <div className="space-y-1">
+                  <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">Appearance</h2>
+                  <p className="text-[12.5px] text-[var(--text-muted)]">
+                    Choose how Cubic looks across your workspace.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  {(
+                    [
+                      ['light', 'Light', Sun],
+                      ['dark', 'Dark', Moon],
+                      ['system', 'System', Monitor],
+                    ] as const
+                  ).map(([mode, label, Icon]) => {
+                    const active = settings.theme === mode;
+                    return (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => onSetTheme(mode)}
+                        className={`p-3.5 rounded-[8px] border text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
+                            : 'bg-[var(--bg-surface)]/75 border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-default)]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span className="text-[13px] font-medium">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="border-t border-[var(--border-subtle)] pt-5 flex items-center justify-between">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                      Keyboard shortcuts
+                    </div>
+                    <div className="text-[12px] text-[var(--text-muted)]">
+                      Navigate, filter, and edit issues without touching your mouse.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenShortcuts}
+                    className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Keyboard className="w-3.5 h-3.5" />
+                    <span>View shortcuts</span>
+                    <kbd className="kbd-key ml-1">?</kbd>
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* GITHUB & REPOS TAB */}
+            {tab === 'github' && (
+              <>
+                <div className="space-y-1">
+                  <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                    GitHub Account & Repositories
+                  </h2>
+                  <p className="text-[12.5px] text-[var(--text-muted)]">
+                    Sign in with GitHub Device Flow, paste a personal access token, or load any public repository.
+                  </p>
+                </div>
+
+                <GitHubDeviceLoginCard
+                  settings={settings}
+                  onSignedIn={(viewer, fetchedRepos) => {
+                    setUserRepos(fetchedRepos);
+                    setStatusMsg(`Signed in as @${viewer.login} — pick any repository below to connect.`);
+                  }}
+                />
+
+                <details className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45">
+                  <summary className="px-4 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                    <span>Or connect with a Personal Access Token (PAT)</span>
+                  </summary>
+                  <form onSubmit={(e) => void handleSaveToken(e)} className="px-4 pb-4 pt-1 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="settings-gh-pat" className="text-[12px] text-[var(--text-muted)]">
+                        Fine-grained or classic token
+                      </label>
+                      {settings.githubToken && settings.viewer && (
+                        <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--success)]">
+                          <UserAvatar user={settings.viewer} size={15} />@{settings.viewer.login}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="settings-gh-pat"
+                        type="password"
+                        value={tokenInput}
+                        onChange={(e) => setTokenInput(e.target.value)}
+                        placeholder="ghp_... or github_pat_..."
+                        className="flex-1 h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="h-[32px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>Verify & Save</span>
+                      </button>
+                    </div>
+
+                    <p className="text-[11.5px] text-[var(--text-muted)] flex items-start gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)] shrink-0 mt-0.5" />
+                      <span>
+                        Stored only in your browser and sent directly to <code>api.github.com</code>. Fine-grained
+                        scopes: <strong>Issues (Read &amp; write)</strong> + <strong>Metadata (Read)</strong>.
+                      </span>
+                    </p>
+                  </form>
+                </details>
+
+                {/* Add Repo */}
+                <div className="p-4 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 space-y-3">
+                  <label htmlFor="settings-repo-add" className="text-[12.5px] font-medium text-[var(--text-primary)] block">
+                    Add a repository
+                  </label>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (repoInput.trim()) void handleAddRepo(repoInput);
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      id="settings-repo-add"
+                      type="text"
+                      value={repoInput}
+                      onChange={(e) => setRepoInput(e.target.value)}
+                      placeholder="owner/repo (e.g. vitejs/vite)"
+                      className="flex-1 h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !repoInput.trim()}
+                      className="h-[32px] px-3 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-default)] hover:bg-[var(--bg-active)] text-[12px] text-[var(--text-primary)] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Connect</span>
+                    </button>
+                  </form>
+
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[11px] text-[var(--text-muted)]">Try a public repo:</span>
+                    {['vitejs/vite', 'pmndrs/zustand', 'dexie/Dexie.js'].map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        disabled={busy || connectedSet.has(sample.toLowerCase())}
+                        onClick={() => void handleAddRepo(sample)}
+                        className="h-[22px] px-2 rounded-[5px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] text-[11px] font-mono-tabular text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {error && (
+                  <div className="p-2.5 rounded-[6px] bg-[var(--danger-soft)] text-[var(--danger)] text-[12px]">
+                    {error}
+                  </div>
+                )}
+                {statusMsg && (
+                  <div className="p-2.5 rounded-[6px] bg-[var(--accent-soft)] text-[var(--text-primary)] text-[12px]">
+                    {statusMsg}
+                  </div>
+                )}
+
+                {userRepos.length > 0 && (
+                  <div className="rounded-[9px] border border-[var(--border-subtle)] overflow-hidden divide-y divide-[var(--border-subtle)]">
+                    {userRepos.map((r) => {
+                      const isAdded = connectedSet.has(r.full_name.toLowerCase());
+                      return (
+                        <div key={r.full_name} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                              {r.full_name}
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)] truncate">
+                              {r.open_issues_count} open · {r.description || 'No description'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isAdded || busy}
+                            onClick={() => void handleAddRepo(r.full_name)}
+                            className="h-[25px] px-2.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-primary)] disabled:opacity-50 flex items-center gap-1 cursor-pointer shrink-0"
+                          >
+                            {isAdded ? (
+                              <>
+                                <Check className="w-3 h-3 text-[var(--success)]" />
+                                <span>Connected</span>
+                              </>
+                            ) : (
+                              <span>Connect</span>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Connected Repos List */}
+                <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
+                  <div className="px-4 h-[38px] border-b border-[var(--border-subtle)] flex items-center justify-between">
+                    <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      Connected Repositories ({repos.length})
+                    </h3>
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {repos.map((r) => (
+                      <div key={r.fullName} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[13px] font-medium text-[var(--text-primary)]">{r.fullName}</span>
+                            {r.isDemo && (
+                              <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--text-muted)]">
+                                demo
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--text-muted)] truncate">
+                            {r.description || 'GitHub repository'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void syncEngine.removeRepository(r.fullName)}
+                          title="Disconnect repository"
+                          className="w-[26px] h-[26px] flex items-center justify-center rounded-[5px] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* SYNC & PERFORMANCE TAB */}
+            {tab === 'sync' && (
+              <>
+                <div className="flex items-start justify-between gap-4 flex-wrap">
+                  <div className="space-y-1">
+                    <h2 className="text-[15px] font-semibold text-[var(--text-primary)]">
+                      Sync & Performance
+                    </h2>
+                    <p className="text-[12.5px] text-[var(--text-muted)]">
+                      Local IndexedDB cache, background outbox queue, and GitHub API rate limits.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onToggleOffline}
+                      className={`flex items-center gap-1.5 h-[28px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                        settings.offlineMode
+                          ? 'bg-[var(--warning-soft)] border-amber-500/40 text-[var(--warning-fg)]'
+                          : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {settings.offlineMode ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />}
+                      <span>{settings.offlineMode ? 'Offline mode ON' : 'Simulate offline'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSyncing || settings.offlineMode}
+                      onClick={() => onSyncAll(false)}
+                      className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-45 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                      <span>Delta sync</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSyncing || settings.offlineMode}
+                      onClick={() => onSyncAll(true)}
+                      className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12px] font-medium cursor-pointer"
+                    >
+                      <span>Full re-sync</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Metrics */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <MetricCard
+                    label="Cached Issues"
+                    value={`${cachedCounts.issues}`}
+                    detail={`${cachedCounts.comments} comments · ${cachedCounts.labels} labels`}
+                  />
+                  <MetricCard
+                    label="Pending Edits"
+                    value={`${mutations.length}`}
+                    detail={mutations.length === 0 ? 'Everything synced' : 'Queued for GitHub'}
+                    accent={mutations.length > 0 ? 'amber' : 'green'}
+                  />
+                  <MetricCard label="304 ETag Hits" value={`${total304Hits}`} detail="0 API quota used" />
+                  <MetricCard
+                    label="GitHub Quota"
+                    value={
+                      settings.rateLimitRemaining !== null
+                        ? `${settings.rateLimitRemaining} / ${settings.rateLimitLimit ?? 5000}`
+                        : '—'
+                    }
+                    detail={resetMinutes ? `Resets in ~${resetMinutes}m` : 'Add PAT for 5,000/hr'}
+                  />
+                </div>
+
+                {/* Outbox Queue */}
+                <section className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
+                  <div className="px-4 h-[38px] border-b border-[var(--border-subtle)] flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <Zap className="w-3.5 h-3.5 text-[var(--accent-fg)]" />
+                      <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Background Outbox Queue ({mutations.length})
+                      </h3>
+                    </div>
+                    {mutations.length > 0 && !settings.offlineMode && (
+                      <button
+                        type="button"
+                        onClick={() => void syncEngine.flushMutations()}
+                        className="text-[12px] text-[var(--accent-fg)] hover:underline cursor-pointer"
+                      >
+                        Flush now
+                      </button>
+                    )}
+                  </div>
+
+                  {mutations.length === 0 ? (
+                    <div className="px-4 py-7 text-center text-[12.5px] text-[var(--text-muted)] flex flex-col items-center gap-1.5">
+                      <CheckCircle2 className="w-5 h-5 text-[var(--success)]" />
+                      <span>All local edits are synchronized with GitHub.</span>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[var(--border-subtle)]">
+                      {mutations.map((m) => (
+                        <div key={m.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 text-[12.5px]">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium uppercase ${
+                                  m.status === 'error'
+                                    ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                                    : m.status === 'syncing'
+                                      ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                                      : 'bg-[var(--warning-soft)] text-[var(--warning-fg)]'
+                                }`}
+                              >
+                                {m.status}
+                              </span>
+                              <span className="text-[var(--text-primary)] font-medium truncate">
+                                {m.description}
+                              </span>
+                            </div>
+                            {m.lastError && (
+                              <div className="flex items-center gap-1 text-[11.5px] text-[var(--danger)]">
+                                <AlertCircle className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{m.lastError}</span>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void syncEngine.retryMutation(m.id)}
+                              className="h-[25px] px-2 flex items-center gap-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              <RotateCw className="w-3 h-3" />
+                              <span>Retry</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void syncEngine.discardMutation(m.id)}
+                              title="Discard mutation"
+                              className="w-[25px] h-[25px] flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Per-Repo Cache Details */}
+                <section className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
+                  <div className="px-4 h-[38px] border-b border-[var(--border-subtle)] flex items-center">
+                    <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      Repository Sync State
+                    </h3>
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {repos.map((r) => (
+                      <div key={r.fullName} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-[13px] font-medium text-[var(--text-primary)]">{r.fullName}</div>
+                          <div className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-3 flex-wrap">
+                            <span>Last sync: {r.lastSyncedAt ? formatRelativeDate(r.lastSyncedAt) : 'never'}</span>
+                            <span>304 hits: {r.cacheHits304 ?? 0}</span>
+                            {r.etagIssues && (
+                              <span className="font-mono-tabular text-[11px] text-[var(--text-faint)] truncate max-w-[180px]">
+                                ETag: {r.etagIssues}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void syncEngine.syncRepo(r.fullName, { full: false })}
+                          className="h-[26px] px-2.5 rounded-[5px] bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          Sync now
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const MetricCard: React.FC<{
+  label: string;
+  value: string;
+  detail: string;
+  accent?: 'green' | 'amber';
+}> = ({ label, value, detail, accent }) => (
+  <div className="p-3.5 rounded-[8px] bg-[var(--bg-surface)]/75 border border-[var(--border-subtle)] space-y-1">
+    <div className="text-[11.5px] text-[var(--text-muted)]">{label}</div>
+    <div
+      className={`text-[19px] font-semibold tracking-[-0.02em] tabular-nums ${
+        accent === 'amber'
+          ? 'text-[var(--warning-fg)]'
+          : accent === 'green'
+            ? 'text-[var(--success)]'
+            : 'text-[var(--text-primary)]'
+      }`}
+    >
+      {value}
+    </div>
+    <div className="text-[11.5px] text-[var(--text-muted)] truncate">{detail}</div>
+  </div>
+);

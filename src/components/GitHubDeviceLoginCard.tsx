@@ -1,0 +1,212 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, ExternalLink, Github, Loader2, LogOut } from 'lucide-react';
+import { updateSettings } from '../db/database';
+import { githubApi } from '../services/githubApi';
+import {
+  DEFAULT_GITHUB_CLIENT_ID,
+  pollForDeviceToken,
+  requestDeviceCode,
+  type DeviceCodeResponse,
+} from '../services/githubDeviceAuth';
+import type { AppSettings, GitHubUser } from '../types/github';
+import { UserAvatar } from './Icons';
+
+interface GitHubDeviceLoginCardProps {
+  settings: AppSettings;
+  onSignedIn: (
+    viewer: GitHubUser,
+    repos: { full_name: string; description: string; private: boolean; open_issues_count: number }[]
+  ) => void;
+}
+
+export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ settings, onSignedIn }) => {
+  const [clientId, setClientId] = useState(
+    () => settings.githubClientId || DEFAULT_GITHUB_CLIENT_ID || ''
+  );
+  const [device, setDevice] = useState<DeviceCodeResponse | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const handleStartDeviceLogin = async () => {
+    const trimmedId = clientId.trim();
+    if (!trimmedId) {
+      setError('Enter your GitHub App Client ID first (e.g. Iv23li...).');
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setError(null);
+    setLoading(true);
+
+    try {
+      await updateSettings({ githubClientId: trimmedId });
+      const codeRes = await requestDeviceCode(trimmedId);
+      setDevice(codeRes);
+      setLoading(false);
+
+      // Copy code automatically for convenience if permitted
+      void navigator.clipboard?.writeText(codeRes.user_code).catch(() => {});
+
+      const tokenRes = await pollForDeviceToken(
+        trimmedId,
+        codeRes.device_code,
+        codeRes.interval,
+        codeRes.expires_in,
+        controller.signal
+      );
+
+      const viewer = await githubApi.getViewer(tokenRes.access_token);
+      await updateSettings({ githubToken: tokenRes.access_token, viewer });
+      const repos = await githubApi.listUserRepos(tokenRes.access_token);
+      setDevice(null);
+      onSignedIn(viewer, repos.slice(0, 25));
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      setDevice(null);
+      setError(err instanceof Error ? err.message : 'GitHub device sign-in failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCancel = () => {
+    abortRef.current?.abort();
+    setDevice(null);
+    setLoading(false);
+  };
+
+  const handleSignOut = async () => {
+    await updateSettings({ githubToken: '' });
+  };
+
+  const handleCopyCode = () => {
+    if (!device) return;
+    void navigator.clipboard?.writeText(device.user_code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <div className="p-4 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Github className="w-4 h-4 text-[var(--text-primary)]" />
+          <span className="text-[13px] font-semibold text-[var(--text-primary)]">Sign in with GitHub</span>
+        </div>
+        {settings.githubToken && settings.viewer && (
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--success)]">
+              <UserAvatar user={settings.viewer} size={16} />@{settings.viewer.login}
+            </span>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              title="Sign out"
+              className="h-[24px] px-2 rounded-[5px] text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <LogOut className="w-3 h-3" />
+              <span>Sign out</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {!device ? (
+        <div className="space-y-2.5">
+          {!DEFAULT_GITHUB_CLIENT_ID && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
+                <label htmlFor="gh-device-client-id">GitHub App Client ID (Device Flow — no secret needed)</label>
+                <a
+                  href="https://github.com/settings/apps/new"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[var(--accent-fg)] hover:underline inline-flex items-center gap-0.5"
+                >
+                  Create GitHub App
+                  <ExternalLink className="w-2.5 h-2.5" />
+                </a>
+              </div>
+              <input
+                id="gh-device-client-id"
+                type="text"
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+                placeholder="Iv23li... (or set VITE_GITHUB_CLIENT_ID in .env)"
+                className="w-full h-[31px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none"
+              />
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void handleStartDeviceLogin()}
+            className="h-[33px] px-4 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-white text-[12.5px] font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
+          >
+            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Github className="w-3.5 h-3.5" />}
+            <span>{settings.githubToken ? 'Re-authenticate with GitHub' : 'Sign in with GitHub'}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="p-3.5 rounded-[8px] bg-[var(--bg-canvas)] border border-[var(--border-default)] space-y-3">
+          <div className="text-[12px] text-[var(--text-secondary)]">
+            Enter this one-time code on GitHub to connect your account:
+          </div>
+
+          <div className="flex items-center gap-2">
+            <code className="px-3 py-1.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] font-mono-tabular text-[18px] font-semibold tracking-[0.14em] text-[var(--text-primary)] select-all">
+              {device.user_code}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="h-[34px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {copied ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+            <a
+              href={device.verification_uri}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="h-[34px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium inline-flex items-center gap-1.5"
+            >
+              <span>Open GitHub</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="w-3 h-3 animate-spin text-[var(--accent-fg)]" />
+              Waiting for authorization on github.com/login/device…
+            </span>
+            <button
+              type="button"
+              onClick={handleCancel}
+              className="hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="p-2 rounded-[6px] bg-[var(--danger-soft)] text-[var(--danger)] text-[12px]">
+          {error}
+        </div>
+      )}
+    </div>
+  );
+};

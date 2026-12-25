@@ -1,0 +1,345 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Database,
+  FolderGit2,
+  Inbox,
+  Keyboard,
+  Layers,
+  Milestone,
+  Moon,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Sun,
+  Tag,
+} from 'lucide-react';
+import type { AppSettings, GitHubIssue } from '../types/github';
+import { getIssuePriority, getIssueWorkflowStatus } from '../utils/priority';
+import { PriorityIcon, StatusIcon } from './Icons';
+import { ModalDialog } from './ModalDialog';
+
+interface CommandItem {
+  id: string;
+  group: 'Actions' | 'Navigation' | 'Issues';
+  title: string;
+  subtitle?: string;
+  shortcut?: string;
+  icon: React.ReactNode;
+  onSelect: () => void;
+}
+
+interface CommandPaletteProps {
+  open: boolean;
+  onClose: () => void;
+  issues: GitHubIssue[];
+  settings: AppSettings;
+  onOpenIssue: (issueId: string) => void;
+  onNewIssue: () => void;
+  onNavigate: (
+    target: 'inbox' | 'my_issues' | 'all_issues' | 'milestones' | 'labels' | 'settings' | 'settings_sync'
+  ) => void;
+  onOpenConnectRepo: () => void;
+  onSyncNow: () => void;
+  onToggleTheme: () => void;
+  onOpenShortcuts: () => void;
+}
+
+export const CommandPalette: React.FC<CommandPaletteProps> = ({
+  open,
+  onClose,
+  issues,
+  settings,
+  onOpenIssue,
+  onNewIssue,
+  onNavigate,
+  onOpenConnectRepo,
+  onSyncNow,
+  onToggleTheme,
+  onOpenShortcuts,
+}) => {
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setQuery('');
+      setActiveIndex(0);
+      setTimeout(() => inputRef.current?.focus(), 20);
+    }
+  }, [open]);
+
+  const items = useMemo<CommandItem[]>(() => {
+    const q = query.trim().toLowerCase();
+
+    const actions: CommandItem[] = [
+      {
+        id: 'act-new',
+        group: 'Actions',
+        title: 'Create new issue',
+        shortcut: 'C',
+        icon: <Plus className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNewIssue();
+        },
+      },
+      {
+        id: 'act-sync',
+        group: 'Actions',
+        title: 'Refresh repositories from GitHub',
+        icon: <RefreshCw className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onSyncNow();
+        },
+      },
+      {
+        id: 'act-connect',
+        group: 'Actions',
+        title: 'Connect GitHub repository / configure token',
+        icon: <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onOpenConnectRepo();
+        },
+      },
+      {
+        id: 'act-theme',
+        group: 'Actions',
+        title: `Switch to ${settings.theme === 'dark' ? 'light' : 'dark'} theme`,
+        icon:
+          settings.theme === 'dark' ? (
+            <Sun className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+          ) : (
+            <Moon className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+          ),
+        onSelect: () => {
+          onClose();
+          onToggleTheme();
+        },
+      },
+      {
+        id: 'act-shortcuts',
+        group: 'Actions',
+        title: 'Show keyboard shortcuts',
+        shortcut: '?',
+        icon: <Keyboard className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onOpenShortcuts();
+        },
+      },
+    ];
+
+    const navItems: CommandItem[] = [
+      {
+        id: 'nav-inbox',
+        group: 'Navigation',
+        title: 'Go to Inbox',
+        shortcut: 'G I',
+        icon: <Inbox className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('inbox');
+        },
+      },
+      {
+        id: 'nav-my',
+        group: 'Navigation',
+        title: 'Go to My Issues',
+        shortcut: 'G M',
+        icon: <Layers className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('my_issues');
+        },
+      },
+      {
+        id: 'nav-all',
+        group: 'Navigation',
+        title: 'Go to All Issues',
+        shortcut: 'G A',
+        icon: <Layers className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('all_issues');
+        },
+      },
+      {
+        id: 'nav-milestones',
+        group: 'Navigation',
+        title: 'Go to Milestones',
+        shortcut: 'G P',
+        icon: <Milestone className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('milestones');
+        },
+      },
+      {
+        id: 'nav-labels',
+        group: 'Navigation',
+        title: 'Go to Labels',
+        shortcut: 'G L',
+        icon: <Tag className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('labels');
+        },
+      },
+      {
+        id: 'nav-settings',
+        group: 'Navigation',
+        title: 'Open Settings',
+        shortcut: 'G S',
+        icon: <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('settings');
+        },
+      },
+      {
+        id: 'nav-sync',
+        group: 'Navigation',
+        title: 'Settings → Sync & Performance',
+        icon: <Database className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('settings_sync');
+        },
+      },
+    ];
+
+    const matchedIssues: CommandItem[] = issues
+      .filter((issue) => {
+        if (!q) return true;
+        return (
+          issue.title.toLowerCase().includes(q) ||
+          `#${issue.number}`.includes(q) ||
+          issue.repoFullName.toLowerCase().includes(q) ||
+          issue.labels.some((l) => l.toLowerCase().includes(q)) ||
+          issue.body.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, q ? 12 : 6)
+      .map((issue) => ({
+        id: `issue-${issue.id}`,
+        group: 'Issues',
+        title: issue.title,
+        subtitle: `${issue.repoFullName.split('/')[1]} #${issue.number > 0 ? issue.number : 'NEW'}`,
+        icon: (
+          <span className="flex items-center gap-1.5">
+            <PriorityIcon priority={getIssuePriority(issue.labels)} size={13} />
+            <StatusIcon status={getIssueWorkflowStatus(issue)} size={13} />
+          </span>
+        ),
+        onSelect: () => {
+          onClose();
+          onOpenIssue(issue.id);
+        },
+      }));
+
+    const filterList = (list: CommandItem[]) =>
+      !q
+        ? list
+        : list.filter(
+            (i) => i.title.toLowerCase().includes(q) || (i.subtitle?.toLowerCase().includes(q) ?? false)
+          );
+
+    return q
+      ? [...matchedIssues, ...filterList(actions), ...filterList(navItems)]
+      : [...actions, ...navItems, ...matchedIssues];
+  }, [query, issues, settings.theme, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setActiveIndex((i) => Math.min(items.length - 1, i + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((i) => Math.max(0, i - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      items[activeIndex]?.onSelect();
+    }
+  };
+
+  let lastGroup = '';
+
+  return (
+    <ModalDialog open={open} onClose={onClose} ariaLabel="Command menu" maxWidthClass="w-[min(92vw,600px)]">
+      <div className="flex flex-col max-h-[70vh]" onKeyDown={handleKeyDown}>
+        <div className="flex items-center gap-2.5 px-3.5 h-[46px] border-b border-[var(--border-subtle)]">
+          <Search className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search cached issues, jump to views, or run a command..."
+            className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+          />
+          <kbd className="kbd-key">ESC</kbd>
+        </div>
+
+        <div className="overflow-y-auto py-1.5 max-h-[420px]">
+          {items.length === 0 ? (
+            <div className="py-10 text-center text-[13px] text-[var(--text-muted)]">
+              No matching issues or commands in local cache.
+            </div>
+          ) : (
+            items.map((item, idx) => {
+              const showHeader = item.group !== lastGroup;
+              lastGroup = item.group;
+              const isActive = idx === activeIndex;
+              return (
+                <React.Fragment key={item.id}>
+                  {showHeader && (
+                    <div className="px-3.5 pt-2 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                      {item.group}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onMouseEnter={() => setActiveIndex(idx)}
+                    onClick={item.onSelect}
+                    className={`w-full flex items-center justify-between gap-3 px-3.5 h-[34px] text-left cursor-pointer transition-colors ${
+                      isActive ? 'bg-[var(--bg-active)] text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="truncate text-[13px]">{item.title}</span>
+                    </span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      {item.subtitle && (
+                        <span className="text-[11.5px] font-mono-tabular text-[var(--text-muted)]">
+                          {item.subtitle}
+                        </span>
+                      )}
+                      {item.shortcut && <kbd className="kbd-key">{item.shortcut}</kbd>}
+                    </span>
+                  </button>
+                </React.Fragment>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex items-center justify-between px-3.5 h-[32px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-muted)]">
+          <span>{issues.length} issues</span>
+          <span className="flex items-center gap-2">
+            <span>↑↓ navigate</span>
+            <span>↵ select</span>
+          </span>
+        </div>
+      </div>
+    </ModalDialog>
+  );
+};

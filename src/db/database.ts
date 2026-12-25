@@ -1,0 +1,80 @@
+import Dexie, { type EntityTable } from 'dexie';
+import type {
+  AppSettings,
+  CollaboratorRecord,
+  DraftRecord,
+  GitHubComment,
+  GitHubIssue,
+  GitHubLabel,
+  GitHubMilestone,
+  GitHubTimelineEvent,
+  MutationRecord,
+  ReadStateRecord,
+  RepoRecord,
+  SavedView,
+} from '../types/github';
+
+export class CubicDatabase extends Dexie {
+  repos!: EntityTable<RepoRecord, 'fullName'>;
+  issues!: EntityTable<GitHubIssue, 'id'>;
+  comments!: EntityTable<GitHubComment, 'id'>;
+  timeline!: EntityTable<GitHubTimelineEvent, 'id'>;
+  labels!: EntityTable<GitHubLabel, 'id'>;
+  milestones!: EntityTable<GitHubMilestone, 'id'>;
+  collaborators!: EntityTable<CollaboratorRecord, 'id'>;
+  mutations!: EntityTable<MutationRecord, 'id'>;
+  savedViews!: EntityTable<SavedView, 'id'>;
+  readState!: EntityTable<ReadStateRecord, 'issueKey'>;
+  drafts!: EntityTable<DraftRecord, 'key'>;
+  settings!: EntityTable<AppSettings, 'id'>;
+
+  constructor(name = 'CubicIssueTrackerDB') {
+    super(name);
+
+    this.version(1).stores({
+      repos: 'fullName, isDemo, lastSyncedAt',
+      issues:
+        'id, repoFullName, number, state, updated_at, localUpdatedAt, milestoneNumber, syncStatus, [repoFullName+state], [repoFullName+number]',
+      comments: 'id, repoFullName, issueKey, issueNumber, created_at, syncStatus',
+      timeline: 'id, repoFullName, issueKey, created_at',
+      labels: 'id, repoFullName, name, syncStatus',
+      milestones: 'id, repoFullName, number, state, syncStatus',
+      collaborators: 'id, repoFullName',
+      mutations: 'id, repoFullName, entityKey, status, createdAt',
+      savedViews: 'id, repoFullName, createdAt',
+      readState: 'issueKey, lastReadAt',
+      drafts: 'key, updatedAt',
+      settings: 'id',
+    });
+  }
+}
+
+export const db = new CubicDatabase();
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  id: 'singleton',
+  githubClientId: '',
+  githubToken: '',
+  viewer: null,
+  activeRepo: 'all',
+  theme: 'dark',
+  offlineMode: false,
+  syncIntervalMs: 30_000,
+  rateLimitRemaining: null,
+  rateLimitLimit: null,
+  rateLimitReset: null,
+};
+
+export async function getSettings(): Promise<AppSettings> {
+  const existing = await db.settings.get('singleton');
+  if (existing) return existing;
+  await db.settings.put(DEFAULT_SETTINGS);
+  return DEFAULT_SETTINGS;
+}
+
+export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+  const current = await getSettings();
+  const next = { ...current, ...patch, id: 'singleton' as const };
+  await db.settings.put(next);
+  return next;
+}

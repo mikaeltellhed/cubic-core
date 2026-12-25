@@ -1,0 +1,342 @@
+export type IssueState = 'open' | 'closed';
+export type IssueStateReason = 'completed' | 'not_planned' | 'reopened' | null;
+export type LockReason = 'off-topic' | 'too heated' | 'resolved' | 'spam';
+export type SyncStatus = 'synced' | 'pending' | 'error';
+
+export type PriorityLevel = 0 | 1 | 2 | 3 | 4;
+// 0 = No priority, 1 = Urgent, 2 = High, 3 = Medium, 4 = Low
+
+export type WorkflowStatus =
+  | 'triage'
+  | 'backlog'
+  | 'todo'
+  | 'in_progress'
+  | 'in_review'
+  | 'done'
+  | 'canceled';
+
+export type ReactionContent =
+  | '+1'
+  | '-1'
+  | 'laugh'
+  | 'confused'
+  | 'heart'
+  | 'hooray'
+  | 'rocket'
+  | 'eyes';
+
+export const REACTION_LIST: { content: ReactionContent; emoji: string; label: string }[] = [
+  { content: '+1', emoji: '👍', label: 'Thumbs up' },
+  { content: '-1', emoji: '👎', label: 'Thumbs down' },
+  { content: 'laugh', emoji: '😄', label: 'Laugh' },
+  { content: 'hooray', emoji: '🎉', label: 'Hooray' },
+  { content: 'confused', emoji: '😕', label: 'Confused' },
+  { content: 'heart', emoji: '❤️', label: 'Heart' },
+  { content: 'rocket', emoji: '🚀', label: 'Rocket' },
+  { content: 'eyes', emoji: '👀', label: 'Eyes' },
+];
+
+export interface ReactionSummary {
+  '+1': number;
+  '-1': number;
+  laugh: number;
+  confused: number;
+  heart: number;
+  hooray: number;
+  rocket: number;
+  eyes: number;
+  total_count: number;
+  viewerReactions: ReactionContent[];
+  viewerReactionIds?: Partial<Record<ReactionContent, number>>;
+}
+
+export function emptyReactions(): ReactionSummary {
+  return {
+    '+1': 0,
+    '-1': 0,
+    laugh: 0,
+    confused: 0,
+    heart: 0,
+    hooray: 0,
+    rocket: 0,
+    eyes: 0,
+    total_count: 0,
+    viewerReactions: [],
+    viewerReactionIds: {},
+  };
+}
+
+export interface GitHubUser {
+  id: number;
+  login: string;
+  name?: string;
+  avatar_url: string;
+  html_url: string;
+}
+
+export interface RepoRecord {
+  fullName: string; // owner/repo
+  owner: string;
+  name: string;
+  description: string;
+  private: boolean;
+  defaultBranch: string;
+  openIssuesCount: number;
+  html_url: string;
+  isDemo: boolean;
+  readOnly?: boolean;
+  etagIssues?: string;
+  etagLabels?: string;
+  etagMilestones?: string;
+  lastSyncedAt?: string;
+  lastFullSyncAt?: string;
+  cacheHits304: number;
+  addedAt: string;
+}
+
+export interface GitHubLabel {
+  id: string; // `${repoFullName}::${name.toLowerCase()}`
+  repoFullName: string;
+  githubId?: number;
+  name: string;
+  color: string; // 6-char hex without '#'
+  description: string;
+  syncStatus: SyncStatus;
+}
+
+export interface GitHubMilestone {
+  id: string; // `${repoFullName}::m::${number}`
+  repoFullName: string;
+  number: number;
+  title: string;
+  description: string;
+  state: 'open' | 'closed';
+  open_issues: number;
+  closed_issues: number;
+  due_on: string | null;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+  syncStatus: SyncStatus;
+}
+
+export interface GitHubIssue {
+  id: string; // `${repoFullName}#${number}` (negative number for local temp issues)
+  githubId?: number;
+  repoFullName: string;
+  number: number;
+  title: string;
+  body: string;
+  state: IssueState;
+  state_reason: IssueStateReason;
+  locked: boolean;
+  active_lock_reason: LockReason | null;
+  user: GitHubUser;
+  assignees: GitHubUser[];
+  labels: string[]; // label names
+  milestoneNumber: number | null;
+  commentsCount: number;
+  reactions: ReactionSummary;
+  created_at: string;
+  updated_at: string;
+  closed_at: string | null;
+  html_url: string;
+  commentsLoadedAt?: string;
+  timelineLoadedAt?: string;
+  syncStatus: SyncStatus;
+  lastSyncError?: string;
+  localUpdatedAt: string;
+}
+
+export interface GitHubComment {
+  id: string; // `${repoFullName}#c-${githubId}` or temp id
+  githubId?: number;
+  repoFullName: string;
+  issueKey: string;
+  issueNumber: number;
+  user: GitHubUser;
+  body: string;
+  reactions: ReactionSummary;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+  syncStatus: SyncStatus;
+}
+
+export interface GitHubTimelineEvent {
+  id: string;
+  repoFullName: string;
+  issueKey: string;
+  event: string;
+  actor: GitHubUser;
+  created_at: string;
+  label?: { name: string; color: string };
+  assignee?: GitHubUser;
+  milestone?: { title: string };
+  rename?: { from: string; to: string };
+  lock_reason?: string | null;
+  state_reason?: IssueStateReason;
+  commit_id?: string;
+  source?: {
+    issue?: {
+      number: number;
+      title: string;
+      state: string;
+      isPullRequest?: boolean;
+      html_url: string;
+    };
+  };
+}
+
+export interface CollaboratorRecord {
+  id: string; // `${repoFullName}::${login.toLowerCase()}`
+  repoFullName: string;
+  user: GitHubUser;
+}
+
+export type MutationOp =
+  | 'create_issue'
+  | 'update_issue'
+  | 'lock_issue'
+  | 'unlock_issue'
+  | 'create_comment'
+  | 'update_comment'
+  | 'delete_comment'
+  | 'toggle_issue_reaction'
+  | 'toggle_comment_reaction'
+  | 'create_label'
+  | 'update_label'
+  | 'delete_label'
+  | 'create_milestone'
+  | 'update_milestone'
+  | 'delete_milestone';
+
+export interface MutationRecord {
+  id: string;
+  repoFullName: string;
+  entityType: 'issue' | 'comment' | 'label' | 'milestone' | 'reaction';
+  entityKey: string;
+  op: MutationOp;
+  payload: Record<string, unknown>;
+  description: string;
+  status: 'pending' | 'syncing' | 'error';
+  retries: number;
+  lastError?: string;
+  createdAt: string;
+  nextRetryAt?: number;
+}
+
+export interface SavedView {
+  id: string;
+  name: string;
+  icon: string;
+  repoFullName: string | 'all';
+  filters: IssueFilterState;
+  display: DisplayOptions;
+  createdAt: string;
+}
+
+export interface IssueFilterState {
+  search: string;
+  states: ('open' | 'closed' | 'completed' | 'not_planned')[];
+  statuses: WorkflowStatus[];
+  priorities: PriorityLevel[];
+  labels: string[];
+  assignees: string[]; // '__unassigned__' or login
+  authors: string[];
+  milestones: (number | '__none__')[];
+  locked?: boolean | null;
+  hasComments?: boolean | null;
+}
+
+export type GroupByOption =
+  | 'status'
+  | 'state'
+  | 'priority'
+  | 'assignee'
+  | 'milestone'
+  | 'label'
+  | 'repo'
+  | 'none';
+
+export type OrderByOption = 'updated' | 'created' | 'priority' | 'comments' | 'number';
+
+export interface DisplayOptions {
+  layout: 'list' | 'board';
+  groupBy: GroupByOption;
+  orderBy: OrderByOption;
+  orderDir: 'asc' | 'desc';
+  showClosed: boolean;
+  showId: boolean;
+  showPriority: boolean;
+  showLabels: boolean;
+  showMilestone: boolean;
+  showAssignee: boolean;
+  showComments: boolean;
+  showReactions: boolean;
+  showUpdated: boolean;
+  showTasks: boolean;
+}
+
+export interface ReadStateRecord {
+  issueKey: string;
+  lastReadAt: string;
+  dismissed?: boolean;
+  snoozedUntil?: string;
+}
+
+export interface DraftRecord {
+  key: string; // 'new-issue' or `comment::${issueKey}`
+  title?: string;
+  body: string;
+  labels?: string[];
+  assignees?: string[];
+  milestoneNumber?: number | null;
+  priority?: PriorityLevel;
+  status?: WorkflowStatus;
+  updatedAt: string;
+}
+
+export interface AppSettings {
+  id: 'singleton';
+  githubClientId?: string;
+  githubToken: string;
+  viewer: GitHubUser | null;
+  activeRepo: string | 'all';
+  theme: 'dark' | 'light' | 'system';
+  offlineMode: boolean;
+  syncIntervalMs: number;
+  rateLimitRemaining: number | null;
+  rateLimitLimit: number | null;
+  rateLimitReset: number | null;
+}
+
+export const DEFAULT_FILTERS: IssueFilterState = {
+  search: '',
+  states: [],
+  statuses: [],
+  priorities: [],
+  labels: [],
+  assignees: [],
+  authors: [],
+  milestones: [],
+  locked: null,
+  hasComments: null,
+};
+
+export const DEFAULT_DISPLAY: DisplayOptions = {
+  layout: 'list',
+  groupBy: 'status',
+  orderBy: 'updated',
+  orderDir: 'desc',
+  showClosed: true,
+  showId: true,
+  showPriority: true,
+  showLabels: true,
+  showMilestone: true,
+  showAssignee: true,
+  showComments: true,
+  showReactions: false,
+  showUpdated: true,
+  showTasks: true,
+};

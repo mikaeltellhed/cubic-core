@@ -1,0 +1,304 @@
+import React, { useState } from 'react';
+import { CheckSquare, Diamond, Lock, MessageSquare } from 'lucide-react';
+import { syncEngine } from '../services/syncEngine';
+import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, PriorityLevel, WorkflowStatus } from '../types/github';
+import { parseTaskStats } from '../utils/markdown';
+import {
+  getDisplayLabels,
+  getIssuePriority,
+  getIssueWorkflowStatus,
+  PRIORITY_META,
+  PRIORITY_ORDER,
+  WORKFLOW_STATUS_META,
+  WORKFLOW_STATUS_ORDER,
+} from '../utils/priority';
+import { formatRelativeDate } from '../utils/time';
+import { AvatarStack, PriorityIcon, StatusIcon } from './Icons';
+
+interface IssueRowProps {
+  issue: GitHubIssue;
+  index: number;
+  display: DisplayOptions;
+  showRepoPrefix: boolean;
+  labelColorMap: Map<string, GitHubLabel>;
+  milestoneMap: Map<string, GitHubMilestone>;
+  selected: boolean;
+  focused: boolean;
+  onToggleSelect: (issueId: string) => void;
+  onOpen: (issueId: string) => void;
+  onFocus: (issueId: string) => void;
+}
+
+export const IssueRow: React.FC<IssueRowProps> = React.memo(
+  ({
+    issue,
+    index,
+    display,
+    showRepoPrefix,
+    labelColorMap,
+    milestoneMap,
+    selected,
+    focused,
+    onToggleSelect,
+    onOpen,
+    onFocus,
+  }) => {
+    const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+    const [priorityMenuOpen, setPriorityMenuOpen] = useState(false);
+
+    const priority = getIssuePriority(issue.labels);
+    const status = getIssueWorkflowStatus(issue);
+    const visibleLabels = getDisplayLabels(issue.labels);
+    const milestone = issue.milestoneNumber
+      ? milestoneMap.get(`${issue.repoFullName}::m::${issue.milestoneNumber}`)
+      : undefined;
+    const tasks = display.showTasks ? parseTaskStats(issue.body) : { completed: 0, total: 0 };
+    const repoShort = issue.repoFullName.split('/')[1] ?? issue.repoFullName;
+
+    const handleMouseEnter = () => {
+      onFocus(issue.id);
+      void syncEngine.prefetchIssueDetails(issue.id);
+    };
+
+    const handleStatusChange = (nextStatus: WorkflowStatus, e: React.MouseEvent) => {
+      e.stopPropagation();
+      setStatusMenuOpen(false);
+      void syncEngine.updateIssueLocal(issue.id, { workflowStatus: nextStatus });
+    };
+
+    const handlePriorityChange = (nextPriority: PriorityLevel, e: React.MouseEvent) => {
+      e.stopPropagation();
+      setPriorityMenuOpen(false);
+      void syncEngine.updateIssueLocal(issue.id, { priority: nextPriority });
+    };
+
+    return (
+      <div
+        role="row"
+        tabIndex={0}
+        onMouseEnter={handleMouseEnter}
+        onClick={() => onOpen(issue.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') onOpen(issue.id);
+        }}
+        className={`group relative flex items-center gap-2.5 h-[40px] px-4 border-b border-[var(--border-subtle)] cursor-pointer select-none transition-colors ${
+          index >= 25 ? 'issue-row-deferred' : ''
+        } ${
+          selected
+            ? 'bg-[var(--bg-selected-row)]'
+            : focused
+              ? 'bg-[var(--bg-hover)]'
+              : 'hover:bg-[var(--bg-hover)]'
+        }`}
+      >
+        {/* Selection Checkbox */}
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleSelect(issue.id);
+          }}
+          className={`w-4 h-4 flex items-center justify-center shrink-0 transition-opacity ${
+            selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
+          <span
+            className={`w-[14px] h-[14px] rounded-[3.5px] flex items-center justify-center border transition-colors ${
+              selected
+                ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--text-secondary)]'
+            }`}
+          >
+            {selected && (
+              <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
+                <path
+                  d="M2.5 6.2L5 8.7L9.5 3.6"
+                  stroke="currentColor"
+                  strokeWidth="1.7"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            )}
+          </span>
+        </div>
+
+        {/* Priority Icon + Quick Picker */}
+        {display.showPriority && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setStatusMenuOpen(false);
+                setPriorityMenuOpen((v) => !v);
+              }}
+              title={`Priority: ${PRIORITY_META[priority].label}`}
+              className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
+            >
+              <PriorityIcon priority={priority} size={14} />
+            </button>
+            {priorityMenuOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onMouseLeave={() => setPriorityMenuOpen(false)}
+                className="absolute left-0 top-[calc(100%+2px)] z-40 w-[160px] py-1 rounded-[7px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]"
+              >
+                {PRIORITY_ORDER.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={(e) => handlePriorityChange(p, e)}
+                    className="w-full flex items-center gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <PriorityIcon priority={p} size={13} />
+                    <span>{PRIORITY_META[p].label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Issue ID */}
+        {display.showId && (
+          <span className="font-mono-tabular text-[12px] text-[var(--text-muted)] shrink-0 min-w-[44px] flex items-center gap-1">
+            {showRepoPrefix && <span className="text-[var(--text-faint)]">{repoShort}</span>}
+            <span>{issue.number > 0 ? `#${issue.number}` : 'NEW'}</span>
+            {issue.syncStatus === 'error' && (
+              <span title={issue.lastSyncError ?? 'Sync error'} className="w-1.5 h-1.5 rounded-full bg-[var(--danger)]" />
+            )}
+          </span>
+        )}
+
+        {/* Status Icon + Quick Picker */}
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPriorityMenuOpen(false);
+              setStatusMenuOpen((v) => !v);
+            }}
+            title={`Status: ${WORKFLOW_STATUS_META[status].label}`}
+            className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
+          >
+            <StatusIcon status={status} size={14} />
+          </button>
+          {statusMenuOpen && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              onMouseLeave={() => setStatusMenuOpen(false)}
+              className="absolute left-0 top-[calc(100%+2px)] z-40 w-[164px] py-1 rounded-[7px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]"
+            >
+              {WORKFLOW_STATUS_ORDER.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={(e) => handleStatusChange(s, e)}
+                  className="w-full flex items-center gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <StatusIcon status={s} size={13} />
+                  <span>{WORKFLOW_STATUS_META[s].label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Title */}
+        <span className="flex-1 min-w-0 flex items-center gap-1.5">
+          <span className="truncate text-[13px] font-medium text-[var(--text-primary)] tracking-[-0.005em]">
+            {issue.title}
+          </span>
+          {issue.locked && (
+            <span title={`Locked (${issue.active_lock_reason ?? 'restricted'})`} className="shrink-0">
+              <Lock className="w-3 h-3 text-[var(--text-muted)]" />
+            </span>
+          )}
+        </span>
+
+        {/* Right Metadata Cluster */}
+        <div className="flex items-center gap-2 shrink-0">
+          {/* Task list progress */}
+          {display.showTasks && tasks.total > 0 && (
+            <span
+              title={`${tasks.completed} of ${tasks.total} tasks completed`}
+              className="hidden sm:inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] tabular-nums"
+            >
+              <CheckSquare className="w-3 h-3" />
+              <span>
+                {tasks.completed}/{tasks.total}
+              </span>
+            </span>
+          )}
+
+          {/* Labels */}
+          {display.showLabels && visibleLabels.length > 0 && (
+            <div className="hidden md:flex items-center gap-1">
+              {visibleLabels.slice(0, 3).map((labelName) => {
+                const meta = labelColorMap.get(`${issue.repoFullName}::${labelName.toLowerCase()}`);
+                const hex = meta?.color ?? '6e7bf2';
+                return (
+                  <span
+                    key={labelName}
+                    className="inline-flex items-center gap-1.5 h-[21px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] max-w-[110px]"
+                  >
+                    <span className="w-[6px] h-[6px] rounded-full shrink-0" style={{ backgroundColor: `#${hex}` }} />
+                    <span className="truncate">{labelName}</span>
+                  </span>
+                );
+              })}
+              {visibleLabels.length > 3 && (
+                <span className="text-[11px] text-[var(--text-muted)]">+{visibleLabels.length - 3}</span>
+              )}
+            </div>
+          )}
+
+          {/* Milestone Pill */}
+          {display.showMilestone && milestone && (
+            <span className="hidden lg:inline-flex items-center gap-1 h-[21px] px-2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] max-w-[135px]">
+              <Diamond className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" />
+              <span className="truncate">{milestone.title}</span>
+            </span>
+          )}
+
+          {/* Comment count */}
+          {display.showComments && issue.commentsCount > 0 && (
+            <span className="hidden sm:inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] tabular-nums">
+              <MessageSquare className="w-3 h-3" />
+              <span>{issue.commentsCount}</span>
+            </span>
+          )}
+
+          {/* Reactions count */}
+          {display.showReactions && issue.reactions.total_count > 0 && (
+            <span className="hidden sm:inline-flex items-center gap-0.5 text-[11.5px] text-[var(--text-muted)] tabular-nums">
+              <span>👍</span>
+              <span>{issue.reactions.total_count}</span>
+            </span>
+          )}
+
+          {/* Updated Date */}
+          {display.showUpdated && (
+            <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums min-w-[36px] text-right shrink-0">
+              {formatRelativeDate(issue.updated_at)}
+            </span>
+          )}
+
+          {/* Assignee */}
+          {display.showAssignee && (
+            <div className="min-w-[32px] flex items-center justify-end shrink-0">
+              {issue.assignees.length > 0 ? (
+                <AvatarStack users={issue.assignees} size={18} max={2} />
+              ) : (
+                <span className="w-[18px] h-[18px] rounded-full border border-dashed border-[var(--border-default)] opacity-40" />
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+
+IssueRow.displayName = 'IssueRow';

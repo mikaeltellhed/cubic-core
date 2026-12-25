@@ -1,0 +1,610 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { CommandPalette } from './components/CommandPalette';
+import { ConnectGitHubModal } from './components/ConnectGitHubModal';
+import { CreateIssueModal } from './components/CreateIssueModal';
+import { InboxView } from './components/InboxView';
+import { IssueDetailView } from './components/IssueDetailView';
+import { IssueListView, type IssueTab } from './components/IssueListView';
+import { LabelsView } from './components/LabelsView';
+import { MilestonesView } from './components/MilestonesView';
+import { SettingsView } from './components/SettingsView';
+import { ShortcutsModal } from './components/ShortcutsModal';
+import { Sidebar, type NavSection } from './components/Sidebar';
+import { db, DEFAULT_SETTINGS, updateSettings } from './db/database';
+import { seedDemoWorkspace } from './services/demoData';
+import { syncEngine } from './services/syncEngine';
+import type {
+  DisplayOptions,
+  GitHubIssue,
+  IssueFilterState,
+  WorkflowStatus,
+} from './types/github';
+import { DEFAULT_DISPLAY, DEFAULT_FILTERS } from './types/github';
+import { getIssuePriority, getIssueWorkflowStatus } from './utils/priority';
+
+export function App() {
+  const [nav, setNav] = useState<NavSection>({ type: 'all_issues', repo: 'all', tab: 'active' });
+  const [openIssueId, setOpenIssueId] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<IssueTab>('all');
+  const [filters, setFilters] = useState<IssueFilterState>(DEFAULT_FILTERS);
+  const [display, setDisplay] = useState<DisplayOptions>(DEFAULT_DISPLAY);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createDefaultStatus, setCreateDefaultStatus] = useState<WorkflowStatus>('todo');
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [syncRuntime, setSyncRuntime] = useState(() => syncEngine.getState());
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const chordRef = useRef<{ key: string; at: number } | null>(null);
+
+  // Boot: seed demo workspace if IndexedDB is empty & start background delta sync
+  useEffect(() => {
+    void seedDemoWorkspace().then(async () => {
+      // Quietly rename legacy demo saved view if present
+      const legacy = await db.savedViews.get('view-perf');
+      if (legacy && legacy.name === 'Sync & Performance') {
+        await db.savedViews.update('view-perf', { name: 'v1.0 Launch' });
+      }
+    });
+    const unsubSync = syncEngine.subscribe(setSyncRuntime);
+    const unsubRemap = syncEngine.onIssueRemapped((oldId, newId) => {
+      setOpenIssueId((curr) => (curr === oldId ? newId : curr));
+      setFocusedId((curr) => (curr === oldId ? newId : curr));
+      setSelectedIds((prev) => prev.map((id) => (id === oldId ? newId : id)));
+    });
+    const stopBg = syncEngine.startBackgroundSync();
+    return () => {
+      unsubSync();
+      unsubRemap();
+      stopBg();
+    };
+  }, []);
+
+  // Reactive IndexedDB Live Queries (0ms local reads)
+  const settings = useLiveQuery(() => db.settings.get('singleton'), []) ?? DEFAULT_SETTINGS;
+  const repos = useLiveQuery(() => db.repos.toArray(), []) ?? [];
+  const allIssues = useLiveQuery(() => db.issues.toArray(), []) ?? [];
+  const allLabels = useLiveQuery(() => db.labels.toArray(), []) ?? [];
+  const allMilestones = useLiveQuery(() => db.milestones.toArray(), []) ?? [];
+  const allCollaborators = useLiveQuery(() => db.collaborators.toArray(), []) ?? [];
+  const mutations = useLiveQuery(() => db.mutations.orderBy('createdAt').toArray(), []) ?? [];
+  const savedViews = useLiveQuery(() => db.savedViews.toArray(), []) ?? [];
+  const readStates = useLiveQuery(() => db.readState.toArray(), []) ?? [];
+  const commentsCount = useLiveQuery(() => db.comments.count(), []) ?? 0;
+
+  // Apply light/dark/system theme to root element and react to OS changes
+  useEffect(() => {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const resolved =
+        settings.theme === 'system' ? (mq.matches ? 'dark' : 'light') : settings.theme;
+      document.documentElement.dataset.theme = resolved;
+    };
+    apply();
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [settings.theme]);
+
+  const activeRepo = settings.activeRepo ?? 'all';
+
+  const uniqueCollaborators = useMemo(() => {
+    const map = new Map<string, (typeof allCollaborators)[number]['user']>();
+    for (const c of allCollaborators) {
+      if (activeRepo === 'all' || c.repoFullName === activeRepo) {
+        map.set(c.user.login, c.user);
+      }
+    }
+    return Array.from(map.values());
+  }, [allCollaborators, activeRepo]);
+
+  // Compute unread Inbox count and per-repo Triage counts
+  const readMap = useMemo(() => new Map(readStates.map((r) => [r.issueKey, r])), [readStates]);
+  const inboxUnreadCount = useMemo(() => {
+    return allIssues.filter((i) => {
+      const rec = readMap.get(i.id);
+      if (rec?.dismissed) return false;
+      if (!rec) return true;
+      return i.updated_at > rec.lastReadAt;
+    }).length;
+  }, [allIssues, readMap]);
+
+  const triageCountsByRepo = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const i of allIssues) {
+      if (getIssueWorkflowStatus(i) === 'triage') {
+        counts[i.repoFullName] = (counts[i.repoFullName] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [allIssues]);
+
+  // Filter & Sort Issues locally in < 2ms
+  const filteredIssues = useMemo<GitHubIssue[]>(() => {
+    let list = allIssues;
+
+    if (nav.type === 'all_issues' && activeRepo !== 'all') {
+      list = list.filter((i) => i.repoFullName === activeRepo);
+    }
+
+    if (nav.type === 'my_issues' && settings.viewer) {
+      const login = settings.viewer.login;
+      list = list.filter(
+        (i) => i.assignees.some((a) => a.login === login) || i.user.login === login
+      );
+    }
+
+    // Apply tab presets on all_issues
+    if (nav.type === 'all_issues') {
+      if (activeTab === 'active') {
+        list = list.filter((i) => {
+          const s = getIssueWorkflowStatus(i);
+          return s === 'todo' || s === 'in_progress' || s === 'in_review';
+        });
+      } else if (activeTab === 'backlog') {
+        list = list.filter((i) => getIssueWorkflowStatus(i) === 'backlog');
+      } else if (activeTab === 'triage') {
+        list = list.filter((i) => getIssueWorkflowStatus(i) === 'triage');
+      } else if (activeTab === 'closed') {
+        list = list.filter((i) => i.state === 'closed');
+      }
+    }
+
+    if (!display.showClosed && activeTab !== 'closed') {
+      list = list.filter((i) => i.state === 'open');
+    }
+
+    // Apply FilterBar filters
+    const q = filters.search.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (i) =>
+          i.title.toLowerCase().includes(q) ||
+          i.body.toLowerCase().includes(q) ||
+          `#${i.number}`.includes(q) ||
+          i.labels.some((l) => l.toLowerCase().includes(q)) ||
+          i.assignees.some((a) => a.login.toLowerCase().includes(q))
+      );
+    }
+
+    if (filters.statuses.length > 0) {
+      list = list.filter((i) => filters.statuses.includes(getIssueWorkflowStatus(i)));
+    }
+
+    if (filters.states.length > 0) {
+      list = list.filter((i) =>
+        filters.states.some((st) => {
+          if (st === 'open') return i.state === 'open';
+          if (st === 'closed') return i.state === 'closed';
+          if (st === 'completed') return i.state === 'closed' && i.state_reason !== 'not_planned';
+          if (st === 'not_planned') return i.state === 'closed' && i.state_reason === 'not_planned';
+          return false;
+        })
+      );
+    }
+
+    if (filters.priorities.length > 0) {
+      list = list.filter((i) => filters.priorities.includes(getIssuePriority(i.labels)));
+    }
+
+    if (filters.labels.length > 0) {
+      list = list.filter((i) => filters.labels.some((l) => i.labels.includes(l)));
+    }
+
+    if (filters.assignees.length > 0) {
+      list = list.filter((i) =>
+        filters.assignees.some((a) =>
+          a === '__unassigned__' ? i.assignees.length === 0 : i.assignees.some((u) => u.login === a)
+        )
+      );
+    }
+
+    if (filters.milestones.length > 0) {
+      list = list.filter((i) =>
+        filters.milestones.some((m) => (m === '__none__' ? i.milestoneNumber === null : i.milestoneNumber === m))
+      );
+    }
+
+    if (filters.locked) {
+      list = list.filter((i) => i.locked);
+    }
+
+    if (filters.hasComments) {
+      list = list.filter((i) => i.commentsCount > 0);
+    }
+
+    // Sort
+    const dir = display.orderDir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      switch (display.orderBy) {
+        case 'created':
+          return a.created_at.localeCompare(b.created_at) * dir;
+        case 'priority': {
+          const pa = getIssuePriority(a.labels) || 99;
+          const pb = getIssuePriority(b.labels) || 99;
+          return (pa - pb) * (display.orderDir === 'desc' ? 1 : -1);
+        }
+        case 'comments':
+          return (a.commentsCount - b.commentsCount) * dir;
+        case 'number':
+          return (a.number - b.number) * dir;
+        case 'updated':
+        default:
+          return a.updated_at.localeCompare(b.updated_at) * dir;
+      }
+    });
+  }, [allIssues, nav, activeRepo, activeTab, settings.viewer, display.showClosed, display.orderBy, display.orderDir, filters]);
+
+  const orderedIssueIds = useMemo(() => filteredIssues.map((i) => i.id), [filteredIssues]);
+
+  // Handlers
+  const handleNavigate = useCallback((next: NavSection) => {
+    setOpenIssueId(null);
+    setSelectedIds([]);
+    setNav(next);
+    if (next.type === 'all_issues') {
+      if (next.tab) setActiveTab(next.tab);
+      setFilters(DEFAULT_FILTERS);
+    } else if (next.type === 'saved_view') {
+      const sv = savedViews.find((v) => v.id === next.viewId);
+      if (sv) {
+        setFilters(sv.filters);
+        setDisplay(sv.display);
+      }
+    } else if (next.type === 'my_issues') {
+      setFilters(DEFAULT_FILTERS);
+    }
+  }, [savedViews]);
+
+  const handleToggleTheme = useCallback(() => {
+    const next = settings.theme === 'dark' ? 'light' : 'dark';
+    void updateSettings({ theme: next });
+  }, [settings.theme]);
+
+  const handleSetTheme = useCallback((theme: 'dark' | 'light' | 'system') => {
+    void updateSettings({ theme });
+  }, []);
+
+  const handleToggleOffline = useCallback(() => {
+    const next = !settings.offlineMode;
+    void updateSettings({ offlineMode: next }).then(() => {
+      if (!next) void syncEngine.flushMutations();
+    });
+  }, [settings.offlineMode]);
+
+  const handleSaveView = async (name: string) => {
+    const id = `view-${Date.now()}`;
+    await db.savedViews.put({
+      id,
+      name,
+      icon: 'zap',
+      repoFullName: activeRepo,
+      filters,
+      display,
+      createdAt: new Date().toISOString(),
+    });
+  };
+
+  // Global Keyboard Shortcuts Engine
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      // ⌘K / Ctrl+K always opens command palette
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((v) => !v);
+        return;
+      }
+
+      if (isEditable) return;
+      if (commandOpen || createOpen || connectOpen || shortcutsOpen) return;
+
+      const key = e.key.toLowerCase();
+
+      // Two-key navigation chords (G then I/M/A/P/L)
+      if (chordRef.current && Date.now() - chordRef.current.at < 900 && chordRef.current.key === 'g') {
+        chordRef.current = null;
+        if (key === 'i') {
+          e.preventDefault();
+          handleNavigate({ type: 'inbox' });
+          return;
+        }
+        if (key === 'm') {
+          e.preventDefault();
+          handleNavigate({ type: 'my_issues' });
+          return;
+        }
+        if (key === 'a') {
+          e.preventDefault();
+          handleNavigate({ type: 'all_issues', repo: 'all', tab: 'all' });
+          return;
+        }
+        if (key === 'p') {
+          e.preventDefault();
+          handleNavigate({ type: 'milestones' });
+          return;
+        }
+        if (key === 'l') {
+          e.preventDefault();
+          handleNavigate({ type: 'labels' });
+          return;
+        }
+        if (key === 's') {
+          e.preventDefault();
+          handleNavigate({ type: 'settings', tab: 'general' });
+          return;
+        }
+      }
+
+      if (key === 'g' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        chordRef.current = { key: 'g', at: Date.now() };
+        return;
+      }
+
+      if (key === 'c' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        setCreateDefaultStatus('todo');
+        setCreateOpen(true);
+        return;
+      }
+
+      if (key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (key === '?') {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+
+      if (key === 'v' && !openIssueId) {
+        e.preventDefault();
+        setDisplay((prev) => ({ ...prev, layout: prev.layout === 'list' ? 'board' : 'list' }));
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (openIssueId) {
+          setOpenIssueId(null);
+        } else if (selectedIds.length > 0) {
+          setSelectedIds([]);
+        }
+        return;
+      }
+
+      // List J/K navigation & X selection & Enter open
+      if (!openIssueId && orderedIssueIds.length > 0) {
+        if (key === 'j' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const idx = focusedId ? orderedIssueIds.indexOf(focusedId) : -1;
+          const nextIdx = Math.min(orderedIssueIds.length - 1, idx + 1);
+          const nextId = orderedIssueIds[nextIdx];
+          setFocusedId(nextId);
+          void syncEngine.prefetchIssueDetails(nextId);
+        } else if (key === 'k' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const idx = focusedId ? orderedIssueIds.indexOf(focusedId) : orderedIssueIds.length;
+          const prevIdx = Math.max(0, idx - 1);
+          const prevId = orderedIssueIds[prevIdx];
+          setFocusedId(prevId);
+          void syncEngine.prefetchIssueDetails(prevId);
+        } else if (key === 'x' && focusedId) {
+          e.preventDefault();
+          setSelectedIds((prev) =>
+            prev.includes(focusedId) ? prev.filter((id) => id !== focusedId) : [...prev, focusedId]
+          );
+        } else if (e.key === 'Enter' && focusedId) {
+          e.preventDefault();
+          setOpenIssueId(focusedId);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, orderedIssueIds, focusedId, selectedIds.length, handleNavigate]);
+
+  const pendingMutationsCount = mutations.filter((m) => m.status !== 'error').length;
+  const failedMutationsCount = mutations.filter((m) => m.status === 'error').length;
+
+  const listTitle =
+    nav.type === 'my_issues'
+      ? 'My issues'
+      : nav.type === 'saved_view'
+        ? savedViews.find((v) => v.id === nav.viewId)?.name ?? 'Custom view'
+        : activeRepo === 'all'
+          ? 'All issues'
+          : activeRepo.split('/')[1] ?? activeRepo;
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex bg-[var(--bg-shell)] text-[var(--text-primary)]">
+      {/* Left Navigation Sidebar */}
+      <Sidebar
+        nav={nav}
+        onNavigate={handleNavigate}
+        repos={repos}
+        activeRepo={activeRepo}
+        onSelectRepo={(repo) => void updateSettings({ activeRepo: repo })}
+        savedViews={savedViews}
+        settings={settings}
+        inboxUnreadCount={inboxUnreadCount}
+        triageCountsByRepo={triageCountsByRepo}
+        pendingMutationsCount={pendingMutationsCount}
+        failedMutationsCount={failedMutationsCount}
+        onOpenCommandPalette={() => setCommandOpen(true)}
+        onOpenNewIssue={() => {
+          setCreateDefaultStatus('todo');
+          setCreateOpen(true);
+        }}
+        onOpenConnectRepo={() => setConnectOpen(true)}
+        onSetTheme={handleSetTheme}
+      />
+
+      {/* Framed Main Workspace Canvas */}
+      <div className="flex-1 min-w-0 h-full p-2 pl-0 flex">
+        <div className="flex-1 min-w-0 h-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden flex flex-col">
+          {openIssueId ? (
+            <IssueDetailView
+              issueId={openIssueId}
+              orderedIssueIds={orderedIssueIds}
+              onBack={() => setOpenIssueId(null)}
+              onOpenIssue={(id) => setOpenIssueId(id)}
+              labels={allLabels}
+              milestones={allMilestones}
+              collaborators={uniqueCollaborators}
+            />
+          ) : nav.type === 'inbox' ? (
+            <InboxView
+              issues={allIssues}
+              readStates={readStates}
+              labels={allLabels}
+              milestones={allMilestones}
+              collaborators={uniqueCollaborators}
+            />
+          ) : nav.type === 'labels' ? (
+            <LabelsView
+              labels={allLabels}
+              issues={allIssues}
+              repos={repos}
+              activeRepo={activeRepo}
+              onFilterByLabel={(labelName) => {
+                setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
+                setActiveTab('all');
+                setFilters({ ...DEFAULT_FILTERS, labels: [labelName] });
+              }}
+            />
+          ) : nav.type === 'milestones' ? (
+            <MilestonesView
+              milestones={allMilestones}
+              issues={allIssues}
+              repos={repos}
+              activeRepo={activeRepo}
+              onFilterByMilestone={(milestoneNumber) => {
+                setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
+                setActiveTab('all');
+                setFilters({ ...DEFAULT_FILTERS, milestones: [milestoneNumber] });
+              }}
+            />
+          ) : nav.type === 'settings' ? (
+            <SettingsView
+              key={nav.tab ?? 'general'}
+              initialTab={nav.tab ?? 'general'}
+              settings={settings}
+              repos={repos}
+              mutations={mutations}
+              cachedCounts={{
+                issues: allIssues.length,
+                comments: commentsCount,
+                labels: allLabels.length,
+                milestones: allMilestones.length,
+              }}
+              isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
+              onSetTheme={handleSetTheme}
+              onToggleOffline={handleToggleOffline}
+              onSyncAll={(full) => void syncEngine.syncAllRepos({ full })}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+            />
+          ) : (
+            <IssueListView
+              title={listTitle}
+              showTabs={nav.type === 'all_issues'}
+              activeTab={activeTab}
+              onSelectTab={(tab) => setActiveTab(tab)}
+              issues={filteredIssues}
+              repos={repos}
+              showRepoPrefix={activeRepo === 'all' && repos.length > 1}
+              labels={allLabels}
+              milestones={allMilestones}
+              collaborators={uniqueCollaborators}
+              filters={filters}
+              onChangeFilters={setFilters}
+              display={display}
+              onChangeDisplay={setDisplay}
+              selectedIds={selectedIds}
+              onToggleSelect={(id) =>
+                setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+              }
+              onClearSelection={() => setSelectedIds([])}
+              focusedId={focusedId}
+              onFocusId={setFocusedId}
+              onOpenIssue={(id) => setOpenIssueId(id)}
+              onCreateIssue={(status) => {
+                setCreateDefaultStatus(status ?? 'todo');
+                setCreateOpen(true);
+              }}
+              onSyncNow={() => void syncEngine.syncAllRepos()}
+              isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
+              searchInputRef={searchInputRef}
+              onSaveView={(name) => void handleSaveView(name)}
+            />
+          )}
+        </div>
+      </div>
+
+      {/* Modals */}
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        issues={allIssues}
+        settings={settings}
+        onOpenIssue={(id) => setOpenIssueId(id)}
+        onNewIssue={() => {
+          setCreateDefaultStatus('todo');
+          setCreateOpen(true);
+        }}
+        onNavigate={(target) => {
+          if (target === 'all_issues') {
+            handleNavigate({ type: 'all_issues', repo: 'all', tab: 'all' });
+          } else if (target === 'settings_sync') {
+            handleNavigate({ type: 'settings', tab: 'sync' });
+          } else if (target === 'settings') {
+            handleNavigate({ type: 'settings', tab: 'general' });
+          } else {
+            handleNavigate({ type: target });
+          }
+        }}
+        onOpenConnectRepo={() => setConnectOpen(true)}
+        onSyncNow={() => void syncEngine.syncAllRepos()}
+        onToggleTheme={handleToggleTheme}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      <CreateIssueModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        repos={repos}
+        defaultRepo={activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? ''}
+        defaultStatus={createDefaultStatus}
+        labels={allLabels}
+        milestones={allMilestones}
+        collaborators={uniqueCollaborators}
+        onCreated={(id) => setOpenIssueId(id)}
+      />
+
+      <ConnectGitHubModal
+        open={connectOpen}
+        onClose={() => setConnectOpen(false)}
+        settings={settings}
+        repos={repos}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+    </div>
+  );
+}
+
+export default App;
