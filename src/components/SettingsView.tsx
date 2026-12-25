@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
   CheckCircle2,
   Database,
+  ExternalLink,
   FolderGit2,
   KeyRound,
   Keyboard,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import { updateSettings } from '../db/database';
 import { githubApi } from '../services/githubApi';
+import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import { syncEngine } from '../services/syncEngine';
 import type { AppSettings, MutationRecord, RepoRecord } from '../types/github';
 import { formatRelativeDate } from '../utils/time';
@@ -66,6 +68,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [userRepos, setUserRepos] = useState<
     { full_name: string; description: string; private: boolean; open_issues_count: number }[]
   >([]);
+  const [loadingRepos, setLoadingRepos] = useState(false);
+
+  const refreshGitHubRepos = async (token = settings.githubToken) => {
+    if (!token) {
+      setUserRepos([]);
+      return;
+    }
+    setLoadingRepos(true);
+    setError(null);
+    try {
+      const fetched = await githubApi.listUserRepos(token);
+      setUserRepos(fetched.slice(0, 30));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load GitHub repositories');
+    } finally {
+      setLoadingRepos(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'github' && settings.githubToken) {
+      void refreshGitHubRepos(settings.githubToken);
+    }
+  }, [tab, settings.githubToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const total304Hits = repos.reduce((sum, r) => sum + (r.cacheHits304 ?? 0), 0);
   const resetMinutes =
@@ -371,38 +397,84 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 )}
 
-                {userRepos.length > 0 && (
-                  <div className="rounded-[9px] border border-[var(--border-subtle)] overflow-hidden divide-y divide-[var(--border-subtle)]">
-                    {userRepos.map((r) => {
-                      const isAdded = connectedSet.has(r.full_name.toLowerCase());
-                      return (
-                        <div key={r.full_name} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-                              {r.full_name}
+                {settings.githubToken && (
+                  <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
+                    <div className="px-4 h-[38px] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                      <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        Your GitHub Repositories ({userRepos.length})
+                      </h3>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={`https://github.com/apps/${DEFAULT_GITHUB_APP_SLUG}/installations/new`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11.5px] text-[var(--accent-fg)] hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Choose repos on GitHub</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <button
+                          type="button"
+                          disabled={loadingRepos}
+                          onClick={() => void refreshGitHubRepos()}
+                          className="h-[24px] px-2 rounded-[5px] bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${loadingRepos ? 'animate-spin' : ''}`} />
+                          <span>Refresh</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {userRepos.length === 0 ? (
+                      <div className="p-4 text-[12.5px] text-[var(--text-muted)] space-y-2.5">
+                        <p>
+                          No repositories are granted to Cubic yet. Click below to select which repositories Cubic can
+                          access on GitHub, then click <strong>Refresh</strong>.
+                        </p>
+                        <a
+                          href={`https://github.com/apps/${DEFAULT_GITHUB_APP_SLUG}/installations/new`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-[30px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium inline-flex items-center gap-1.5"
+                        >
+                          <span>Grant repository access on GitHub</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    ) : (
+                      <div className="max-h-[240px] overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                        {userRepos.map((r) => {
+                          const isAdded = connectedSet.has(r.full_name.toLowerCase());
+                          return (
+                            <div key={r.full_name} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                                  {r.full_name}
+                                </div>
+                                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                  {r.open_issues_count} open · {r.description || 'No description'}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isAdded || busy}
+                                onClick={() => void handleAddRepo(r.full_name)}
+                                className="h-[25px] px-2.5 rounded-[5px] bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-primary)] disabled:opacity-50 flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                {isAdded ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-[var(--success)]" />
+                                    <span>Connected</span>
+                                  </>
+                                ) : (
+                                  <span>Connect</span>
+                                )}
+                              </button>
                             </div>
-                            <div className="text-[11px] text-[var(--text-muted)] truncate">
-                              {r.open_issues_count} open · {r.description || 'No description'}
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={isAdded || busy}
-                            onClick={() => void handleAddRepo(r.full_name)}
-                            className="h-[25px] px-2.5 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-primary)] disabled:opacity-50 flex items-center gap-1 cursor-pointer shrink-0"
-                          >
-                            {isAdded ? (
-                              <>
-                                <Check className="w-3 h-3 text-[var(--success)]" />
-                                <span>Connected</span>
-                              </>
-                            ) : (
-                              <span>Connect</span>
-                            )}
-                          </button>
-                        </div>
-                      );
-                    })}
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 )}
 
