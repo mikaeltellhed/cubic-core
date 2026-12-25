@@ -1,14 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <g transform="rotate(-16 32 32)">
-    <rect x="10.5" y="10.5" width="43" height="43" rx="6.5" fill="#14161b" stroke="#ffffff" stroke-opacity="0.14" stroke-width="1"/>
-    <rect x="14.5" y="14.5" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="27" y="14.5" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="39.5" y="14.5" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="14.5" y="27" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="27" y="27" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="39.5" y="27" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="14.5" y="39.5" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="27" y="39.5" width="10" height="10" rx="2.1" fill="#ffffff"/>
-    <rect x="39.5" y="39.5" width="10" height="10" rx="2.1" fill="#ffffff"/>
-  </g>
+  <style>
+    .c-right { fill: #6566ce; }
+    .c-left  { fill: #8f93fb; }
+    .c-top   { fill: #c0c3fc; }
+    @media (prefers-color-scheme: light) {
+      .c-right { fill: #4743b4; }
+      .c-left  { fill: #6566ce; }
+      .c-top   { fill: #9395fb; }
+    }
+  </style>
+  <path class="c-right" d="M 31.30 46.43 L 32.00 46.03 L 53.20 33.79 A 1.8 1.8 0 0 1 55.90 35.35 L 55.90 43.14 A 4.6 4.6 0 0 1 53.60 47.13 L 34.30 58.27 A 4.6 4.6 0 0 1 32.00 58.89 L 31.30 58.09 Z" />
+  <path class="c-left" d="M 8.71 18.56 A 4.6 4.6 0 0 0 8.10 20.86 L 8.10 43.14 A 4.6 4.6 0 0 0 10.40 47.13 L 29.70 58.27 A 4.6 4.6 0 0 0 32.00 58.89 L 32.00 46.03 L 22.05 40.29 A 4.4 4.4 0 0 1 19.85 36.48 L 19.85 24.08 L 9.81 18.16 Z" />
+  <path class="c-top" d="M 8.71 18.56 A 4.6 4.6 0 0 1 10.40 16.87 L 29.70 5.73 A 4.6 4.6 0 0 1 34.30 5.73 L 53.50 16.81 A 1.6 1.6 0 0 1 53.50 19.59 L 33.90 30.90 A 3.8 3.8 0 0 1 30.10 30.90 Z" />
 </svg>

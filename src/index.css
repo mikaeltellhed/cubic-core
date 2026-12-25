@@ -33,6 +33,9 @@
   --accent-soft: rgba(94, 106, 210, 0.18);
   --accent-fg: #9ba5ff;
   --accent-text: #ffffff;
+  --logo-top: #c0c3fc;
+  --logo-left: #8f93fb;
+  --logo-right: #6566ce;
 
   /* Semantic */
   --status-done: #5e6ad2;
@@ -90,6 +93,9 @@
   --accent-soft: rgba(94, 106, 210, 0.11);
   --accent-fg: #4b57c4;
   --accent-text: #ffffff;
+  --logo-top: #9395fb;
+  --logo-left: #6566ce;
+  --logo-right: #4743b4;
 
   --status-todo: #6c707d;
   --status-progress: #ca8a04;

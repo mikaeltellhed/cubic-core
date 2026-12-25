@@ -1,8 +1,6 @@
 import React from 'react';
 import type { GitHubUser, PriorityLevel, WorkflowStatus } from '../types/github';
 
-const CUBE_TILES = [14.5, 27, 39.5];
-
 export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ size = 20, className = '' }) => (
   <svg
     width={size}
@@ -12,24 +10,21 @@ export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ siz
     className={`shrink-0 ${className}`}
     aria-hidden="true"
   >
-    <g transform="rotate(-16 32 32)">
-      <rect
-        x="10.5"
-        y="10.5"
-        width="43"
-        height="43"
-        rx="6.5"
-        fill="#14161b"
-        stroke="#ffffff"
-        strokeOpacity="0.14"
-        strokeWidth="1.2"
-      />
-      {CUBE_TILES.map((y) =>
-        CUBE_TILES.map((x) => (
-          <rect key={`${x}-${y}`} x={x} y={y} width="10" height="10" rx="2.1" fill="#ffffff" />
-        ))
-      )}
-    </g>
+    {/* Bottom-right checkmark wing */}
+    <path
+      d="M 31.30 46.43 L 32.00 46.03 L 53.20 33.79 A 1.8 1.8 0 0 1 55.90 35.35 L 55.90 43.14 A 4.6 4.6 0 0 1 53.60 47.13 L 34.30 58.27 A 4.6 4.6 0 0 1 32.00 58.89 L 31.30 58.09 Z"
+      fill="var(--logo-right, #6566ce)"
+    />
+    {/* Left L-face forming the C spine & checkmark left arm */}
+    <path
+      d="M 8.71 18.56 A 4.6 4.6 0 0 0 8.10 20.86 L 8.10 43.14 A 4.6 4.6 0 0 0 10.40 47.13 L 29.70 58.27 A 4.6 4.6 0 0 0 32.00 58.89 L 32.00 46.03 L 22.05 40.29 A 4.4 4.4 0 0 1 19.85 36.48 L 19.85 24.08 L 9.81 18.16 Z"
+      fill="var(--logo-left, #8f93fb)"
+    />
+    {/* Top isometric diamond face */}
+    <path
+      d="M 8.71 18.56 A 4.6 4.6 0 0 1 10.40 16.87 L 29.70 5.73 A 4.6 4.6 0 0 1 34.30 5.73 L 53.50 16.81 A 1.6 1.6 0 0 1 53.50 19.59 L 33.90 30.90 A 3.8 3.8 0 0 1 30.10 30.90 Z"
+      fill="var(--logo-top, #c0c3fc)"
+    />
   </svg>
 );
 
