@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDownNarrowWide, ArrowUpNarrowWide, Kanban, List, SlidersHorizontal } from 'lucide-react';
 import type { DisplayOptions, GroupByOption, OrderByOption } from '../types/github';
+import { SelectMenu } from './SelectMenu';
 
 interface DisplayOptionsPopoverProps {
   display: DisplayOptions;
@@ -26,7 +27,9 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
   useEffect(() => {
     if (!open) return;
     const onDocClick = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('.cubic-popover')) return;
+      if (containerRef.current && !containerRef.current.contains(target)) {
         setOpen(false);
       }
     };
@@ -57,7 +60,7 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
       </button>
 
       {open && (
-        <div className="absolute right-0 top-[calc(100%+6px)] z-40 w-[300px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-3 space-y-3">
+        <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-40 w-[300px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-3 space-y-3">
           {/* Layout 2-up Segmented Toggle */}
           <div className="grid grid-cols-2 gap-1.5">
             <button
@@ -89,43 +92,47 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
           {/* Grouping & Ordering */}
           <div className="space-y-2 pt-1 border-t border-[var(--border-subtle)]">
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="disp-group" className="text-[12.5px] text-[var(--text-secondary)]">
-                Grouping
-              </label>
-              <select
-                id="disp-group"
+              <span className="text-[12.5px] text-[var(--text-secondary)]">Grouping</span>
+              <SelectMenu<GroupByOption>
+                ariaLabel="Grouping"
+                variant="pill"
+                align="right"
+                menuWidth={176}
+                searchable={false}
                 value={display.groupBy}
-                onChange={(e) => onChange({ ...display, groupBy: e.target.value as GroupByOption })}
-                className="h-[26px] px-2 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] outline-none cursor-pointer"
-              >
-                <option value="status">Status</option>
-                <option value="state">GitHub State</option>
-                <option value="priority">Priority</option>
-                <option value="assignee">Assignee</option>
-                <option value="milestone">Milestone</option>
-                <option value="label">Label</option>
-                <option value="repo">Repository</option>
-                <option value="none">No grouping</option>
-              </select>
+                onChange={(groupBy) => onChange({ ...display, groupBy })}
+                options={[
+                  { value: 'status', label: 'Status' },
+                  { value: 'state', label: 'GitHub State' },
+                  { value: 'priority', label: 'Priority' },
+                  { value: 'assignee', label: 'Assignee' },
+                  { value: 'milestone', label: 'Milestone' },
+                  { value: 'label', label: 'Label' },
+                  { value: 'repo', label: 'Repository' },
+                  { value: 'none', label: 'No grouping' },
+                ]}
+              />
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <label htmlFor="disp-order" className="text-[12.5px] text-[var(--text-secondary)]">
-                Ordering
-              </label>
+              <span className="text-[12.5px] text-[var(--text-secondary)]">Ordering</span>
               <div className="flex items-center gap-1">
-                <select
-                  id="disp-order"
+                <SelectMenu<OrderByOption>
+                  ariaLabel="Ordering"
+                  variant="pill"
+                  align="right"
+                  menuWidth={154}
+                  searchable={false}
                   value={display.orderBy}
-                  onChange={(e) => onChange({ ...display, orderBy: e.target.value as OrderByOption })}
-                  className="h-[26px] px-2 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] outline-none cursor-pointer"
-                >
-                  <option value="updated">Updated</option>
-                  <option value="created">Created</option>
-                  <option value="priority">Priority</option>
-                  <option value="comments">Comments</option>
-                  <option value="number">Issue #</option>
-                </select>
+                  onChange={(orderBy) => onChange({ ...display, orderBy })}
+                  options={[
+                    { value: 'updated', label: 'Updated' },
+                    { value: 'created', label: 'Created' },
+                    { value: 'priority', label: 'Priority' },
+                    { value: 'comments', label: 'Comments' },
+                    { value: 'number', label: 'Issue #' },
+                  ]}
+                />
                 <button
                   type="button"
                   onClick={() =>

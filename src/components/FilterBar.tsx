@@ -100,7 +100,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
           </button>
 
           {menuOpen && (
-            <div className="absolute left-0 top-[calc(100%+4px)] z-40 w-[236px] rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] py-1 text-[12.5px]">
+            <div className="cubic-popover absolute left-0 top-[calc(100%+4px)] z-40 w-[236px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] py-1 text-[12.5px]">
               {category === 'menu' && (
                 <>
                   {(

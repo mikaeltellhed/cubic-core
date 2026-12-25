@@ -32,7 +32,7 @@ export const ReactionBar: React.FC<ReactionBarProps> = ({ reactions, onToggle, c
         {pickerOpen && (
           <div
             onMouseLeave={() => setPickerOpen(false)}
-            className="absolute left-0 bottom-[calc(100%+6px)] z-40 flex items-center gap-0.5 p-1 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]"
+            className="cubic-popover absolute left-0 bottom-[calc(100%+6px)] z-40 flex items-center gap-0.5 p-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]"
           >
             {REACTION_LIST.map((item) => {
               const reacted = reactions.viewerReactions.includes(item.content);

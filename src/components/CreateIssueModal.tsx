@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderGit2, X } from 'lucide-react';
+import { Diamond, FolderGit2, UserCircle2, X } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine } from '../services/syncEngine';
 import type {
@@ -17,8 +17,9 @@ import {
   WORKFLOW_STATUS_META,
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
-import { PriorityIcon, StatusIcon } from './Icons';
+import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 import { ModalDialog } from './ModalDialog';
+import { SelectMenu } from './SelectMenu';
 
 interface CreateIssueModalProps {
   open: boolean;
@@ -143,21 +144,19 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
         {/* Top Breadcrumb */}
         <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
           <div className="flex items-center gap-1.5 text-[12px]">
-            <span className="inline-flex items-center gap-1.5 px-2 h-[22px] rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
-              <FolderGit2 className="w-3 h-3 text-[var(--accent-fg)]" />
-              <select
-                value={repoFullName}
-                onChange={(e) => setRepoFullName(e.target.value)}
-                aria-label="Select repository"
-                className="bg-transparent border-none outline-none text-[12px] text-[var(--text-primary)] cursor-pointer"
-              >
-                {repos.map((r) => (
-                  <option key={r.fullName} value={r.fullName} className="bg-[var(--bg-elevated)]">
-                    {r.fullName}
-                  </option>
-                ))}
-              </select>
-            </span>
+            <SelectMenu
+              ariaLabel="Select repository"
+              variant="pill"
+              menuWidth={240}
+              value={repoFullName}
+              onChange={setRepoFullName}
+              triggerClassName="h-[24px] text-[12px]"
+              options={repos.map((r) => ({
+                value: r.fullName,
+                label: r.fullName,
+                icon: <FolderGit2 className="w-3 h-3 text-[var(--accent-fg)]" />,
+              }))}
+            />
             <span className="text-[var(--text-muted)]">›</span>
             <span className="text-[var(--text-secondary)]">New issue</span>
           </div>
@@ -194,76 +193,78 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
         {/* Property Pills Row */}
         <div className="px-4 pb-3 flex items-center flex-wrap gap-1.5">
           {/* Status */}
-          <label className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] cursor-pointer">
-            <StatusIcon status={status} size={13} />
-            <select
-              value={status}
-              onChange={(e) => setStatus(e.target.value as WorkflowStatus)}
-              aria-label="Status"
-              className="bg-transparent border-none outline-none text-[12px] cursor-pointer"
-            >
-              {WORKFLOW_STATUS_ORDER.map((s) => (
-                <option key={s} value={s} className="bg-[var(--bg-elevated)]">
-                  {WORKFLOW_STATUS_META[s].label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectMenu
+            ariaLabel="Status"
+            variant="pill"
+            menuWidth={185}
+            value={status}
+            onChange={(next) => setStatus(next)}
+            options={WORKFLOW_STATUS_ORDER.map((s) => ({
+              value: s,
+              label: WORKFLOW_STATUS_META[s].label,
+              icon: <StatusIcon status={s} size={13} />,
+            }))}
+          />
 
           {/* Priority */}
-          <label className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] cursor-pointer">
-            <PriorityIcon priority={priority} size={13} />
-            <select
-              value={priority}
-              onChange={(e) => setPriority(Number(e.target.value) as PriorityLevel)}
-              aria-label="Priority"
-              className="bg-transparent border-none outline-none text-[12px] cursor-pointer"
-            >
-              {PRIORITY_ORDER.map((p) => (
-                <option key={p} value={p} className="bg-[var(--bg-elevated)]">
-                  {PRIORITY_META[p].label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectMenu
+            ariaLabel="Priority"
+            variant="pill"
+            menuWidth={175}
+            value={String(priority)}
+            onChange={(next) => setPriority(Number(next) as PriorityLevel)}
+            options={PRIORITY_ORDER.map((p) => ({
+              value: String(p),
+              label: PRIORITY_META[p].label,
+              icon: <PriorityIcon priority={p} size={13} />,
+              muted: p === 0,
+            }))}
+          />
 
           {/* Assignee */}
-          <label className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-secondary)] cursor-pointer">
-            <select
-              value={selectedAssignees[0] ?? ''}
-              onChange={(e) => setSelectedAssignees(e.target.value ? [e.target.value] : [])}
-              aria-label="Assignee"
-              className="bg-transparent border-none outline-none text-[12px] text-[var(--text-primary)] cursor-pointer"
-            >
-              <option value="" className="bg-[var(--bg-elevated)]">
-                Assignee
-              </option>
-              {collaborators.map((c) => (
-                <option key={c.login} value={c.login} className="bg-[var(--bg-elevated)]">
-                  @{c.login}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectMenu
+            ariaLabel="Assignee"
+            variant="pill"
+            menuWidth={210}
+            searchable={collaborators.length > 5}
+            value={selectedAssignees[0] ?? ''}
+            onChange={(next) => setSelectedAssignees(next ? [next] : [])}
+            options={[
+              {
+                value: '',
+                label: 'Assignee',
+                icon: <UserCircle2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />,
+                muted: true,
+              },
+              ...collaborators.map((c) => ({
+                value: c.login,
+                label: c.name ?? `@${c.login}`,
+                icon: <UserAvatar user={c} size={15} />,
+              })),
+            ]}
+          />
 
           {/* Milestone */}
-          <label className="inline-flex items-center gap-1.5 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-secondary)] cursor-pointer">
-            <select
-              value={milestoneNumber ?? ''}
-              onChange={(e) => setMilestoneNumber(e.target.value ? Number(e.target.value) : null)}
-              aria-label="Milestone"
-              className="bg-transparent border-none outline-none text-[12px] text-[var(--text-primary)] cursor-pointer"
-            >
-              <option value="" className="bg-[var(--bg-elevated)]">
-                Milestone
-              </option>
-              {repoMilestones.map((m) => (
-                <option key={m.id} value={m.number} className="bg-[var(--bg-elevated)]">
-                  {m.title}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SelectMenu
+            ariaLabel="Milestone"
+            variant="pill"
+            menuWidth={215}
+            value={milestoneNumber ? String(milestoneNumber) : ''}
+            onChange={(next) => setMilestoneNumber(next ? Number(next) : null)}
+            options={[
+              {
+                value: '',
+                label: 'Milestone',
+                icon: <Diamond className="w-3.5 h-3.5 text-[var(--text-muted)]" />,
+                muted: true,
+              },
+              ...repoMilestones.map((m) => ({
+                value: String(m.number),
+                label: m.title,
+                icon: <Diamond className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
+              })),
+            ]}
+          />
 
           {/* Labels toggle */}
           <div className="relative">

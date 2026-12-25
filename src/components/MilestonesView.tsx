@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { Calendar, CheckCircle2, Diamond, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Calendar, CheckCircle2, Diamond, FolderGit2, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubMilestone, RepoRecord } from '../types/github';
 import { formatDueDate } from '../utils/time';
+import { SelectMenu } from './SelectMenu';
 
 interface MilestonesViewProps {
   milestones: GitHubMilestone[];
@@ -102,17 +103,18 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
                 className="h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
               />
               {repos.length > 1 && (
-                <select
+                <SelectMenu
+                  ariaLabel="Repository"
+                  variant="field"
+                  menuWidth={240}
                   value={newRepo}
-                  onChange={(e) => setNewRepo(e.target.value)}
-                  className="h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
-                >
-                  {repos.map((r) => (
-                    <option key={r.fullName} value={r.fullName} className="bg-[var(--bg-elevated)]">
-                      {r.fullName}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setNewRepo}
+                  options={repos.map((r) => ({
+                    value: r.fullName,
+                    label: r.fullName,
+                    icon: <FolderGit2 className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
+                  }))}
+                />
               )}
             </div>
             <textarea

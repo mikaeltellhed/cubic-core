@@ -30,7 +30,6 @@ import type {
   GitHubUser,
   LockReason,
   PriorityLevel,
-  WorkflowStatus,
 } from '../types/github';
 import { parseTaskStats, toggleTaskInMarkdown } from '../utils/markdown';
 import {
@@ -46,6 +45,7 @@ import { formatDueDate, formatFullDate, formatRelativeDate } from '../utils/time
 import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ReactionBar } from './ReactionBar';
+import { SelectMenu } from './SelectMenu';
 
 interface IssueDetailViewProps {
   issueId: string;
@@ -786,48 +786,39 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
           {/* Primary Properties */}
           <div className="space-y-1">
             {/* Workflow Status */}
-            <label className="flex items-center gap-2.5 h-[30px] px-2 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] cursor-pointer">
-              <StatusIcon status={status} size={14} />
-              <select
-                value={status}
-                onChange={(e) =>
-                  void syncEngine.updateIssueLocal(issue.id, {
-                    workflowStatus: e.target.value as WorkflowStatus,
-                  })
-                }
-                aria-label="Issue status"
-                className="flex-1 bg-transparent border-none outline-none text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
-              >
-                {WORKFLOW_STATUS_ORDER.map((s) => (
-                  <option key={s} value={s} className="bg-[var(--bg-elevated)]">
-                    {WORKFLOW_STATUS_META[s].label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SelectMenu
+              ariaLabel="Issue status"
+              variant="ghost"
+              align="right"
+              menuWidth={210}
+              value={status}
+              onChange={(next) => void syncEngine.updateIssueLocal(issue.id, { workflowStatus: next })}
+              options={WORKFLOW_STATUS_ORDER.map((s) => ({
+                value: s,
+                label: WORKFLOW_STATUS_META[s].label,
+                icon: <StatusIcon status={s} size={14} />,
+              }))}
+            />
 
             {/* Priority */}
-            <label className="flex items-center gap-2.5 h-[30px] px-2 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] cursor-pointer">
-              <PriorityIcon priority={priority} size={14} />
-              <select
-                value={priority}
-                onChange={(e) =>
-                  void syncEngine.updateIssueLocal(issue.id, {
-                    priority: Number(e.target.value) as PriorityLevel,
-                  })
-                }
-                aria-label="Issue priority"
-                className={`flex-1 bg-transparent border-none outline-none text-[13px] cursor-pointer ${
-                  priority === 0 ? 'text-[var(--text-muted)]' : 'text-[var(--text-primary)] font-medium'
-                }`}
-              >
-                {PRIORITY_ORDER.map((p) => (
-                  <option key={p} value={p} className="bg-[var(--bg-elevated)]">
-                    {p === 0 ? 'Set priority' : PRIORITY_META[p].label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SelectMenu
+              ariaLabel="Issue priority"
+              variant="ghost"
+              align="right"
+              menuWidth={200}
+              value={String(priority)}
+              onChange={(next) =>
+                void syncEngine.updateIssueLocal(issue.id, {
+                  priority: Number(next) as PriorityLevel,
+                })
+              }
+              options={PRIORITY_ORDER.map((p) => ({
+                value: String(p),
+                label: p === 0 ? 'Set priority' : PRIORITY_META[p].label,
+                icon: <PriorityIcon priority={p} size={14} />,
+                muted: p === 0,
+              }))}
+            />
 
             {/* Assignees (Multi-select) */}
             <div className="relative">
@@ -851,7 +842,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               </button>
 
               {assigneePickerOpen && (
-                <div className="absolute left-0 top-[calc(100%+4px)] z-40 w-[224px] max-h-[220px] overflow-y-auto py-1 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
+                <div className="cubic-popover absolute right-0 top-[calc(100%+4px)] z-40 w-[228px] max-h-[240px] overflow-y-auto py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
                   <div className="px-2.5 py-1 text-[11px] text-[var(--text-muted)] flex justify-between">
                     <span>Assignees</span>
                     <button
@@ -939,7 +930,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
             </div>
 
             {labelPickerOpen && (
-              <div className="absolute left-0 top-[calc(100%+6px)] z-40 w-[232px] rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
+              <div className="cubic-popover absolute right-0 top-[calc(100%+6px)] z-40 w-[236px] rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] overflow-hidden">
                 <input
                   type="text"
                   autoFocus
@@ -985,30 +976,32 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
           {/* Milestone Section */}
           <div className="space-y-2">
             <span className="text-[12px] font-medium text-[var(--text-muted)] block">Milestone</span>
-            <label className="flex items-center gap-2 h-[30px] px-2 -mx-2 rounded-[6px] hover:bg-[var(--bg-hover)] cursor-pointer">
-              <Diamond className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-              <select
-                value={issue.milestoneNumber ?? ''}
-                onChange={(e) =>
-                  void syncEngine.updateIssueLocal(issue.id, {
-                    milestoneNumber: e.target.value ? Number(e.target.value) : null,
-                  })
-                }
-                aria-label="Milestone"
-                className={`flex-1 bg-transparent border-none outline-none text-[13px] cursor-pointer ${
-                  activeMilestone ? 'text-[var(--text-primary)] font-medium' : 'text-[var(--text-muted)]'
-                }`}
-              >
-                <option value="" className="bg-[var(--bg-elevated)]">
-                  No milestone
-                </option>
-                {repoMilestones.map((m) => (
-                  <option key={m.id} value={m.number} className="bg-[var(--bg-elevated)]">
-                    {m.title}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SelectMenu
+              ariaLabel="Milestone"
+              variant="ghost"
+              align="right"
+              menuWidth={228}
+              searchable={repoMilestones.length > 5}
+              value={issue.milestoneNumber ? String(issue.milestoneNumber) : ''}
+              onChange={(next) =>
+                void syncEngine.updateIssueLocal(issue.id, {
+                  milestoneNumber: next ? Number(next) : null,
+                })
+              }
+              options={[
+                {
+                  value: '',
+                  label: 'No milestone',
+                  icon: <Diamond className="w-3.5 h-3.5 text-[var(--text-muted)]" />,
+                  muted: true,
+                },
+                ...repoMilestones.map((m) => ({
+                  value: String(m.number),
+                  label: m.title,
+                  icon: <Diamond className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
+                })),
+              ]}
+            />
             {activeMilestone && (
               <div className="space-y-1 pl-0.5">
                 {(() => {
@@ -1061,7 +1054,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   <span>Lock conversation…</span>
                 </button>
                 {lockMenuOpen && (
-                  <div className="mt-1 py-1 rounded-[7px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
+                  <div className="cubic-popover mt-1 py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
                     <div className="px-2.5 py-1 text-[11px] text-[var(--text-muted)]">Lock reason</div>
                     {LOCK_REASONS.map((r) => (
                       <button
