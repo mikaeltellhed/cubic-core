@@ -358,10 +358,10 @@ dialog.cubic-dialog::backdrop {
   animation: cubic-pop-in 110ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-/* Focus ring */
+/* Focus ring (skip borderless inline inputs that explicitly opt out) */
 button:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
+input:not(.outline-none):focus-visible,
+textarea:not(.outline-none):focus-visible,
 select:focus-visible,
 a:focus-visible {
   outline: 1.5px solid var(--accent);
