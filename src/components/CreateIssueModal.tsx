@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Diamond, FolderGit2, UserCircle2, X } from 'lucide-react';
+import { Diamond, FolderGit2, Tag, UserCircle2, X } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine } from '../services/syncEngine';
 import type {
@@ -141,37 +141,39 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
         }}
         className="flex flex-col"
       >
-        {/* Top Breadcrumb */}
-        <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
+        {/* Top Row: Clean repo pill (if multiple repos) + close X */}
+        <div className="flex items-center justify-between px-5 pt-4 pb-1">
           <div className="flex items-center gap-1.5 text-[12px]">
-            <SelectMenu
-              ariaLabel="Select repository"
-              variant="pill"
-              menuWidth={240}
-              value={repoFullName}
-              onChange={setRepoFullName}
-              triggerClassName="h-[24px] text-[12px]"
-              options={repos.map((r) => ({
-                value: r.fullName,
-                label: r.fullName,
-                icon: <FolderGit2 className="w-3 h-3 text-[var(--accent-fg)]" />,
-              }))}
-            />
-            <span className="text-[var(--text-muted)]">›</span>
-            <span className="text-[var(--text-secondary)]">New issue</span>
+            {repos.length > 1 ? (
+              <SelectMenu
+                ariaLabel="Select repository"
+                variant="pill"
+                menuWidth={240}
+                value={repoFullName}
+                onChange={setRepoFullName}
+                triggerClassName="h-[25px] text-[12px]"
+                options={repos.map((r) => ({
+                  value: r.fullName,
+                  label: r.fullName,
+                  icon: <FolderGit2 className="w-3 h-3 text-[var(--accent-fg)]" />,
+                }))}
+              />
+            ) : (
+              <span className="text-[12px] text-[var(--text-muted)] font-mono-tabular">{repoFullName}</span>
+            )}
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-6 h-6 flex items-center justify-center rounded-[5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="w-7 h-7 flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Title & Markdown Body */}
-        <div className="px-4 py-2 space-y-2">
+        <div className="px-5 pt-1 pb-4 space-y-2">
           <input
             ref={titleRef}
             type="text"
@@ -179,24 +181,25 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Issue title"
             required
-            className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[17px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+            className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
           />
           <textarea
             value={body}
             onChange={(e) => setBody(e.target.value)}
-            placeholder="Add description… (supports GitHub-Flavored Markdown, - [ ] task lists, and #123 issue refs)"
-            rows={5}
-            className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[13.5px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
+            placeholder="Add description…"
+            rows={4}
+            className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[14px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
           />
         </div>
 
-        {/* Property Pills Row */}
-        <div className="px-4 pb-3 flex items-center flex-wrap gap-1.5">
-          {/* Status */}
+        {/* Capsule Property Pills Row (Screenshot 3 style: borderless chevrons, rounded-full) */}
+        <div className="px-5 pb-4 flex items-center flex-wrap gap-1.5">
           <SelectMenu
             ariaLabel="Status"
+            searchPlaceholder="Change status…"
+            showChevron={false}
             variant="pill"
-            menuWidth={185}
+            menuWidth={195}
             value={status}
             onChange={(next) => setStatus(next)}
             options={WORKFLOW_STATUS_ORDER.map((s) => ({
@@ -206,27 +209,28 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
             }))}
           />
 
-          {/* Priority */}
           <SelectMenu
             ariaLabel="Priority"
+            searchPlaceholder="Set priority…"
+            showChevron={false}
             variant="pill"
-            menuWidth={175}
+            menuWidth={185}
             value={String(priority)}
             onChange={(next) => setPriority(Number(next) as PriorityLevel)}
             options={PRIORITY_ORDER.map((p) => ({
               value: String(p),
-              label: PRIORITY_META[p].label,
+              label: p === 0 ? 'Priority' : PRIORITY_META[p].label,
               icon: <PriorityIcon priority={p} size={13} />,
               muted: p === 0,
             }))}
           />
 
-          {/* Assignee */}
           <SelectMenu
             ariaLabel="Assignee"
+            searchPlaceholder="Assign to…"
+            showChevron={false}
             variant="pill"
-            menuWidth={210}
-            searchable={collaborators.length > 5}
+            menuWidth={216}
             value={selectedAssignees[0] ?? ''}
             onChange={(next) => setSelectedAssignees(next ? [next] : [])}
             options={[
@@ -239,16 +243,17 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
               ...collaborators.map((c) => ({
                 value: c.login,
                 label: c.name ?? `@${c.login}`,
-                icon: <UserAvatar user={c} size={15} />,
+                icon: <UserAvatar user={c} size={16} />,
               })),
             ]}
           />
 
-          {/* Milestone */}
           <SelectMenu
             ariaLabel="Milestone"
+            searchPlaceholder="Set milestone…"
+            showChevron={false}
             variant="pill"
-            menuWidth={215}
+            menuWidth={220}
             value={milestoneNumber ? String(milestoneNumber) : ''}
             onChange={(next) => setMilestoneNumber(next ? Number(next) : null)}
             options={[
@@ -271,12 +276,13 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
             <button
               type="button"
               onClick={() => setShowLabelPicker((v) => !v)}
-              className="inline-flex items-center gap-1 h-[26px] px-2 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
             >
+              <Tag className="w-3 h-3 text-[var(--text-muted)]" />
               <span>Labels{selectedLabels.length > 0 ? ` (${selectedLabels.length})` : ''}</span>
             </button>
             {showLabelPicker && (
-              <div className="absolute left-0 bottom-[calc(100%+4px)] z-50 w-[200px] max-h-[200px] overflow-y-auto py-1 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
+              <div className="cubic-popover absolute left-0 bottom-[calc(100%+6px)] z-50 w-[212px] max-h-[220px] overflow-y-auto p-1.5 rounded-[11px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] space-y-0.5">
                 {repoLabels.map((l) => {
                   const checked = selectedLabels.includes(l.name);
                   return (
@@ -288,13 +294,13 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
                           checked ? prev.filter((x) => x !== l.name) : [...prev, l.name]
                         )
                       }
-                      className="w-full flex items-center justify-between px-2.5 h-[28px] text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      className="w-full flex items-center justify-between px-2.5 h-[30px] rounded-[7px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
                       <span className="flex items-center gap-2 truncate">
-                        <span className="w-2 h-2 rounded-full" style={{ backgroundColor: `#${l.color}` }} />
+                        <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: `#${l.color}` }} />
                         <span className="truncate">{l.name}</span>
                       </span>
-                      {checked && <span className="text-[var(--accent)]">✓</span>}
+                      {checked && <span className="text-[var(--text-primary)]">✓</span>}
                     </button>
                   );
                 })}
@@ -331,26 +337,35 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
           </div>
         )}
 
-        {/* Footer */}
-        <div className="px-4 py-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between">
+        {/* Footer (Screenshot 3 style: pill toggle switch + rounded-full Create issue) */}
+        <div className="px-5 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between">
           <span className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5">
             <kbd className="kbd-key">⌘↵</kbd>
             <span>to create</span>
           </span>
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={createMore}
-                onChange={(e) => setCreateMore(e.target.checked)}
-                className="rounded accent-[var(--accent)]"
-              />
+          <div className="flex items-center gap-3.5">
+            <label className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)] cursor-pointer select-none">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={createMore}
+                onClick={() => setCreateMore((v) => !v)}
+                className={`w-8 h-[18px] rounded-full p-0.5 transition-colors cursor-pointer ${
+                  createMore ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`block w-[14px] h-[14px] rounded-full bg-white transition-transform ${
+                    createMore ? 'translate-x-[14px]' : 'translate-x-0'
+                  }`}
+                />
+              </button>
               <span>Create more</span>
             </label>
             <button
               type="submit"
               disabled={!title.trim()}
-              className="h-[30px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12.5px] font-medium transition-colors cursor-pointer"
+              className="h-[34px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-medium transition-colors cursor-pointer"
             >
               Create issue
             </button>

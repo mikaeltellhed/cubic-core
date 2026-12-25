@@ -493,6 +493,7 @@ export function App() {
         }}
         onOpenConnectRepo={() => setConnectOpen(true)}
         onSetTheme={handleSetTheme}
+        onLogOut={() => void updateSettings({ githubToken: '' })}
       />
 
       {/* Framed Main Workspace Canvas */}
@@ -558,6 +559,7 @@ export function App() {
               onToggleOffline={handleToggleOffline}
               onSyncAll={(full) => void syncEngine.syncAllRepos({ full })}
               onOpenShortcuts={() => setShortcutsOpen(true)}
+              onBack={() => handleNavigate({ type: 'all_issues', repo: activeRepo, tab: 'all' })}
             />
           ) : (
             <IssueListView

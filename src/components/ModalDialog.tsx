@@ -83,7 +83,7 @@ export const ModalDialog: React.FC<ModalDialogProps> = ({
     >
       {open && (
         <div
-          className={`${maxWidthClass} rounded-[10px] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-modal)] border border-[var(--border-default)] overflow-hidden`}
+          className={`${maxWidthClass} rounded-[16px] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-modal)] border border-[var(--border-default)] overflow-hidden`}
         >
           {children}
         </div>

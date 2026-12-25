@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -9,6 +9,7 @@ import {
   FolderGit2,
   Inbox,
   Layers,
+  LogOut,
   Milestone,
   Monitor,
   Moon,
@@ -51,6 +52,7 @@ interface SidebarProps {
   onOpenNewIssue: () => void;
   onOpenConnectRepo: () => void;
   onSetTheme: (theme: 'dark' | 'light' | 'system') => void;
+  onLogOut: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -69,7 +71,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenNewIssue,
   onOpenConnectRepo,
   onSetTheme,
+  onLogOut,
 }) => {
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(true);
   const [viewsOpen, setViewsOpen] = useState(true);
   const [reposOpen, setReposOpen] = useState(true);
@@ -78,6 +83,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     for (const r of repos) map[r.fullName] = true;
     return map;
   });
+
+  useEffect(() => {
+    if (!workspaceMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!workspaceMenuRef.current?.contains(e.target as Node)) setWorkspaceMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWorkspaceMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [workspaceMenuOpen]);
 
   const toggleRepoExpand = (fullName: string) => {
     setExpandedRepos((prev) => ({ ...prev, [fullName]: !(prev[fullName] ?? true) }));
@@ -95,28 +116,100 @@ export const Sidebar: React.FC<SidebarProps> = ({
       aria-label="Workspace navigation"
       className="w-[232px] shrink-0 h-full flex flex-col bg-[var(--bg-sidebar)] select-none"
     >
-      {/* Top Workspace Bar */}
-      <div className="h-[46px] px-3 flex items-center justify-between shrink-0">
-        <button
-          type="button"
-          onClick={onOpenConnectRepo}
-          className="flex items-center gap-2 px-1.5 py-1 -ml-1.5 rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer min-w-0"
-          title="Manage GitHub connection & repositories"
-        >
-          <CubicLogo size={22} />
-          <span className="text-[14px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] truncate">
-            Cubic
-          </span>
-          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-        </button>
+      {/* Top Workspace Bar (Screenshot 1 craft: Workspace dropdown + circular compose button) */}
+      <div className="h-[48px] px-3 flex items-center justify-between shrink-0">
+        <div ref={workspaceMenuRef} className="relative min-w-0">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMenuOpen((v) => !v)}
+            className={`flex items-center gap-2 h-[30px] px-2 -ml-1.5 rounded-full transition-colors cursor-pointer min-w-0 ${
+              workspaceMenuOpen ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-hover)]'
+            }`}
+            title="Workspace menu"
+          >
+            <CubicLogo size={20} />
+            <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] truncate">
+              Cubic
+            </span>
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+          </button>
 
-        <div className="flex items-center gap-1">
+          {workspaceMenuOpen && (
+            <div className="cubic-popover absolute left-0 top-[calc(100%+6px)] z-50 w-[236px] rounded-[12px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-1.5 text-[13px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMenuOpen(false);
+                  onNavigate({ type: 'settings', tab: 'general' });
+                }}
+                className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <span>Preferences…</span>
+                <span className="text-[11.5px] text-[var(--text-muted)]">G then S</span>
+              </button>
+
+              <div className="my-1 border-t border-[var(--border-subtle)]" />
+
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMenuOpen(false);
+                  onNavigate({ type: 'settings', tab: 'github' });
+                }}
+                className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <span>GitHub & repositories</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMenuOpen(false);
+                  onNavigate({ type: 'settings', tab: 'sync' });
+                }}
+                className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <span>Sync & performance</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWorkspaceMenuOpen(false);
+                  onOpenConnectRepo();
+                }}
+                className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <span>Connect repository…</span>
+              </button>
+
+              {settings.githubToken && (
+                <>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      onLogOut();
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <LogOut className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                      <span>Log out</span>
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={onOpenCommandPalette}
             title="Search & Command Menu (⌘K)"
             aria-label="Search and command menu"
-            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            className="w-7 h-7 flex items-center justify-center rounded-full text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
             <Search className="w-[14px] h-[14px]" />
           </button>
@@ -125,7 +218,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={onOpenNewIssue}
             title="New issue (C)"
             aria-label="Create new issue"
-            className="w-7 h-7 flex items-center justify-center rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+            className="w-[30px] h-[30px] flex items-center justify-center rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] shadow-2xs transition-colors cursor-pointer"
           >
             <SquarePen className="w-[13.5px] h-[13.5px]" />
           </button>

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronLeft,
   Database,
   ExternalLink,
   FolderGit2,
@@ -14,7 +15,6 @@ import {
   Plus,
   RefreshCw,
   RotateCw,
-  Settings,
   ShieldCheck,
   Sliders,
   Sun,
@@ -45,6 +45,7 @@ interface SettingsViewProps {
   onToggleOffline: () => void;
   onSyncAll: (full?: boolean) => void;
   onOpenShortcuts: () => void;
+  onBack?: () => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -58,6 +59,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onToggleOffline,
   onSyncAll,
   onOpenShortcuts,
+  onBack,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [tokenInput, setTokenInput] = useState(settings.githubToken);
@@ -152,21 +154,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   ];
 
   return (
-    <div className="flex-1 flex flex-col h-full bg-[var(--bg-canvas)] min-w-0">
-      {/* Header */}
-      <header className="h-[46px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2">
-          <Settings className="w-4 h-4 text-[var(--text-muted)]" />
-          <h1 className="text-[14px] font-semibold text-[var(--text-primary)]">Settings</h1>
-        </div>
-      </header>
+    <div className="flex-1 flex h-full bg-[var(--bg-canvas)] min-w-0 overflow-hidden">
+      {/* Settings Left Sub-Nav (Screenshot 4 craft: "< Back to app") */}
+      <nav
+        aria-label="Settings sections"
+        className="w-[224px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/55 p-3 space-y-4 hidden sm:flex sm:flex-col"
+      >
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex items-center gap-1.5 h-[30px] px-2 rounded-[7px] text-[13px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer w-fit"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>Back to app</span>
+          </button>
+        )}
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Settings Left Sub-Nav */}
-        <nav
-          aria-label="Settings sections"
-          className="w-[210px] shrink-0 border-r border-[var(--border-subtle)] p-3 space-y-0.5 hidden sm:block"
-        >
+        <div className="space-y-0.5">
           {tabs.map((t) => {
             const active = tab === t.id;
             return (
@@ -174,7 +179,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`w-full flex items-center justify-between h-[30px] px-2.5 rounded-[6px] text-[13px] transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between h-[31px] px-2.5 rounded-[7px] text-[13px] transition-colors cursor-pointer ${
                   active
                     ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
                     : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -192,29 +197,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             );
           })}
-        </nav>
+        </div>
+      </nav>
 
-        {/* Settings Content Area */}
-        <div className="flex-1 overflow-y-auto p-6">
-          {/* Mobile Tab Strip */}
-          <div className="flex sm:hidden items-center gap-1 mb-5">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`h-[28px] px-2.5 rounded-[6px] text-[12px] cursor-pointer ${
-                  tab === t.id
-                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
-                    : 'text-[var(--text-muted)]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+      {/* Settings Content Area */}
+      <div className="flex-1 overflow-y-auto px-8 py-10">
+        {/* Mobile Tab Strip */}
+        <div className="flex sm:hidden items-center gap-1 mb-5">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`h-[28px] px-2.5 rounded-full text-[12px] cursor-pointer ${
+                tab === t.id
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
 
-          <div className="max-w-[780px] space-y-6">
+        <div className="max-w-[720px] mx-auto space-y-6">
             {/* GENERAL TAB */}
             {tab === 'general' && (
               <>
@@ -702,7 +708,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </section>
               </>
             )}
-          </div>
         </div>
       </div>
     </div>

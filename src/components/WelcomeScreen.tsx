@@ -1,24 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Copy,
   ExternalLink,
   FolderGit2,
-  KeyRound,
+  Github,
   Loader2,
   Monitor,
   Moon,
-  Plus,
   RefreshCw,
-  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { updateSettings } from '../db/database';
 import { githubApi } from '../services/githubApi';
-import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
+import {
+  DEFAULT_GITHUB_APP_SLUG,
+  DEFAULT_GITHUB_CLIENT_ID,
+  pollForDeviceToken,
+  requestDeviceCode,
+  type DeviceCodeResponse,
+} from '../services/githubDeviceAuth';
 import { syncEngine } from '../services/syncEngine';
 import type { AppSettings } from '../types/github';
-import { GitHubDeviceLoginCard } from './GitHubDeviceLoginCard';
-import { CubicLogo } from './Icons';
+import { CubicLogo, UserAvatar } from './Icons';
 
 interface WelcomeScreenProps {
   settings: AppSettings;
@@ -26,6 +30,11 @@ interface WelcomeScreenProps {
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetTheme }) => {
+  const [device, setDevice] = useState<DeviceCodeResponse | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [startingAuth, setStartingAuth] = useState(false);
+
+  const [altMode, setAltMode] = useState<'none' | 'public' | 'pat'>('none');
   const [repoInput, setRepoInput] = useState('');
   const [patInput, setPatInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -34,6 +43,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
   const [userRepos, setUserRepos] = useState<
     { full_name: string; description: string; private: boolean; open_issues_count: number }[]
   >([]);
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
 
   const fetchRepos = async (token = settings.githubToken) => {
     if (!token) {
@@ -58,13 +73,60 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
     }
   }, [settings.githubToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const handleStartDeviceLogin = async () => {
+    const clientId = (settings.githubClientId || DEFAULT_GITHUB_CLIENT_ID).trim();
+    if (!clientId) {
+      setError('GitHub App Client ID is not configured.');
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setError(null);
+    setStartingAuth(true);
+    try {
+      const codeRes = await requestDeviceCode(clientId);
+      setDevice(codeRes);
+      setStartingAuth(false);
+      void navigator.clipboard?.writeText(codeRes.user_code).catch(() => {});
+
+      const tokenRes = await pollForDeviceToken(
+        clientId,
+        codeRes.device_code,
+        codeRes.interval,
+        codeRes.expires_in,
+        controller.signal
+      );
+
+      const viewer = await githubApi.getViewer(tokenRes.access_token);
+      await updateSettings({ githubToken: tokenRes.access_token, viewer });
+      const list = await githubApi.listUserRepos(tokenRes.access_token);
+      setDevice(null);
+      setUserRepos(list.slice(0, 30));
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') return;
+      setDevice(null);
+      setError(err instanceof Error ? err.message : 'GitHub sign-in failed');
+    } finally {
+      setStartingAuth(false);
+    }
+  };
+
+  const handleCancelDevice = () => {
+    abortRef.current?.abort();
+    setDevice(null);
+    setStartingAuth(false);
+  };
+
   const handleConnectRepo = async (fullName: string) => {
     setError(null);
     setBusy(true);
     try {
       await syncEngine.connectRepository(fullName);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load repository');
+      setError(err instanceof Error ? err.message : 'Could not open repository');
     } finally {
       setBusy(false);
     }
@@ -82,6 +144,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
       const list = await githubApi.listUserRepos(cleaned);
       setUserRepos(list.slice(0, 30));
       setPatInput('');
+      setAltMode('none');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Invalid GitHub token');
     } finally {
@@ -90,13 +153,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
   };
 
   return (
-    <div className="min-h-screen w-screen bg-[var(--bg-shell)] text-[var(--text-primary)] flex flex-col">
-      {/* Top-right Theme Switcher */}
-      <div className="flex items-center justify-end p-4">
+    <div className="min-h-screen w-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col">
+      {/* Subtle Top-Right Theme Toggle */}
+      <div className="flex items-center justify-end p-5">
         <div
           role="group"
           aria-label="Theme"
-          className="flex items-center p-0.5 rounded-[7px] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+          className="flex items-center p-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
         >
           {(
             [
@@ -114,7 +177,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
                 title={label}
                 aria-label={label}
                 aria-pressed={active}
-                className={`w-7 h-6 flex items-center justify-center rounded-[5px] transition-colors cursor-pointer ${
+                className={`w-7 h-6 flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                   active
                     ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
@@ -127,44 +190,202 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
         </div>
       </div>
 
-      {/* Centered Onboarding Card */}
-      <main className="flex-1 flex items-center justify-center px-4 pb-16">
-        <div className="w-full max-w-[460px] space-y-6">
-          {/* Brand Header */}
-          <div className="flex flex-col items-center text-center space-y-3">
-            <CubicLogo size={46} />
-            <div className="space-y-1">
-              <h1 className="text-[22px] font-semibold tracking-[-0.025em] text-[var(--text-primary)]">
-                Welcome to Cubic
-              </h1>
-              <p className="text-[13.5px] text-[var(--text-muted)]">
-                A fast, local-first frontend for GitHub Issues.
-              </p>
+      {/* Ultra-Clean Centered Auth Canvas */}
+      <main className="flex-1 flex items-center justify-center px-6 pb-20">
+        <div className="w-full max-w-[360px] flex flex-col items-center text-center">
+          <CubicLogo size={48} />
+
+          <h1 className="mt-6 text-[21px] font-medium tracking-[-0.02em] text-[var(--text-primary)]">
+            {settings.githubToken ? 'Select a repository' : 'Log in to Cubic'}
+          </h1>
+
+          {/* NOT SIGNED IN: Ultra-clean single pill CTA */}
+          {!settings.githubToken && !device && (
+            <div className="mt-7 w-full flex flex-col items-center space-y-4">
+              <button
+                type="button"
+                disabled={startingAuth}
+                onClick={() => void handleStartDeviceLogin()}
+                className="w-full max-w-[296px] h-[44px] rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-55 text-white text-[14px] font-medium inline-flex items-center justify-center gap-2.5 shadow-sm transition-colors cursor-pointer"
+              >
+                {startingAuth ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Github className="w-4 h-4" />
+                )}
+                <span>Continue with GitHub</span>
+              </button>
+
+              {altMode === 'none' && (
+                <div className="pt-1 flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setAltMode('public');
+                    }}
+                    className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                  >
+                    Open public repo
+                  </button>
+                  <span className="text-[var(--text-faint)]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setAltMode('pat');
+                    }}
+                    className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                  >
+                    Use token
+                  </button>
+                </div>
+              )}
+
+              {altMode === 'public' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (repoInput.trim()) void handleConnectRepo(repoInput);
+                  }}
+                  className="w-full max-w-[296px] pt-2 space-y-2"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={repoInput}
+                      onChange={(e) => setRepoInput(e.target.value)}
+                      placeholder="owner/repo"
+                      className="flex-1 h-[36px] px-3.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !repoInput.trim()}
+                      className="h-[36px] px-4 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
+                    >
+                      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Open'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAltMode('none')}
+                    className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              )}
+
+              {altMode === 'pat' && (
+                <form onSubmit={(e) => void handleSavePat(e)} className="w-full max-w-[296px] pt-2 space-y-2">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="password"
+                      autoFocus
+                      value={patInput}
+                      onChange={(e) => setPatInput(e.target.value)}
+                      placeholder="ghp_... or github_pat_..."
+                      className="flex-1 h-[36px] px-3.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] font-mono-tabular text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || !patInput.trim()}
+                      className="h-[36px] px-4 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
+                    >
+                      {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Go'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAltMode('none')}
+                    className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              )}
             </div>
-          </div>
+          )}
 
-          {/* Primary Card */}
-          <div className="rounded-[12px] bg-[var(--bg-canvas)] border border-[var(--border-default)] shadow-[var(--shadow-popover)] p-5 space-y-4">
-            {/* GitHub Device Flow Sign-in */}
-            <GitHubDeviceLoginCard
-              settings={settings}
-              onSignedIn={(_viewer, fetchedRepos) => {
-                setUserRepos(fetchedRepos);
-              }}
-            />
+          {/* DEVICE CODE STEP (Clean inline pill display) */}
+          {device && !settings.githubToken && (
+            <div className="mt-7 w-full max-w-[310px] space-y-4">
+              <p className="text-[13px] text-[var(--text-muted)]">
+                Enter this code on GitHub to finish signing in
+              </p>
 
-            {/* Signed-in Repo Picker */}
-            {settings.githubToken && (
-              <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
-                <div className="px-3.5 h-[36px] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-[var(--text-primary)]">
-                    Choose a repository to open
-                  </span>
+              <div className="flex items-center justify-center gap-2">
+                <code className="px-4 py-2 rounded-[10px] bg-[var(--bg-surface)] border border-[var(--border-default)] font-mono-tabular text-[20px] font-semibold tracking-[0.14em] text-[var(--text-primary)] select-all">
+                  {device.user_code}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(device.user_code);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1600);
+                  }}
+                  title="Copy code"
+                  className="w-[40px] h-[40px] flex items-center justify-center rounded-[10px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  {copied ? <Check className="w-4 h-4 text-[var(--success)]" /> : <Copy className="w-4 h-4" />}
+                </button>
+              </div>
+
+              <a
+                href={device.verification_uri}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full h-[42px] rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[13.5px] font-medium inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                <span>Open GitHub</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+
+              <div className="flex items-center justify-center gap-3 text-[12px] text-[var(--text-muted)]">
+                <span className="inline-flex items-center gap-1.5">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Waiting for approval…
+                </span>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={handleCancelDevice}
+                  className="hover:text-[var(--text-primary)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* SIGNED IN: Clean Repo Selector */}
+          {settings.githubToken && (
+            <div className="mt-5 w-full space-y-4">
+              {settings.viewer && (
+                <div className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-muted)]">
+                  <UserAvatar user={settings.viewer} size={18} />
+                  <span>Signed in as @{settings.viewer.login}</span>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => void updateSettings({ githubToken: '' })}
+                    className="hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Log out
+                  </button>
+                </div>
+              )}
+
+              <div className="rounded-[12px] border border-[var(--border-default)] bg-[var(--bg-elevated)] overflow-hidden text-left">
+                <div className="px-3.5 h-[36px] border-b border-[var(--border-subtle)] flex items-center justify-between">
+                  <span className="text-[12px] font-medium text-[var(--text-muted)]">Your repositories</span>
                   <button
                     type="button"
                     disabled={loadingRepos}
                     onClick={() => void fetchRepos()}
-                    className="h-[22px] px-2 rounded-[5px] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${loadingRepos ? 'animate-spin' : ''}`} />
                     <span>Refresh</span>
@@ -172,130 +393,55 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
                 </div>
 
                 {loadingRepos && userRepos.length === 0 ? (
-                  <div className="py-6 flex items-center justify-center gap-2 text-[12px] text-[var(--text-muted)]">
+                  <div className="py-8 flex items-center justify-center gap-2 text-[12.5px] text-[var(--text-muted)]">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Loading your repositories…</span>
+                    <span>Loading repositories…</span>
                   </div>
                 ) : userRepos.length === 0 ? (
-                  <div className="p-3.5 space-y-2.5 text-[12px] text-[var(--text-muted)]">
-                    <p>
-                      No repositories granted yet. Select which repositories Cubic can access on GitHub, then click{' '}
-                      <strong>Refresh</strong>.
-                    </p>
+                  <div className="p-4 text-center space-y-3 text-[12.5px] text-[var(--text-muted)]">
+                    <p>Choose which repositories Cubic can access on GitHub, then click Refresh.</p>
                     <a
                       href={`https://github.com/apps/${DEFAULT_GITHUB_APP_SLUG}/installations/new`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="h-[30px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium inline-flex items-center gap-1.5"
+                      className="h-[34px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12.5px] font-medium inline-flex items-center gap-1.5"
                     >
-                      <span>Grant repository access on GitHub</span>
+                      <span>Grant repository access</span>
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   </div>
                 ) : (
-                  <div className="max-h-[210px] overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                  <div className="max-h-[240px] overflow-y-auto p-1.5 space-y-0.5">
                     {userRepos.map((r) => (
                       <button
                         key={r.full_name}
                         type="button"
                         disabled={busy}
                         onClick={() => void handleConnectRepo(r.full_name)}
-                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
+                        className="w-full px-2.5 py-2 rounded-[8px] flex items-center justify-between gap-2 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--text-primary)] truncate">
-                            <FolderGit2 className="w-3.5 h-3.5 text-[var(--accent-fg)] shrink-0" />
-                            <span className="truncate">{r.full_name}</span>
-                          </div>
-                          <div className="text-[11px] text-[var(--text-muted)] truncate pl-5">
-                            {r.open_issues_count} open issues{r.description ? ` · ${r.description}` : ''}
-                          </div>
-                        </div>
-                        <span className="text-[11.5px] font-medium text-[var(--accent-fg)] shrink-0 inline-flex items-center gap-1">
-                          {busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
-                          Open
+                        <span className="flex items-center gap-2 min-w-0">
+                          <FolderGit2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                          <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                            {r.full_name}
+                          </span>
+                        </span>
+                        <span className="text-[11.5px] text-[var(--text-muted)] shrink-0 tabular-nums">
+                          {r.open_issues_count} open
                         </span>
                       </button>
                     ))}
                   </div>
                 )}
               </div>
-            )}
-
-            {/* Divider */}
-            <div className="flex items-center gap-3 text-[11.5px] text-[var(--text-faint)]">
-              <span className="flex-1 h-[1px] bg-[var(--border-subtle)]" />
-              <span>or open any public repository</span>
-              <span className="flex-1 h-[1px] bg-[var(--border-subtle)]" />
             </div>
+          )}
 
-            {/* Public Repo Quick Connect */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (repoInput.trim()) void handleConnectRepo(repoInput);
-              }}
-              className="flex items-center gap-2"
-            >
-              <input
-                type="text"
-                value={repoInput}
-                onChange={(e) => setRepoInput(e.target.value)}
-                placeholder="owner/repo (e.g. mikaeltellhed/cubic-core)"
-                className="flex-1 h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none"
-              />
-              <button
-                type="submit"
-                disabled={busy || !repoInput.trim()}
-                className="h-[32px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
-              >
-                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                <span>Open</span>
-              </button>
-            </form>
-
-            {/* Optional PAT Collapse */}
-            {!settings.githubToken && (
-              <details className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45">
-                <summary className="px-3 py-2 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer select-none flex items-center gap-1.5">
-                  <KeyRound className="w-3 h-3" />
-                  <span>Use a Personal Access Token instead</span>
-                </summary>
-                <form onSubmit={(e) => void handleSavePat(e)} className="px-3 pb-3 pt-1 space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="password"
-                      value={patInput}
-                      onChange={(e) => setPatInput(e.target.value)}
-                      placeholder="ghp_... or github_pat_..."
-                      className="flex-1 h-[30px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={busy || !patInput.trim()}
-                      className="h-[30px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer disabled:opacity-45"
-                    >
-                      Continue
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-[var(--text-muted)] flex items-start gap-1.5">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)] shrink-0 mt-0.5" />
-                    <span>Stored only in your browser and sent directly to GitHub.</span>
-                  </p>
-                </form>
-              </details>
-            )}
-
-            {error && (
-              <div className="p-2.5 rounded-[6px] bg-[var(--danger-soft)] text-[var(--danger)] text-[12px]">
-                {error}
-              </div>
-            )}
-          </div>
-
-          <p className="text-center text-[11.5px] text-[var(--text-faint)]">
-            Open-source MIT · Your data stays in your browser and syncs directly with GitHub.
-          </p>
+          {error && (
+            <div className="mt-4 w-full max-w-[296px] p-2.5 rounded-[8px] bg-[var(--danger-soft)] text-[var(--danger)] text-[12px]">
+              {error}
+            </div>
+          )}
         </div>
       </main>
     </div>
