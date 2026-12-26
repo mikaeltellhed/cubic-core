@@ -338,13 +338,29 @@ export const githubApi = {
     return mapUser(data);
   },
 
-  async listUserRepos(token: string): Promise<
+  async listUserRepos(token: string, maxPages = 3): Promise<
     { full_name: string; description: string; private: boolean; open_issues_count: number; updated_at: string }[]
   > {
-    const { data } = await ghRequest<
-      { full_name: string; description: string | null; private: boolean; open_issues_count: number; updated_at: string }[]
-    >('/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member', token);
-    return (data ?? []).map((r) => ({
+    type RawRepo = {
+      full_name: string;
+      description: string | null;
+      private: boolean;
+      open_issues_count: number;
+      updated_at: string;
+    };
+    const all: RawRepo[] = [];
+    let nextUrl: string | null =
+      '/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member';
+    let page = 0;
+
+    while (nextUrl && page < maxPages) {
+      const res: RequestResult<RawRepo[]> = await ghRequest<RawRepo[]>(nextUrl, token);
+      if (res.data) all.push(...res.data);
+      nextUrl = res.linkNext ?? null;
+      page += 1;
+    }
+
+    return all.map((r) => ({
       full_name: r.full_name,
       description: r.description ?? '',
       private: r.private,

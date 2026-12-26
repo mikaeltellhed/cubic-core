@@ -707,6 +707,7 @@ export function App() {
         activeOrg={activeOrg}
         onSelectOrg={handleSelectOrg}
         repos={scopedRepos}
+        allRepos={repos}
         activeRepo={activeRepo}
         onSelectRepo={(repo) => void updateSettings({ activeRepo: repo })}
         savedViews={savedViews}

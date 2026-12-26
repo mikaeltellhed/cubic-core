@@ -6,7 +6,7 @@ interface AnchoredPopoverProps {
   onClose: () => void;
   anchorRef: React.RefObject<HTMLElement | null>;
   width?: number;
-  placement?: 'bottom-start' | 'bottom-end' | 'left-start' | 'top-start';
+  placement?: 'bottom-start' | 'bottom-end' | 'left-start' | 'right-start' | 'top-start';
   children: React.ReactNode;
   className?: string;
 }
@@ -33,6 +33,20 @@ export const AnchoredPopover: React.FC<AnchoredPopoverProps> = ({
     const rect = anchor.getBoundingClientRect();
     const pad = 10;
     const estH = menuRef.current?.offsetHeight || 280;
+
+    if (placement === 'right-start') {
+      // Float cleanly to the right of the left sidebar (never clipped!)
+      let left = rect.right + 10;
+      if (left + width > window.innerWidth - pad) {
+        left = Math.max(pad, window.innerWidth - width - pad);
+      }
+      let top = rect.top - 8;
+      if (top + estH > window.innerHeight - pad) {
+        top = Math.max(pad, window.innerHeight - estH - pad);
+      }
+      setStyle({ position: 'fixed', top, left, width });
+      return;
+    }
 
     if (placement === 'left-start') {
       // Float cleanly to the left of the right-hand Properties sidebar (never clipped!)

@@ -29,6 +29,7 @@ import {
 import { getEffectiveToken, useAuthSession } from '../services/authSession';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import type { AppSettings, GitHubAccountOwner, RepoRecord, SavedView } from '../types/github';
+import { AddRepoPopover } from './AddRepoPopover';
 import { CubicLogo, getProjectAccentColor, ProjectCubeIcon } from './Icons';
 import type { SettingsTab } from './SettingsView';
 
@@ -49,6 +50,7 @@ interface SidebarProps {
   activeOrg: string | 'all';
   onSelectOrg: (org: string | 'all') => void;
   repos: RepoRecord[];
+  allRepos: RepoRecord[];
   activeRepo: string | 'all';
   onSelectRepo: (repo: string | 'all') => void;
   savedViews: SavedView[];
@@ -71,6 +73,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeOrg,
   onSelectOrg,
   repos,
+  allRepos,
   activeRepo,
   onSelectRepo,
   savedViews,
@@ -89,6 +92,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isAuthenticated = Boolean(getEffectiveToken(settings.githubToken));
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
+  const [addRepoOpen, setAddRepoOpen] = useState(false);
+  const addRepoBtnRef = useRef<HTMLButtonElement>(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(true);
   const [viewsOpen, setViewsOpen] = useState(true);
   const [reposOpen, setReposOpen] = useState(true);
@@ -501,14 +506,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {reposOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
             </button>
             <button
+              ref={addRepoBtnRef}
               type="button"
-              onClick={onOpenConnectRepo}
-              title="Connect GitHub repository"
-              aria-label="Connect GitHub repository"
-              className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              onClick={() => setAddRepoOpen((v) => !v)}
+              title="Add repository"
+              aria-label="Add GitHub repository"
+              aria-expanded={addRepoOpen}
+              className={`w-5 h-5 flex items-center justify-center rounded transition-colors cursor-pointer ${
+                addRepoOpen
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                  : 'hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
+            <AddRepoPopover
+              open={addRepoOpen}
+              onClose={() => setAddRepoOpen(false)}
+              anchorRef={addRepoBtnRef}
+              settings={settings}
+              connectedRepos={allRepos}
+              activeOrg={activeOrg}
+              onSelectConnectedRepo={(fullName) => {
+                const owner = fullName.split('/')[0];
+                if (activeOrg !== 'all' && owner && owner.toLowerCase() !== activeOrg.toLowerCase()) {
+                  onSelectOrg(owner);
+                }
+                onSelectRepo(fullName);
+                onNavigate({ type: 'all_issues', repo: fullName, tab: 'active' });
+              }}
+              onOpenFullConnectModal={onOpenConnectRepo}
+            />
           </div>
 
           {reposOpen && (
