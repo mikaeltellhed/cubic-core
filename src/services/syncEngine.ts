@@ -112,11 +112,14 @@ class SyncEngine {
     description: string;
     coalesce?: boolean;
   }): Promise<void> {
+    const settings = await getSettings();
+    const actorId = settings.viewer?.id;
+
     if (params.coalesce && params.op === 'update_issue') {
       const existing = await db.mutations
         .where('entityKey')
         .equals(params.entityKey)
-        .filter((m) => m.op === 'update_issue' && m.status === 'pending')
+        .filter((m) => m.op === 'update_issue' && m.status === 'pending' && m.actorId === actorId)
         .first();
       if (existing) {
         await db.mutations.update(existing.id, {
@@ -131,6 +134,7 @@ class SyncEngine {
 
     const record: MutationRecord = {
       id: this.makeId('mut'),
+      actorId,
       repoFullName: params.repoFullName,
       entityType: params.entityType,
       entityKey: params.entityKey,
@@ -763,7 +767,14 @@ class SyncEngine {
           } else {
             let token = await ensureFreshToken(latestSettings.githubToken);
             if (!token) {
-              throw new Error('Sign in with GitHub to push changes.');
+              throw new GitHubApiError('Sign in with GitHub to push changes.', 401);
+            }
+            const currentActorId = latestSettings.viewer?.id;
+            if (!mut.actorId || !currentActorId || mut.actorId !== currentActorId) {
+              throw new GitHubApiError(
+                'Queued edit belongs to a different or unauthenticated account and was blocked.',
+                403
+              );
             }
             try {
               await this.executeGitHubMutation(mut, repo, token);

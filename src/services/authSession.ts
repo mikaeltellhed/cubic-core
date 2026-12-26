@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { updateSettings } from '../db/database';
+import { clearAllWorkspaceData, getSettings, updateSettings } from '../db/database';
 
 export interface AuthSessionSnapshot {
   oauthToken: string;
@@ -23,7 +23,32 @@ let snapshot: AuthSessionSnapshot = {
 
 const listeners = new Set<() => void>();
 let inFlightHydration: Promise<{ authenticated: boolean; accessToken: string }> | null = null;
+let inFlightForcedRefresh: Promise<{ authenticated: boolean; accessToken: string }> | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let sessionGeneration = 0;
+
+// Cross-tab logout synchronization so signing out in one tab immediately clears memory in all tabs
+const authChannel =
+  typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('cubic-auth-sync') : null;
+
+if (authChannel) {
+  authChannel.onmessage = (event: MessageEvent<{ type?: string }>) => {
+    if (event.data?.type === 'logout') {
+      sessionGeneration += 1;
+      clearRefreshTimer();
+      inFlightHydration = null;
+      inFlightForcedRefresh = null;
+      emit({ oauthToken: '', oauthExpiresAt: null, hydrating: false, authError: null });
+    }
+  };
+}
+
+function clearRefreshTimer() {
+  if (refreshTimer) {
+    clearTimeout(refreshTimer);
+    refreshTimer = null;
+  }
+}
 
 function emit(patch: Partial<AuthSessionSnapshot>) {
   snapshot = { ...snapshot, ...patch };
@@ -40,15 +65,14 @@ function getSnapshot(): AuthSessionSnapshot {
 }
 
 function scheduleProactiveRefresh(expiresAt: number | null) {
-  if (refreshTimer) {
-    clearTimeout(refreshTimer);
-    refreshTimer = null;
-  }
+  clearRefreshTimer();
   if (!expiresAt) return;
   const delay = Math.max(30_000, expiresAt - Date.now() - REFRESH_LEAD_MS);
   // Avoid 32-bit setTimeout overflow (>24.8 days)
   if (delay > 2_000_000_000) return;
+  const genAtSchedule = sessionGeneration;
   refreshTimer = setTimeout(() => {
+    if (genAtSchedule !== sessionGeneration) return;
     void hydrateOAuthSession(true);
   }, delay);
 }
@@ -70,8 +94,8 @@ export function setAuthError(message: string | null): void {
 }
 
 /**
- * Returns the active GitHub token without persisting OAuth tokens to disk:
- * prefers the short-lived in-memory OAuth token, falling back to an explicit PAT/Device token.
+ * Returns the active GitHub token without persisting OAuth tokens to disk.
+ * OAuth and PAT are mutually exclusive (switching clears the other).
  */
 export function getEffectiveToken(persistedToken?: string): string {
   return snapshot.oauthToken || persistedToken || '';
@@ -79,8 +103,7 @@ export function getEffectiveToken(persistedToken?: string): string {
 
 /**
  * Ensures we have a fresh token before making a GitHub API request.
- * If using the HttpOnly OAuth cookie and the in-memory token is expired/near-expiry,
- * transparently refreshes it via POST /api/auth/token.
+ * Serializes concurrent forced refreshes so rotating GitHub refresh tokens never race.
  */
 export async function ensureFreshToken(
   persistedToken?: string,
@@ -137,17 +160,23 @@ export async function initAuthConfig(): Promise<{ oauthEnabled: boolean; clientI
 
 /**
  * Pulls a short-lived access token into JS memory from the Worker's encrypted HttpOnly cookie.
+ * Serializes concurrent refreshes and discards responses invalidated by a subsequent logout.
  */
 export async function hydrateOAuthSession(
   forceRefresh = false
 ): Promise<{ authenticated: boolean; accessToken: string }> {
-  if (inFlightHydration && !forceRefresh) {
-    return inFlightHydration;
+  if (forceRefresh) {
+    if (inFlightForcedRefresh) return inFlightForcedRefresh;
+  } else {
+    if (inFlightForcedRefresh) return inFlightForcedRefresh;
+    if (inFlightHydration) return inFlightHydration;
   }
 
+  const startGeneration = sessionGeneration;
   emit({ hydrating: true });
 
-  const run = (async () => {
+  let run!: Promise<{ authenticated: boolean; accessToken: string }>;
+  run = (async () => {
     try {
       const res = await fetch('/api/auth/token', {
         method: 'POST',
@@ -158,6 +187,12 @@ export async function hydrateOAuthSession(
         },
         body: JSON.stringify(forceRefresh ? { forceRefresh: true } : {}),
       });
+
+      // Ignore stale responses if the user signed out while the request was in flight
+      if (startGeneration !== sessionGeneration) {
+        return { authenticated: false, accessToken: '' };
+      }
+
       const contentType = res.headers.get('content-type') ?? '';
       if (!res.ok || !contentType.includes('application/json')) {
         emit({ oauthToken: '', oauthExpiresAt: null, hydrating: false });
@@ -168,6 +203,11 @@ export async function hydrateOAuthSession(
         accessToken?: string;
         expiresAt?: number | null;
       };
+
+      if (startGeneration !== sessionGeneration) {
+        return { authenticated: false, accessToken: '' };
+      }
+
       if (data.authenticated && data.accessToken) {
         const expiresAt = typeof data.expiresAt === 'number' ? data.expiresAt : null;
         emit({
@@ -183,14 +223,22 @@ export async function hydrateOAuthSession(
       emit({ oauthToken: '', oauthExpiresAt: null, hydrating: false });
       return { authenticated: false, accessToken: '' };
     } catch {
+      if (startGeneration !== sessionGeneration) {
+        return { authenticated: false, accessToken: '' };
+      }
       emit({ hydrating: false });
       return { authenticated: Boolean(snapshot.oauthToken), accessToken: snapshot.oauthToken };
     } finally {
-      inFlightHydration = null;
+      if (inFlightForcedRefresh === run) inFlightForcedRefresh = null;
+      if (inFlightHydration === run) inFlightHydration = null;
     }
   })();
 
-  inFlightHydration = run;
+  if (forceRefresh) {
+    inFlightForcedRefresh = run;
+  } else {
+    inFlightHydration = run;
+  }
   return run;
 }
 
@@ -199,14 +247,30 @@ export function startOAuthLogin(): void {
   window.location.assign('/api/auth/login');
 }
 
-/** Signs out from both the Worker HttpOnly cookie and any local PAT/Device token */
-export async function signOutAll(): Promise<void> {
-  if (refreshTimer) {
-    clearTimeout(refreshTimer);
-    refreshTimer = null;
+/**
+ * Ensures cached workspace data and queued mutations never bleed across GitHub accounts.
+ * Call before persisting a newly authenticated viewer.
+ */
+export async function prepareForAccountSwitch(nextViewerId: number | null): Promise<void> {
+  const current = await getSettings();
+  const prevViewerId = current.viewer?.id ?? null;
+  if (prevViewerId !== null && nextViewerId !== null && prevViewerId !== nextViewerId) {
+    await clearAllWorkspaceData();
+    await updateSettings({ activeRepo: 'all' });
   }
+}
+
+/**
+ * Clears only the Worker OAuth cookie/in-memory session (used when explicitly switching to a PAT
+ * so OAuth and PAT credentials never coexist ambiguously).
+ */
+export async function clearOAuthSessionOnly(): Promise<void> {
   const hadOAuth = Boolean(snapshot.oauthToken || snapshot.oauthEnabled);
-  emit({ oauthToken: '', oauthExpiresAt: null, authError: null });
+  sessionGeneration += 1;
+  clearRefreshTimer();
+  inFlightHydration = null;
+  inFlightForcedRefresh = null;
+  emit({ oauthToken: '', oauthExpiresAt: null, hydrating: false });
   if (hadOAuth) {
     try {
       await fetch('/api/auth/logout', {
@@ -215,19 +279,68 @@ export async function signOutAll(): Promise<void> {
         headers: { Accept: 'application/json' },
       });
     } catch {
-      // Offline logout still clears local state cleanly
+      // Best-effort cookie clear when switching auth modes
     }
   }
-  await updateSettings({ githubToken: '', viewer: null });
+}
+
+/**
+ * Full sign-out: clears in-memory token, invalidates in-flight refreshes across all tabs,
+ * clears the Worker HttpOnly cookie, and wipes all locally cached private repo/issue/draft/mutation data.
+ */
+export async function signOutAll(): Promise<{ serverCleared: boolean }> {
+  sessionGeneration += 1;
+  clearRefreshTimer();
+  inFlightHydration = null;
+  inFlightForcedRefresh = null;
+
+  const hadOAuth = Boolean(snapshot.oauthToken || snapshot.oauthEnabled);
+  emit({ oauthToken: '', oauthExpiresAt: null, hydrating: false, authError: null });
+  authChannel?.postMessage({ type: 'logout' });
+
+  let serverCleared = true;
+  if (hadOAuth) {
+    try {
+      const res = await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) {
+        serverCleared = false;
+      }
+    } catch {
+      serverCleared = false;
+    }
+  }
+
+  // Wipe all cached repositories, private issues, comments, drafts, and queued mutations
+  await clearAllWorkspaceData();
+  await updateSettings({
+    githubToken: '',
+    viewer: null,
+    activeRepo: 'all',
+    rateLimitRemaining: null,
+    rateLimitLimit: null,
+    rateLimitReset: null,
+  });
+
+  if (!serverCleared) {
+    emit({
+      authError:
+        'Local data cleared, but server sign-out could not be confirmed (offline or network error). Sign out again when online.',
+    });
+  }
+
+  return { serverCleared };
 }
 
 /** Test helper to reset in-memory auth state */
 export function __resetAuthSessionForTests(): void {
-  if (refreshTimer) {
-    clearTimeout(refreshTimer);
-    refreshTimer = null;
-  }
+  sessionGeneration += 1;
+  clearRefreshTimer();
   inFlightHydration = null;
+  inFlightForcedRefresh = null;
   snapshot = {
     oauthToken: '',
     oauthExpiresAt: null,

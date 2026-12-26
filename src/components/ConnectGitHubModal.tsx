@@ -1,7 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, FolderGit2, KeyRound, Loader2, Plus, ShieldCheck, X } from 'lucide-react';
 import { updateSettings } from '../db/database';
-import { getEffectiveToken, useAuthSession } from '../services/authSession';
+import {
+  clearOAuthSessionOnly,
+  getEffectiveToken,
+  prepareForAccountSwitch,
+  signOutAll,
+  useAuthSession,
+} from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import { syncEngine } from '../services/syncEngine';
 import type { AppSettings, RepoRecord } from '../types/github';
@@ -24,7 +30,8 @@ export const ConnectGitHubModal: React.FC<ConnectGitHubModalProps> = ({
 }) => {
   useAuthSession();
   const effectiveToken = getEffectiveToken(settings.githubToken);
-  const [tokenInput, setTokenInput] = useState(settings.githubToken);
+  // Never pre-populate credential inputs from persisted state
+  const [tokenInput, setTokenInput] = useState('');
   const [repoInput, setRepoInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +40,12 @@ export const ConnectGitHubModal: React.FC<ConnectGitHubModalProps> = ({
     { full_name: string; description: string; private: boolean; open_issues_count: number }[]
   >([]);
 
+  useEffect(() => {
+    if (!open || !effectiveToken) {
+      setTokenInput('');
+    }
+  }, [open, effectiveToken]);
+
   const handleSaveToken = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -40,13 +53,16 @@ export const ConnectGitHubModal: React.FC<ConnectGitHubModalProps> = ({
     setBusy(true);
     try {
       const cleaned = tokenInput.trim();
+      setTokenInput('');
       if (!cleaned) {
-        await updateSettings({ githubToken: '' });
+        await signOutAll();
         setUserRepos([]);
-        setStatusMsg('GitHub token cleared.');
+        setStatusMsg('Signed out and cleared local credentials.');
         return;
       }
       const viewer = await githubApi.getViewer(cleaned);
+      await prepareForAccountSwitch(viewer.id);
+      await clearOAuthSessionOnly();
       await updateSettings({ githubToken: cleaned, viewer });
       const fetchedRepos = await githubApi.listUserRepos(cleaned);
       setUserRepos(fetchedRepos.slice(0, 20));

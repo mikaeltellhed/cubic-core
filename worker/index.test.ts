@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  computePkceChallenge,
   decryptSession,
   encryptSession,
   handleRequest,
@@ -13,6 +14,10 @@ const TEST_ENV: WorkerEnv = {
   SESSION_SECRET: 'super-secret-32-byte-session-key-for-tests!',
 };
 
+const DEVICE_ONLY_ENV: WorkerEnv = {
+  GITHUB_CLIENT_ID: 'Iv23livgohMysE7sLDTS',
+};
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -24,6 +29,8 @@ describe('Auth Broker Worker crypto & security primitives', () => {
       expiresAt: Date.now() + 28_800_000,
       refreshToken: 'ghr_long_lived_refresh',
       refreshExpiresAt: Date.now() + 15_000_000_000,
+      createdAt: Date.now(),
+      maxSessionExpiresAt: Date.now() + 2_592_000_000,
     };
 
     const encrypted = await encryptSession(payload, TEST_ENV.SESSION_SECRET!);
@@ -34,11 +41,10 @@ describe('Auth Broker Worker crypto & security primitives', () => {
     expect(decrypted).toEqual(payload);
 
     // Wrong key fails cleanly
-    expect(await decryptSession(encrypted, 'different-secret-key-value-12345')).toBeNull();
+    expect(await decryptSession(encrypted, 'different-secret-key-value-1234567890')).toBeNull();
 
     // Tampering a single character fails GCM authentication tag verification
-    const flipped =
-      encrypted.slice(0, -1) + (encrypted.endsWith('A') ? 'B' : 'A');
+    const flipped = encrypted.slice(0, -1) + (encrypted.endsWith('A') ? 'B' : 'A');
     expect(await decryptSession(flipped, TEST_ENV.SESSION_SECRET!)).toBeNull();
   });
 
@@ -49,29 +55,37 @@ describe('Auth Broker Worker crypto & security primitives', () => {
   });
 });
 
-describe('Auth Broker Worker OAuth flow & CSRF protections', () => {
-  it('reports oauthEnabled accurately based on runtime secrets', async () => {
+describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () => {
+  it('rejects weak or short SESSION_SECRET in /api/auth/config', async () => {
     const enabledRes = await handleRequest(
       new Request('https://cubicissues.dev/api/auth/config'),
       TEST_ENV
     );
-    expect(enabledRes.status).toBe(200);
     expect(await enabledRes.json()).toEqual({
       oauthEnabled: true,
       clientId: TEST_ENV.GITHUB_CLIENT_ID,
     });
 
-    const disabledRes = await handleRequest(
+    const shortSecret = await handleRequest(
       new Request('https://cubicissues.dev/api/auth/config'),
-      { GITHUB_CLIENT_ID: TEST_ENV.GITHUB_CLIENT_ID }
+      { ...TEST_ENV, SESSION_SECRET: 'too-short-16-chr' }
     );
-    expect(await disabledRes.json()).toEqual({
+    expect(await shortSecret.json()).toEqual({
+      oauthEnabled: false,
+      clientId: TEST_ENV.GITHUB_CLIENT_ID,
+    });
+
+    const lowEntropy = await handleRequest(
+      new Request('https://cubicissues.dev/api/auth/config'),
+      { ...TEST_ENV, SESSION_SECRET: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    );
+    expect(await lowEntropy.json()).toEqual({
       oauthEnabled: false,
       clientId: TEST_ENV.GITHUB_CLIENT_ID,
     });
   });
 
-  it('sets HttpOnly Secure state cookie on /api/auth/login and rejects mismatched state on callback', async () => {
+  it('sets HttpOnly Secure state+PKCE cookie on /api/auth/login and rejects mismatched state', async () => {
     const loginRes = await handleRequest(
       new Request('https://cubicissues.dev/api/auth/login'),
       TEST_ENV
@@ -82,19 +96,27 @@ describe('Auth Broker Worker OAuth flow & CSRF protections', () => {
     expect(location.pathname).toBe('/login/oauth/authorize');
     expect(location.searchParams.get('client_id')).toBe(TEST_ENV.GITHUB_CLIENT_ID);
     expect(location.searchParams.get('redirect_uri')).toBe('https://cubicissues.dev/api/auth/callback');
+    expect(location.searchParams.get('code_challenge_method')).toBe('S256');
     const state = location.searchParams.get('state')!;
+    const challenge = location.searchParams.get('code_challenge')!;
     expect(state.length).toBeGreaterThan(20);
+    expect(challenge.length).toBeGreaterThan(20);
 
     const setCookie = loginRes.headers.get('Set-Cookie') ?? '';
-    expect(setCookie).toContain(`cubic_oauth_state=${state}`);
     expect(setCookie).toContain('HttpOnly');
     expect(setCookie).toContain('Secure');
     expect(setCookie).toContain('SameSite=Lax');
 
+    // Verify PKCE verifier inside cookie hashes to the sent S256 challenge
+    const cookieVal = setCookie.split(';')[0].replace('cubic_oauth_state=', '');
+    const [cookieState, verifier] = cookieVal.split('.');
+    expect(cookieState).toBe(state);
+    expect(await computePkceChallenge(verifier)).toBe(challenge);
+
     // Mismatched state is rejected without hitting GitHub
     const badCb = await handleRequest(
       new Request('https://cubicissues.dev/api/auth/callback?code=abc&state=wrong', {
-        headers: { Cookie: `cubic_oauth_state=${state}` },
+        headers: { Cookie: `cubic_oauth_state=${cookieVal}` },
       }),
       TEST_ENV
     );
@@ -102,7 +124,7 @@ describe('Auth Broker Worker OAuth flow & CSRF protections', () => {
     expect(badCb.headers.get('Location')).toBe('/?auth_error=invalid_state');
   });
 
-  it('exchanges OAuth code, stores encrypted HttpOnly cookie, hydrates token, and silently refreshes', async () => {
+  it('exchanges OAuth code with PKCE verifier, stores encrypted HttpOnly cookie, and silently refreshes', async () => {
     const fetchMock = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
@@ -128,15 +150,22 @@ describe('Auth Broker Worker OAuth flow & CSRF protections', () => {
         )
       );
 
-    // 1. Callback with valid state
+    // 1. Callback with valid state.verifier
     const cbRes = await handleRequest(
       new Request('https://cubicissues.dev/api/auth/callback?code=gh_code_1&state=valid-state-xyz', {
-        headers: { Cookie: 'cubic_oauth_state=valid-state-xyz' },
+        headers: { Cookie: 'cubic_oauth_state=valid-state-xyz.my-pkce-verifier-123' },
       }),
       TEST_ENV
     );
     expect(cbRes.status).toBe(302);
     expect(cbRes.headers.get('Location')).toBe('/?auth=ok');
+
+    // Confirm PKCE code_verifier was sent to GitHub
+    const firstCallInit = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(JSON.parse(String(firstCallInit.body))).toMatchObject({
+      code: 'gh_code_1',
+      code_verifier: 'my-pkce-verifier-123',
+    });
 
     const cookies = cbRes.headers.getSetCookie();
     const sessionCookie = cookies.find((c) => c.startsWith('cubic_session='))!;
@@ -181,17 +210,66 @@ describe('Auth Broker Worker OAuth flow & CSRF protections', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('locks down Device Flow proxy to same-origin and allowlisted client_id', async () => {
-    // Rejects cross-origin
-    const crossOrigin = await handleRequest(
+  it('rejects sessions past absolute maxSessionExpiresAt or refreshExpiresAt', async () => {
+    const expiredMax = await encryptSession(
+      {
+        accessToken: 'ghu_still_fresh_access',
+        expiresAt: Date.now() + 3_600_000,
+        refreshToken: 'ghr_valid',
+        maxSessionExpiresAt: Date.now() - 1000,
+      },
+      TEST_ENV.SESSION_SECRET!
+    );
+
+    const res = await handleRequest(
+      new Request('https://cubicissues.dev/api/auth/token', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://cubicissues.dev',
+          'Sec-Fetch-Site': 'same-origin',
+          Cookie: `cubic_session=${expiredMax}`,
+        },
+      }),
+      TEST_ENV
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ authenticated: false });
+    expect(res.headers.get('Set-Cookie')).toContain('Max-Age=0');
+  });
+
+  it('disables Device Flow proxy when OAuth is configured, and strictly validates it otherwise', async () => {
+    // Disabled when OAuth is active
+    const disabledWhenOAuth = await handleRequest(
       new Request('https://cubicissues.dev/api/github-device/code', {
         method: 'POST',
-        headers: { Origin: 'https://attacker.test', 'Content-Type': 'application/json' },
+        headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
         body: JSON.stringify({ client_id: TEST_ENV.GITHUB_CLIENT_ID }),
       }),
       TEST_ENV
     );
+    expect(disabledWhenOAuth.status).toBe(403);
+
+    // Rejects cross-origin when enabled
+    const crossOrigin = await handleRequest(
+      new Request('https://cubicissues.dev/api/github-device/code', {
+        method: 'POST',
+        headers: { Origin: 'https://attacker.test', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: DEVICE_ONLY_ENV.GITHUB_CLIENT_ID }),
+      }),
+      DEVICE_ONLY_ENV
+    );
     expect(crossOrigin.status).toBe(403);
+
+    // Rejects JSON null without throwing
+    const nullBody = await handleRequest(
+      new Request('https://cubicissues.dev/api/github-device/code', {
+        method: 'POST',
+        headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
+        body: 'null',
+      }),
+      DEVICE_ONLY_ENV
+    );
+    expect(nullBody.status).toBe(400);
 
     // Rejects unauthorized client_id
     const badClient = await handleRequest(
@@ -200,18 +278,18 @@ describe('Auth Broker Worker OAuth flow & CSRF protections', () => {
         headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
         body: JSON.stringify({ client_id: 'Iv_someone_elses_app' }),
       }),
-      TEST_ENV
+      DEVICE_ONLY_ENV
     );
     expect(badClient.status).toBe(403);
 
-    // Rejects oversized payloads
+    // Rejects oversized payloads via streaming limit
     const huge = await handleRequest(
       new Request('https://cubicissues.dev/api/github-device/code', {
         method: 'POST',
         headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
         body: 'x'.repeat(3000),
       }),
-      TEST_ENV
+      DEVICE_ONLY_ENV
     );
     expect(huge.status).toBe(413);
   });

@@ -57,7 +57,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   githubToken: '',
   viewer: null,
   activeRepo: 'all',
-  theme: 'dark',
+  theme: 'light',
   offlineMode: false,
   syncIntervalMs: 30_000,
   rateLimitRemaining: null,
@@ -77,4 +77,39 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSe
   const next = { ...current, ...patch, id: 'singleton' as const };
   await db.settings.put(next);
   return next;
+}
+
+/** Wipes all cached repository, issue, comment, draft, and outbox data (used on logout & account switch). */
+export async function clearAllWorkspaceData(): Promise<void> {
+  await db.transaction(
+    'rw',
+    [
+      db.repos,
+      db.issues,
+      db.comments,
+      db.timeline,
+      db.labels,
+      db.milestones,
+      db.collaborators,
+      db.mutations,
+      db.savedViews,
+      db.readState,
+      db.drafts,
+    ],
+    async () => {
+      await Promise.all([
+        db.repos.clear(),
+        db.issues.clear(),
+        db.comments.clear(),
+        db.timeline.clear(),
+        db.labels.clear(),
+        db.milestones.clear(),
+        db.collaborators.clear(),
+        db.mutations.clear(),
+        db.savedViews.clear(),
+        db.readState.clear(),
+        db.drafts.clear(),
+      ]);
+    }
+  );
 }

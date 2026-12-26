@@ -14,7 +14,9 @@ import {
 import { updateSettings } from '../db/database';
 import {
   clearAuthError,
+  clearOAuthSessionOnly,
   getEffectiveToken,
+  prepareForAccountSwitch,
   signOutAll,
   startOAuthLogin,
   useAuthSession,
@@ -121,6 +123,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
       );
 
       const viewer = await githubApi.getViewer(tokenRes.access_token);
+      await prepareForAccountSwitch(viewer.id);
+      await clearOAuthSessionOnly();
       await updateSettings({ githubToken: tokenRes.access_token, viewer });
       const list = await githubApi.listUserRepos(tokenRes.access_token);
       setDevice(null);
@@ -160,6 +164,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
     setBusy(true);
     try {
       const viewer = await githubApi.getViewer(cleaned);
+      await prepareForAccountSwitch(viewer.id);
+      await clearOAuthSessionOnly();
       await updateSettings({ githubToken: cleaned, viewer });
       const list = await githubApi.listUserRepos(cleaned);
       setUserRepos(list.slice(0, 30));

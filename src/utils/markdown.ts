@@ -7,6 +7,15 @@ export interface TaskListStats {
 
 const TASK_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/gm;
 
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /** Count GitHub-style markdown task list items (`- [ ]` / `- [x]`) */
 export function parseTaskStats(markdown: string): TaskListStats {
   if (!markdown) return { completed: 0, total: 0 };
@@ -41,6 +50,11 @@ export function renderMarkdownToHtml(markdown: string): string {
   let taskIdx = 0;
   const renderer = new marked.Renderer();
 
+  // Disable raw HTML passthrough in untrusted issue/comment Markdown to prevent UI spoofing
+  renderer.html = function ({ text }) {
+    return escapeHtml(text);
+  };
+
   renderer.listitem = function (item) {
     const body = this.parser.parse(item.tokens);
     if (item.task) {
@@ -53,9 +67,17 @@ export function renderMarkdownToHtml(markdown: string): string {
 
   renderer.link = function ({ href, title, tokens }) {
     const text = this.parser.parseInline(tokens);
-    const safeHref = href && /^(https?:|mailto:|#)/i.test(href) ? href : '#';
-    const titleAttr = title ? ` title="${title.replace(/"/g, '&quot;')}"` : '';
+    const safeHref = href && /^(https?:|mailto:|#)/i.test(href) ? escapeHtml(href) : '#';
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
     return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${text}</a>`;
+  };
+
+  renderer.image = function ({ href, title, text }) {
+    if (!href || !/^https:\/\//i.test(href)) {
+      return escapeHtml(text || '');
+    }
+    const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+    return `<img src="${escapeHtml(href)}" alt="${escapeHtml(text || '')}"${titleAttr} />`;
   };
 
   const rawHtml = marked.parse(markdown, {

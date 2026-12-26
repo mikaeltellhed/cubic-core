@@ -213,6 +213,7 @@ export type MutationOp =
 
 export interface MutationRecord {
   id: string;
+  actorId?: number; // Verified GitHub user ID that created this mutation
   repoFullName: string;
   entityType: 'issue' | 'comment' | 'label' | 'milestone' | 'reaction';
   entityKey: string;

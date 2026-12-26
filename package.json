@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@11.0.3",
+  "packageManager": "pnpm@11.29.1",
   "description": "Local-first, high-speed open-source issue tracker built on top of GitHub Issues",
   "license": "MIT",
   "scripts": {
@@ -32,10 +32,5 @@
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
     "vitest": "^3.0.7"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
   }
 }

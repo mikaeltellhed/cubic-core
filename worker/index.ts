@@ -7,14 +7,14 @@
  *   to https://api.github.com).
  * - This Worker handles ONLY authentication:
  *     GET  /api/auth/config      -> Reports whether 1-click OAuth is configured on this host
- *     GET  /api/auth/login       -> Starts GitHub OAuth Web Flow with CSRF state cookie
- *     GET  /api/auth/callback    -> Exchanges code with GITHUB_CLIENT_SECRET and sets
- *                                   AES-256-GCM encrypted HttpOnly session cookie
- *     POST /api/auth/token       -> Same-origin only; returns short-lived access token
- *                                   for in-memory browser use & refreshes transparently
+ *     GET  /api/auth/login       -> Starts GitHub OAuth Web Flow with CSRF state + S256 PKCE
+ *     GET  /api/auth/callback    -> Validates state & PKCE verifier, exchanges code with
+ *                                   GITHUB_CLIENT_SECRET, sets AES-256-GCM HttpOnly cookie
+ *     POST /api/auth/token       -> Same-origin only; enforces absolute & refresh expiry,
+ *                                   returns short-lived access token for in-memory use
  *     POST /api/auth/logout      -> Same-origin only; clears HttpOnly session cookie
- *     POST /api/github-device/*  -> Locked-down same-origin Device Flow fallback (for forks
- *                                   or setups without GITHUB_CLIENT_SECRET)
+ *     POST /api/github-device/*  -> Locked-down Device Flow fallback (disabled automatically
+ *                                   whenever production OAuth is configured)
  *
  * Secrets (set in Cloudflare Dashboard -> Settings -> Variables and Secrets, NEVER in git):
  *   - GITHUB_CLIENT_SECRET
@@ -33,13 +33,17 @@ export interface StoredSession {
   expiresAt?: number; // epoch ms
   refreshToken?: string;
   refreshExpiresAt?: number; // epoch ms
+  createdAt?: number; // epoch ms
+  maxSessionExpiresAt?: number; // hard upper bound epoch ms (prevents indefinite cookie replay)
 }
 
 const DEFAULT_CLIENT_ID = 'Iv23livgohMysE7sLDTS';
 const SESSION_COOKIE_NAME = 'cubic_session';
 const STATE_COOKIE_NAME = 'cubic_oauth_state';
 const REFRESH_BUFFER_MS = 5 * 60 * 1000; // Refresh 5 minutes before expiry
+const MAX_ABSOLUTE_SESSION_MS = 30 * 24 * 60 * 60 * 1000; // 30-day hard cap
 const MAX_DEVICE_BODY_BYTES = 2048;
+const MIN_SESSION_SECRET_LENGTH = 32;
 
 const DEVICE_ROUTES: Record<string, string> = {
   '/api/github-device/code': 'https://github.com/login/device/code',
@@ -109,6 +113,12 @@ function randomToken(byteLength = 32): string {
   return toBase64Url(bytes);
 }
 
+/** Computes S256 PKCE code_challenge from code_verifier */
+export async function computePkceChallenge(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return toBase64Url(new Uint8Array(digest));
+}
+
 /** Constant-time string comparison via fixed-length SHA-256 digests */
 export async function timingSafeEqualStrings(a: string, b: string): Promise<boolean> {
   const encoder = new TextEncoder();
@@ -153,13 +163,18 @@ export async function decryptSession(token: string, secret: string): Promise<Sto
     const key = await deriveAesKey(secret);
     const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
     const parsed = JSON.parse(new TextDecoder().decode(decrypted)) as Partial<StoredSession>;
-    if (!parsed || typeof parsed.accessToken !== 'string' || !parsed.accessToken) return null;
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.accessToken !== 'string' || !parsed.accessToken) {
+      return null;
+    }
     return {
       accessToken: parsed.accessToken,
       expiresAt: typeof parsed.expiresAt === 'number' ? parsed.expiresAt : undefined,
       refreshToken: typeof parsed.refreshToken === 'string' ? parsed.refreshToken : undefined,
       refreshExpiresAt:
         typeof parsed.refreshExpiresAt === 'number' ? parsed.refreshExpiresAt : undefined,
+      createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : undefined,
+      maxSessionExpiresAt:
+        typeof parsed.maxSessionExpiresAt === 'number' ? parsed.maxSessionExpiresAt : undefined,
     };
   } catch {
     return null;
@@ -215,13 +230,57 @@ function getClientId(env: WorkerEnv): string {
   return (env.GITHUB_CLIENT_ID ?? DEFAULT_CLIENT_ID).trim();
 }
 
+function isStrongSessionSecret(secret: string | undefined): boolean {
+  const trimmed = secret?.trim() ?? '';
+  if (trimmed.length < MIN_SESSION_SECRET_LENGTH) return false;
+  // Reject trivial repeated-character placeholders
+  if (new Set(trimmed).size < 8) return false;
+  return true;
+}
+
 function isOAuthConfigured(env: WorkerEnv): boolean {
   return Boolean(
     getClientId(env) &&
       env.GITHUB_CLIENT_SECRET?.trim() &&
-      env.SESSION_SECRET?.trim() &&
-      env.SESSION_SECRET.trim().length >= 16
+      isStrongSessionSecret(env.SESSION_SECRET)
   );
+}
+
+/** Reads a request body as UTF-8 while enforcing a strict streaming byte cap */
+async function readTextWithLimit(request: Request, maxBytes: number): Promise<string | null> {
+  const contentLength = Number(request.headers.get('Content-Length') ?? '0');
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return null;
+  }
+  if (!request.body) {
+    return '';
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel();
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
 }
 
 interface GitHubTokenExchangeResponse {
@@ -233,9 +292,13 @@ interface GitHubTokenExchangeResponse {
   error_description?: string;
 }
 
-function toStoredSession(data: GitHubTokenExchangeResponse): StoredSession | null {
+function toStoredSession(
+  data: GitHubTokenExchangeResponse,
+  existingMaxExpiry?: number
+): StoredSession | null {
   if (!data.access_token) return null;
   const now = Date.now();
+  const maxSessionExpiresAt = existingMaxExpiry ?? now + MAX_ABSOLUTE_SESSION_MS;
   return {
     accessToken: data.access_token,
     expiresAt: typeof data.expires_in === 'number' ? now + data.expires_in * 1000 : undefined,
@@ -244,21 +307,26 @@ function toStoredSession(data: GitHubTokenExchangeResponse): StoredSession | nul
       typeof data.refresh_token_expires_in === 'number'
         ? now + data.refresh_token_expires_in * 1000
         : undefined,
+    createdAt: now,
+    maxSessionExpiresAt,
   };
 }
 
 function sessionMaxAgeSeconds(session: StoredSession): number {
   const now = Date.now();
+  const candidates: number[] = [];
+  if (session.maxSessionExpiresAt && session.maxSessionExpiresAt > now) {
+    candidates.push(session.maxSessionExpiresAt - now);
+  }
   if (session.refreshExpiresAt && session.refreshExpiresAt > now) {
-    return Math.max(60, Math.floor((session.refreshExpiresAt - now) / 1000));
+    candidates.push(session.refreshExpiresAt - now);
   }
-  if (session.refreshToken) {
-    return 180 * 24 * 60 * 60; // 180 days
+  if (!session.refreshToken && session.expiresAt && session.expiresAt > now) {
+    candidates.push(session.expiresAt - now);
   }
-  if (session.expiresAt && session.expiresAt > now) {
-    return Math.max(60, Math.floor((session.expiresAt - now) / 1000));
-  }
-  return 30 * 24 * 60 * 60; // 30 days
+  const effectiveMs =
+    candidates.length > 0 ? Math.min(...candidates) : MAX_ABSOLUTE_SESSION_MS;
+  return Math.max(60, Math.floor(effectiveMs / 1000));
 }
 
 async function exchangeOAuthCode(params: {
@@ -266,6 +334,7 @@ async function exchangeOAuthCode(params: {
   clientSecret: string;
   code: string;
   redirectUri: string;
+  codeVerifier: string;
 }): Promise<GitHubTokenExchangeResponse> {
   const res = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
@@ -279,6 +348,7 @@ async function exchangeOAuthCode(params: {
       client_secret: params.clientSecret,
       code: params.code,
       redirect_uri: params.redirectUri,
+      code_verifier: params.codeVerifier,
     }),
   });
   if (!res.ok) {
@@ -316,6 +386,11 @@ async function handleDeviceProxy(request: Request, url: URL, env: WorkerEnv): Pr
   const target = DEVICE_ROUTES[url.pathname];
   if (!target) return jsonResponse({ error: 'Not found' }, 404);
 
+  // When production 1-click OAuth is configured, disable the Device Flow proxy endpoint
+  if (isOAuthConfigured(env)) {
+    return jsonResponse({ error: 'Device Flow is disabled on this host' }, 403);
+  }
+
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'Method not allowed' }, 405);
   }
@@ -324,23 +399,23 @@ async function handleDeviceProxy(request: Request, url: URL, env: WorkerEnv): Pr
     return jsonResponse({ error: 'Cross-origin requests are not allowed' }, 403);
   }
 
-  const contentLength = Number(request.headers.get('Content-Length') ?? '0');
-  if (contentLength > MAX_DEVICE_BODY_BYTES) {
+  const rawBody = await readTextWithLimit(request, MAX_DEVICE_BODY_BYTES);
+  if (rawBody === null) {
     return jsonResponse({ error: 'Request payload too large' }, 413);
   }
 
-  const rawBody = await request.text();
-  if (rawBody.length > MAX_DEVICE_BODY_BYTES) {
-    return jsonResponse({ error: 'Request payload too large' }, 413);
-  }
-
-  let parsed: Record<string, unknown>;
+  let parsedUnknown: unknown;
   try {
-    parsed = JSON.parse(rawBody) as Record<string, unknown>;
+    parsedUnknown = JSON.parse(rawBody);
   } catch {
     return jsonResponse({ error: 'Invalid JSON payload' }, 400);
   }
 
+  if (!parsedUnknown || typeof parsedUnknown !== 'object' || Array.isArray(parsedUnknown)) {
+    return jsonResponse({ error: 'Invalid JSON object payload' }, 400);
+  }
+
+  const parsed = parsedUnknown as Record<string, unknown>;
   const clientId = typeof parsed.client_id === 'string' ? parsed.client_id.trim() : '';
   const allowedIds = new Set(
     (env.ALLOWED_CLIENT_IDS ?? getClientId(env))
@@ -406,19 +481,24 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
     });
   }
 
-  // 2. 1-click GitHub OAuth login start
+  // 2. 1-click GitHub OAuth login start (with CSRF state + S256 PKCE)
   if (url.pathname === '/api/auth/login' && request.method === 'GET') {
     if (!isOAuthConfigured(env)) {
       return redirectResponse('/?auth_error=oauth_not_configured');
     }
     const state = randomToken(32);
+    const codeVerifier = randomToken(32);
+    const codeChallenge = await computePkceChallenge(codeVerifier);
     const redirectUri = `${url.origin}/api/auth/callback`;
+
     const authorizeUrl = new URL('https://github.com/login/oauth/authorize');
     authorizeUrl.searchParams.set('client_id', clientId);
     authorizeUrl.searchParams.set('redirect_uri', redirectUri);
     authorizeUrl.searchParams.set('state', state);
+    authorizeUrl.searchParams.set('code_challenge', codeChallenge);
+    authorizeUrl.searchParams.set('code_challenge_method', 'S256');
 
-    const stateCookie = buildCookie(STATE_COOKIE_NAME, state, {
+    const stateCookie = buildCookie(STATE_COOKIE_NAME, `${state}.${codeVerifier}`, {
       maxAge: 600,
       secure,
     });
@@ -441,9 +521,18 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
     const code = url.searchParams.get('code')?.trim() ?? '';
     const state = url.searchParams.get('state')?.trim() ?? '';
     const cookies = parseCookies(request.headers.get('Cookie'));
-    const expectedState = cookies[STATE_COOKIE_NAME] ?? '';
+    const rawStateCookie = cookies[STATE_COOKIE_NAME] ?? '';
+    const dotIdx = rawStateCookie.indexOf('.');
+    const expectedState = dotIdx > 0 ? rawStateCookie.slice(0, dotIdx) : '';
+    const codeVerifier = dotIdx > 0 ? rawStateCookie.slice(dotIdx + 1) : '';
 
-    if (!code || !state || !expectedState || !(await timingSafeEqualStrings(state, expectedState))) {
+    if (
+      !code ||
+      !state ||
+      !expectedState ||
+      !codeVerifier ||
+      !(await timingSafeEqualStrings(state, expectedState))
+    ) {
       return redirectResponse('/?auth_error=invalid_state', [clearStateCookie]);
     }
 
@@ -453,6 +542,7 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
         clientSecret: env.GITHUB_CLIENT_SECRET!.trim(),
         code,
         redirectUri: `${url.origin}/api/auth/callback`,
+        codeVerifier,
       });
       const session = toStoredSession(tokenData);
       if (!session) {
@@ -509,29 +599,43 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
       return jsonResponse({ authenticated: false }, 200, { 'Set-Cookie': clearSession });
     }
 
+    const now = Date.now();
+
+    // Enforce absolute maximum session lifetime (prevents indefinite replay of copied cookies)
+    if (
+      typeof session.maxSessionExpiresAt === 'number' &&
+      session.maxSessionExpiresAt <= now
+    ) {
+      return jsonResponse({ authenticated: false }, 200, { 'Set-Cookie': clearSession });
+    }
+
     let forceRefresh = false;
     try {
-      const text = await request.text();
+      const text = await readTextWithLimit(request, 512);
       if (text) {
         const body = JSON.parse(text) as { forceRefresh?: boolean };
-        forceRefresh = Boolean(body.forceRefresh);
+        forceRefresh = Boolean(body && typeof body === 'object' && body.forceRefresh);
       }
     } catch {
       // Ignore empty/non-JSON body
     }
 
-    const now = Date.now();
     const needsRefresh =
-      forceRefresh || (typeof session.expiresAt === 'number' && session.expiresAt - now < REFRESH_BUFFER_MS);
+      forceRefresh ||
+      (typeof session.expiresAt === 'number' && session.expiresAt - now < REFRESH_BUFFER_MS);
 
     if (needsRefresh && session.refreshToken) {
+      // Enforce refresh token expiry before calling GitHub
+      if (typeof session.refreshExpiresAt === 'number' && session.refreshExpiresAt <= now) {
+        return jsonResponse({ authenticated: false }, 200, { 'Set-Cookie': clearSession });
+      }
       try {
         const refreshed = await refreshOAuthToken({
           clientId,
           clientSecret: env.GITHUB_CLIENT_SECRET!.trim(),
           refreshToken: session.refreshToken,
         });
-        const nextSession = toStoredSession(refreshed);
+        const nextSession = toStoredSession(refreshed, session.maxSessionExpiresAt);
         if (!nextSession) {
           console.error(
             JSON.stringify({

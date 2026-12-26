@@ -36,12 +36,21 @@ interface RequestResult<T> {
   linkNext?: string | null;
 }
 
+function isTrustedGitHubApiUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.origin === API_BASE;
+  } catch {
+    return false;
+  }
+}
+
 function parseNextLink(linkHeader: string | null): string | null {
   if (!linkHeader) return null;
   const parts = linkHeader.split(',');
   for (const part of parts) {
     const match = part.match(/<([^>]+)>;\s*rel="next"/);
-    if (match) return match[1];
+    if (match && isTrustedGitHubApiUrl(match[1])) return match[1];
   }
   return null;
 }
@@ -57,6 +66,9 @@ async function ghRequest<T>(
   } = {}
 ): Promise<RequestResult<T>> {
   const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`;
+  if (!isTrustedGitHubApiUrl(url)) {
+    throw new GitHubApiError('Refusing to send GitHub credentials to an untrusted URL.', 400);
+  }
   const headers: Record<string, string> = {
     Accept: options.accept ?? 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',

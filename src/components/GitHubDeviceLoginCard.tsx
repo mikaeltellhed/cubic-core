@@ -1,7 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink, Github, Loader2, LogOut, Sparkles } from 'lucide-react';
 import { updateSettings } from '../db/database';
-import { getEffectiveToken, signOutAll, startOAuthLogin, useAuthSession } from '../services/authSession';
+import {
+  clearOAuthSessionOnly,
+  getEffectiveToken,
+  prepareForAccountSwitch,
+  signOutAll,
+  startOAuthLogin,
+  useAuthSession,
+} from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import {
   DEFAULT_GITHUB_APP_SLUG,
@@ -101,6 +108,8 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
       );
 
       const viewer = await githubApi.getViewer(tokenRes.access_token);
+      await prepareForAccountSwitch(viewer.id);
+      await clearOAuthSessionOnly();
       await updateSettings({ githubToken: tokenRes.access_token, viewer });
       const repos = await githubApi.listUserRepos(tokenRes.access_token);
       setDevice(null);

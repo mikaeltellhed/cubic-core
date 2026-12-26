@@ -2,14 +2,27 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-5e6ad2.svg)](LICENSE)
 
+**Live app:** [**cubicissues.dev**](https://cubicissues.dev)
+
 An open-source, local-first, high-speed issue tracker built as a native frontend on top of **GitHub Issues**.
 
-Cubic preloads and caches your repositories, issues, comments, labels, milestones, and timeline events inside **IndexedDB**—so opening issues, searching across repos, filtering, toggling Markdown checkboxes, and dragging cards on a Kanban board happen instantaneously, while a persistent background outbox syncs every change to GitHub behind the scenes.
+Cubic preloads and caches your repositories, issues, comments, labels, milestones, and timeline events inside **IndexedDB**—so opening issues, searching across repos, filtering, toggling Markdown checkboxes, and dragging cards on a Kanban board happen instantaneously, while a persistent background outbox syncs every change directly to GitHub behind the scenes.
+
+## Hosted Instance (`cubicissues.dev`) — Login, Privacy & Security
+
+You can use Cubic immediately at **[https://cubicissues.dev](https://cubicissues.dev)** without installing anything. Because Cubic is open source and connects to your GitHub account, here is exactly how login and data flow work:
+
+- **Your issues never touch our servers:** 100% of GitHub Issues API requests (issues, comments, labels, milestones, edits) go **directly from your browser to `https://api.github.com`**. All local caching lives solely in your browser's IndexedDB.
+- **Minimal Auth Broker only:** The tiny Cloudflare Worker at `cubicissues.dev` ([worker/index.ts](worker/index.ts)) handles **only** the GitHub OAuth sign-in handshake and token refresh—never repository data.
+- **Encrypted `HttpOnly` refresh cookie + in-memory token:** After you click **Continue with GitHub**, the Worker stores your OAuth session inside an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie (`Path=/api/auth`) and provides a short-lived access token to the browser **in JavaScript memory only** (never written to `localStorage` or `IndexedDB`).
+- **Least-privilege GitHub App permissions:** The `cubic-issues` GitHub App only requests **Issues (Read & write)** and **Metadata (Read-only)** on the specific repositories you choose, and you can revoke access at any time from your GitHub account settings.
+- **Defense in depth:** Served with a strict Content Security Policy ([public/_headers](public/_headers)) locking scripts to `'self'` and network connections to `'self'` + `https://api.github.com`, plus HTML sanitization on all rendered GitHub Markdown.
+- **Alternative sign-in modes:** Prefer not to use OAuth? You can also open any public `owner/repo` read-only without signing in, or use your own fine-grained Personal Access Token (stored locally in your browser).
 
 ## Features
 
 - **Instant Local-First Architecture (IndexedDB)**: Zero-spinner navigation, hover/focus pre-warming of issue comments & timeline events, and instant full-text search across all connected repositories.
-- **Transparent Background Sync**: Every edit commits locally first and syncs to `api.github.com` asynchronously with rapid-edit coalescing, temporary-to-canonical `#number` remapping, exponential backoff, and offline queueing.
+- **Transparent Background Sync**: Every edit commits locally first and syncs directly to `api.github.com` asynchronously with rapid-edit coalescing, temporary-to-canonical `#number` remapping, exponential backoff, and offline queueing.
 - **0-Cost Conditional Polling**: Tracks per-repository `ETag` (`If-None-Match`) headers and `since` timestamps so `304 Not Modified` checks consume zero GitHub API rate limit.
 - **Complete GitHub Issues Parity**:
   - Open, Closed (`completed`), and Closed (`not_planned`) states + workflow status mapping (`Triage`, `Backlog`, `Todo`, `In Progress`, `In Review`, `Done`, `Canceled`)
@@ -31,38 +44,35 @@ Cubic preloads and caches your repositories, issues, comments, labels, milestone
   - `V` — Switch List / Board layout · `/` — Focus filter · `?` — Keyboard shortcuts
   - `G` then `I` / `M` / `A` / `P` / `L` / `S` — Quick navigation chords
 
-## Quick Start
+## Run Locally
 
 ```bash
 pnpm install
 pnpm dev
 ```
 
-Cubic opens straight into a clean onboarding screen where you can connect your GitHub repositories via:
+During local development (`pnpm dev`), Cubic requires **zero secrets** and automatically falls back to:
 
-1. **Sign in with GitHub**:
-   - **Hosted (Cloudflare Workers)**: 1-click GitHub OAuth via the included Auth Broker Worker (`worker/index.ts`). The Worker stores the refresh token inside an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie and hands a short-lived access token to the browser in memory only. **All GitHub Issues API traffic flows directly from your browser to `api.github.com`—never through the Worker.**
-   - **Local dev (`pnpm dev`) / zero-secret forks**: Automatically falls back to GitHub OAuth Device Flow (8-character code on `github.com/login/device`) with Vite's local `/api/github-device/*` proxy—no secrets required.
-2. **Fine-Grained Personal Access Token (PAT)**:
-   - Stored exclusively in your browser's IndexedDB and sent directly to `api.github.com`.
-3. **Public Repositories (Read-Only)**:
-   - Load any public `owner/repo` immediately without signing in.
+1. **GitHub OAuth Device Flow** (8-character code on `github.com/login/device`, proxied locally by Vite)
+2. **Fine-Grained Personal Access Token (PAT)** (stored locally in your browser)
+3. **Public Repositories (Read-Only)** (load any public `owner/repo` without signing in)
 
-## Deploying to Cloudflare Workers (Zero Secrets in Git)
+## Self-Hosting on Cloudflare Workers (Zero Secrets in Git)
 
-Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/index.ts), and strict CSP headers in [public/_headers](public/_headers):
+Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/index.ts), and strict CSP headers in [public/_headers](public/_headers). No account IDs or secrets are committed to Git:
 
-1. Connect your repository in **Cloudflare Dashboard → Workers & Pages → Create → Import a repository** (build command: `pnpm build`, deploy command: `npx wrangler deploy`).
-2. Add two encrypted runtime secrets in **Worker → Settings → Variables and Secrets** (never commit these to Git):
-   - `GITHUB_CLIENT_SECRET` — from your GitHub App settings
+1. Create a GitHub App with **Issues (Read & write)** and **Metadata (Read-only)** permissions and add `https://<your-domain>/api/auth/callback` as its Redirect URI.
+2. Connect your fork in **Cloudflare Dashboard → Workers & Pages → Create → Import a repository** (build command: `pnpm build`, deploy command: `npx wrangler deploy`).
+3. Add two encrypted runtime secrets in **Worker → Settings → Variables and Secrets** (never commit these to Git):
+   - `GITHUB_CLIENT_SECRET` — from your GitHub App **Credentials → Client secrets**
    - `SESSION_SECRET` — random 32-byte key (`openssl rand -base64 32`)
-3. Add `https://<your-domain>/api/auth/callback` as a Callback URL on your GitHub App and attach your domain under **Worker → Settings → Domains & Routes**.
+4. Attach your custom domain under **Worker → Settings → Domains & Routes**.
 
 ## Scripts
 
 - `pnpm dev` — Start local development server
 - `pnpm build` — Type-check and build production bundle
-- `pnpm test` — Run unit & sync engine tests
+- `pnpm test` — Run unit, sync engine, and Worker security tests
 
 ## License
 

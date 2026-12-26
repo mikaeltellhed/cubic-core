@@ -16,6 +16,7 @@ import { db, DEFAULT_SETTINGS, updateSettings } from './db/database';
 import {
   hydrateOAuthSession,
   initAuthConfig,
+  prepareForAccountSwitch,
   setAuthError,
   signOutAll,
 } from './services/authSession';
@@ -98,7 +99,9 @@ export function App() {
         if (res.authenticated && res.accessToken) {
           try {
             const viewer = await githubApi.getViewer(res.accessToken);
-            await updateSettings({ viewer });
+            await prepareForAccountSwitch(viewer.id);
+            // Enforce mutual exclusion: OAuth mode clears any stale persisted PAT
+            await updateSettings({ githubToken: '', viewer });
           } catch {
             // Viewer will refresh next time online
           }

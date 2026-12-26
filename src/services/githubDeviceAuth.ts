@@ -70,10 +70,21 @@ export async function requestDeviceCode(clientId: string): Promise<DeviceCodeRes
     );
   }
 
+  const CANONICAL_DEVICE_URI = 'https://github.com/login/device';
+  let safeVerificationUri = CANONICAL_DEVICE_URI;
+  try {
+    const parsed = new URL(data.verification_uri);
+    if (parsed.origin === 'https://github.com' && parsed.pathname.startsWith('/login/device')) {
+      safeVerificationUri = parsed.toString();
+    }
+  } catch {
+    safeVerificationUri = CANONICAL_DEVICE_URI;
+  }
+
   return {
     device_code: data.device_code,
     user_code: data.user_code,
-    verification_uri: data.verification_uri,
+    verification_uri: safeVerificationUri,
     expires_in: data.expires_in ?? 900,
     interval: data.interval ?? 5,
   };
