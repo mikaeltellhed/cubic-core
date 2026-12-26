@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Settings,
 } from 'lucide-react';
 import { ensureFreshToken, getEffectiveToken, useAuthSession } from '../services/authSession';
 import { githubApi } from '../services/githubApi';
@@ -32,7 +33,7 @@ interface AddRepoPopoverProps {
   connectedRepos: RepoRecord[];
   activeOrg: string | 'all';
   onSelectConnectedRepo: (fullName: string) => void;
-  onOpenFullConnectModal: () => void;
+  onOpenSettings: () => void;
 }
 
 const OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -49,7 +50,7 @@ export const AddRepoPopover: React.FC<AddRepoPopoverProps> = ({
   connectedRepos,
   activeOrg,
   onSelectConnectedRepo,
-  onOpenFullConnectModal,
+  onOpenSettings,
 }) => {
   useAuthSession();
   const effectiveToken = getEffectiveToken(settings.githubToken);
@@ -260,7 +261,7 @@ export const AddRepoPopover: React.FC<AddRepoPopoverProps> = ({
                 type="button"
                 onClick={() => {
                   onClose();
-                  onOpenFullConnectModal();
+                  onOpenSettings();
                 }}
                 className="h-[28px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer"
               >
@@ -363,41 +364,32 @@ export const AddRepoPopover: React.FC<AddRepoPopoverProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="px-2.5 h-[36px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 flex items-center justify-between gap-2 text-[11.5px]">
-          <div className="flex items-center gap-2">
+        <div className="px-3 h-[36px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 flex items-center justify-between gap-2 text-[11.5px]">
+          <div>
             {effectiveToken && (
               <button
                 type="button"
                 disabled={loading}
                 onClick={() => void loadRepos(true)}
                 title="Refresh repository list from GitHub"
-                className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
+                className="inline-flex items-center gap-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-45"
               >
                 <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
                 <span>Refresh</span>
               </button>
             )}
-            <a
-              href={`https://github.com/apps/${DEFAULT_GITHUB_APP_SLUG}/installations/new`}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={onClose}
-              className="inline-flex items-center gap-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            >
-              <span>Manage access</span>
-              <ExternalLink className="w-2.5 h-2.5" />
-            </a>
           </div>
 
           <button
             type="button"
             onClick={() => {
               onClose();
-              onOpenFullConnectModal();
+              onOpenSettings();
             }}
-            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
           >
-            More…
+            <Settings className="w-3 h-3 text-[var(--text-muted)]" />
+            <span>Settings</span>
           </button>
         </div>
       </div>

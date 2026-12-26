@@ -535,7 +535,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onSelectRepo(fullName);
                 onNavigate({ type: 'all_issues', repo: fullName, tab: 'active' });
               }}
-              onOpenFullConnectModal={onOpenConnectRepo}
+              onOpenSettings={() => onNavigate({ type: 'settings', tab: 'github' })}
             />
           </div>
 
