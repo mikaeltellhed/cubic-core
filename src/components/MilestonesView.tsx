@@ -131,12 +131,8 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
               </button>
             </div>
 
-            {/* Icon + Title + Property Pills */}
+            {/* Title + Property Pills */}
             <div className="px-6 pt-1 pb-4 space-y-2.5">
-              <div className="w-8 h-8 rounded-[8px] bg-[var(--accent-soft)] flex items-center justify-center">
-                <Diamond className="w-4 h-4 text-[var(--accent-fg)]" />
-              </div>
-
               <input
                 ref={titleInputRef}
                 type="text"

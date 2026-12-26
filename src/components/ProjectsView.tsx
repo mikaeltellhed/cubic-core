@@ -323,15 +323,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               </button>
             </div>
 
-            {/* Icon + Title + Short Summary */}
+            {/* Title + Short Summary */}
             <div className="px-6 pt-1 pb-4 space-y-2.5">
-              <div className="w-8 h-8 rounded-[8px] bg-[var(--accent-soft)] flex items-center justify-center">
-                <ProjectCubeIcon
-                  size={17}
-                  color={getProjectAccentColor(title.trim() || 'new-project')}
-                />
-              </div>
-
               <input
                 ref={titleInputRef}
                 type="text"
