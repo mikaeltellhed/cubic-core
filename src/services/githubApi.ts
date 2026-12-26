@@ -1,5 +1,6 @@
 import { updateSettings } from '../db/database';
 import type {
+  GitHubAccountOwner,
   GitHubComment,
   GitHubIssue,
   GitHubLabel,
@@ -350,6 +351,42 @@ export const githubApi = {
       open_issues_count: r.open_issues_count,
       updated_at: r.updated_at,
     }));
+  },
+
+  /**
+   * Lists GitHub App installations accessible to the user's OAuth token.
+   * Requires zero extra GitHub App permissions and returns every Org/User where the app is installed.
+   */
+  async listUserInstallations(token: string): Promise<GitHubAccountOwner[]> {
+    if (!token) return [];
+    try {
+      const { data } = await ghRequest<{
+        installations?: {
+          id: number;
+          account?: {
+            login?: string;
+            type?: string;
+            avatar_url?: string;
+            node_id?: string;
+          };
+          permissions?: Record<string, string>;
+        }[];
+      }>('/user/installations?per_page=100', token);
+      const list = data?.installations ?? [];
+      return list
+        .filter((inst) => Boolean(inst.account?.login))
+        .map((inst) => ({
+          login: String(inst.account!.login),
+          type: inst.account!.type === 'Organization' ? 'Organization' : 'User',
+          avatarUrl: inst.account!.avatar_url ? String(inst.account!.avatar_url) : undefined,
+          nodeId: inst.account!.node_id ? String(inst.account!.node_id) : undefined,
+          installationId: inst.id,
+          hasProjectsPermission: Boolean(inst.permissions?.organization_projects),
+        }));
+    } catch {
+      // PATs do not support /user/installations; callers fall back gracefully to repos/viewer
+      return [];
+    }
   },
 
   async getRepo(owner: string, repo: string, token: string): Promise<RepoRecord> {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
@@ -12,6 +12,7 @@ import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   AppSettings,
+  GitHubAccountOwner,
   GitHubIssue,
   GitHubProject,
   GitHubProjectItem,
@@ -26,6 +27,7 @@ interface ProjectsViewProps {
   projectItems: GitHubProjectItem[];
   issues: GitHubIssue[];
   repos: RepoRecord[];
+  orgs?: GitHubAccountOwner[];
   settings: AppSettings;
   syncRuntime: SyncRuntimeState;
   ownerFilter?: string | null;
@@ -37,19 +39,28 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   projectItems,
   issues,
   repos,
+  orgs = [],
   settings,
   syncRuntime,
   ownerFilter = null,
   onOpenProject,
 }) => {
   const [stateFilter, setStateFilter] = useState<'all' | 'open' | 'closed'>('all');
+  const [localOwnerFilter, setLocalOwnerFilter] = useState<string>('all');
   const [showCreate, setShowCreate] = useState(false);
   const [title, setTitle] = useState('');
   const [shortDescription, setShortDescription] = useState('');
 
   const availableOwners = useMemo(() => {
     const map = new Map<string, { login: string; type: 'Organization' | 'User'; id: string }>();
-    if (settings.viewer?.login) {
+    for (const o of orgs) {
+      map.set(o.login.toLowerCase(), {
+        login: o.login,
+        type: o.type,
+        id: o.nodeId ?? '',
+      });
+    }
+    if (settings.viewer?.login && !map.has(settings.viewer.login.toLowerCase())) {
       map.set(settings.viewer.login.toLowerCase(), {
         login: settings.viewer.login,
         type: 'User',
@@ -58,10 +69,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     }
     for (const p of projects) {
       if (p.ownerLogin) {
-        map.set(p.ownerLogin.toLowerCase(), {
+        const key = p.ownerLogin.toLowerCase();
+        const prev = map.get(key);
+        map.set(key, {
           login: p.ownerLogin,
           type: p.ownerType,
-          id: p.ownerId,
+          id: p.ownerId || prev?.id || '',
         });
       }
     }
@@ -75,11 +88,20 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
       }
     }
     return Array.from(map.values());
-  }, [projects, repos, settings.viewer?.login]);
+  }, [orgs, projects, repos, settings.viewer?.login]);
 
   const [selectedOwner, setSelectedOwner] = useState<string>(
     () => ownerFilter ?? availableOwners[0]?.login ?? settings.viewer?.login ?? ''
   );
+
+  useEffect(() => {
+    if (ownerFilter) {
+      setSelectedOwner(ownerFilter);
+      setLocalOwnerFilter('all');
+    }
+  }, [ownerFilter]);
+
+  const effectiveOwnerFilter = ownerFilter ?? (localOwnerFilter !== 'all' ? localOwnerFilter : null);
 
   const issueById = useMemo(() => new Map(issues.map((i) => [i.id, i])), [issues]);
 
@@ -96,13 +118,18 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const filteredProjects = useMemo(() => {
     return projects
       .filter((p) => {
-        if (ownerFilter && p.ownerLogin.toLowerCase() !== ownerFilter.toLowerCase()) return false;
+        if (
+          effectiveOwnerFilter &&
+          p.ownerLogin.toLowerCase() !== effectiveOwnerFilter.toLowerCase()
+        ) {
+          return false;
+        }
         if (stateFilter === 'open') return !p.closed;
         if (stateFilter === 'closed') return p.closed;
         return true;
       })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [projects, stateFilter, ownerFilter]);
+  }, [projects, stateFilter, effectiveOwnerFilter]);
 
   const uniqueOwnersCount = useMemo(
     () => new Set(projects.map((p) => p.ownerLogin.toLowerCase())).size,
@@ -165,28 +192,49 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
         </div>
       </header>
 
-      {/* Row 2: Capsule Filter Tabs */}
-      <div className="h-[44px] px-5 flex items-center gap-1 shrink-0">
-        {(
-          [
-            ['all', 'All projects'],
-            ['open', 'Open'],
-            ['closed', 'Closed'],
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setStateFilter(key)}
-            className={`h-[29px] px-3 rounded-full text-[12.5px] font-medium transition-colors cursor-pointer ${
-              stateFilter === key
-                ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
+      {/* Row 2: Capsule Filter Tabs + Owner Filter Pill */}
+      <div className="h-[44px] px-5 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-1">
+          {(
+            [
+              ['all', 'All projects'],
+              ['open', 'Open'],
+              ['closed', 'Closed'],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setStateFilter(key)}
+              className={`h-[29px] px-3 rounded-full text-[12.5px] font-medium transition-colors cursor-pointer ${
+                stateFilter === key
+                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {!ownerFilter && availableOwners.length > 1 && (
+          <SelectMenu
+            ariaLabel="Filter by organization or owner"
+            variant="pill"
+            align="right"
+            menuWidth={210}
+            searchable={false}
+            value={localOwnerFilter}
+            onChange={setLocalOwnerFilter}
+            options={[
+              { value: 'all', label: 'All owners' },
+              ...availableOwners.map((o) => ({
+                value: o.login,
+                label: `@${o.login}`,
+              })),
+            ]}
+          />
+        )}
       </div>
 
       {/* Main Scrollable Area */}

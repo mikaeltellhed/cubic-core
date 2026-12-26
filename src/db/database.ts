@@ -78,6 +78,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   githubClientId: '',
   githubToken: '',
   viewer: null,
+  activeOrg: 'all',
+  knownOrgs: [],
   activeRepo: 'all',
   theme: 'light',
   offlineMode: false,

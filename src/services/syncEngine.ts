@@ -1,5 +1,6 @@
 import { db, getSettings, updateSettings } from '../db/database';
 import type {
+  GitHubAccountOwner,
   GitHubComment,
   GitHubIssue,
   GitHubLabel,
@@ -69,6 +70,12 @@ class SyncEngine {
   private subIssuesInFlight = new Set<string>();
   private projectItemsInFlight = new Set<string>();
   private tempCounter = -1;
+  private lastMutationTs = 0;
+
+  private nextMutationCreatedAt(): string {
+    this.lastMutationTs = Math.max(Date.now(), this.lastMutationTs + 1);
+    return new Date(this.lastMutationTs).toISOString();
+  }
 
   subscribe(listener: SyncListener): () => void {
     this.listeners.add(listener);
@@ -165,7 +172,7 @@ class SyncEngine {
       description: params.description,
       status: 'pending',
       retries: 0,
-      createdAt: new Date().toISOString(),
+      createdAt: this.nextMutationCreatedAt(),
     };
     await db.mutations.put(record);
     this.scheduleFlush(120);
@@ -2057,10 +2064,72 @@ class SyncEngine {
     this.emit({ projectsSyncing: true });
     try {
       const repos = await db.repos.filter((r) => !r.isDemo).toArray();
-      const orgLogins = repos.map((r) => r.owner);
+      const installations = await githubApi.listUserInstallations(token);
+
+      // Merge all discovered owners (installations + connected repos + viewer)
+      const ownerMap = new Map<string, GitHubAccountOwner>();
+      for (const inst of installations) {
+        ownerMap.set(inst.login.toLowerCase(), inst);
+      }
+      if (settings.viewer?.login) {
+        const key = settings.viewer.login.toLowerCase();
+        const existing = ownerMap.get(key);
+        ownerMap.set(key, {
+          ...existing,
+          login: settings.viewer.login,
+          type: 'User',
+          avatarUrl: settings.viewer.avatar_url || existing?.avatarUrl,
+        });
+      }
+      for (const r of repos) {
+        const key = r.owner.toLowerCase();
+        if (!ownerMap.has(key)) {
+          ownerMap.set(key, {
+            login: r.owner,
+            type:
+              settings.viewer?.login && key === settings.viewer.login.toLowerCase()
+                ? 'User'
+                : 'Organization',
+          });
+        }
+      }
+
+      const orgLogins = Array.from(ownerMap.values())
+        .filter((o) => o.type === 'Organization')
+        .map((o) => o.login);
       const repoFullNames = repos.map((r) => r.fullName);
 
-      const { projects } = await githubGraphql.fetchProjects({ token, orgLogins, repoFullNames });
+      const { projects, ownerNodeIds } = await githubGraphql.fetchProjects({
+        token,
+        orgLogins,
+        repoFullNames,
+      });
+
+      // Enrich knownOrgs with any additional owners discovered via repo-linked projects
+      for (const p of projects) {
+        if (!p.ownerLogin) continue;
+        const key = p.ownerLogin.toLowerCase();
+        const existing = ownerMap.get(key);
+        ownerMap.set(key, {
+          ...existing,
+          login: p.ownerLogin,
+          type: p.ownerType,
+          avatarUrl: p.ownerAvatarUrl || existing?.avatarUrl,
+          nodeId: p.ownerId || ownerNodeIds[key]?.id || existing?.nodeId,
+        });
+      }
+      for (const [key, meta] of Object.entries(ownerNodeIds)) {
+        const existing = ownerMap.get(key);
+        if (existing && !existing.nodeId) {
+          ownerMap.set(key, { ...existing, nodeId: meta.id, type: meta.type });
+        }
+      }
+
+      const knownOrgs = Array.from(ownerMap.values()).sort((a, b) => {
+        if (a.type !== b.type) return a.type === 'Organization' ? -1 : 1;
+        return a.login.localeCompare(b.login);
+      });
+      await updateSettings({ knownOrgs });
 
       const pendingProjectIds = new Set(
         (await db.mutations.filter((m) => m.entityType === 'project').toArray()).map((m) => m.entityKey)

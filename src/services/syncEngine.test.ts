@@ -607,4 +607,98 @@ describe('GitHub Projects v2 local-first sync & mutations', () => {
     expect(gqlMutations).toContain('delete');
     expect(await db.projectItems.count()).toBe(0);
   });
+
+  it('discovers organizations via /user/installations even before connecting a repo from that org', async () => {
+    const now = new Date().toISOString();
+    await updateSettings({
+      offlineMode: false,
+      githubToken: 'ghu_install_token',
+      viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/user/installations')) {
+        return new Response(
+          JSON.stringify({
+            installations: [
+              {
+                id: 555,
+                account: {
+                  login: 'aftermatter',
+                  type: 'Organization',
+                  avatar_url: 'https://avatars.githubusercontent.com/u/999',
+                  node_id: 'O_aftermatter',
+                },
+                permissions: { organization_projects: 'write', issues: 'write' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+
+      const payload = JSON.parse(String(init?.body ?? '{}')) as {
+        query: string;
+        variables?: { org?: string };
+      };
+      if (payload.query.includes('query ViewerProjects')) {
+        return new Response(
+          JSON.stringify({
+            data: { viewer: { id: 'U_101', login: 'alice', projectsV2: { nodes: [] } } },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (payload.query.includes('query OrgProjects') && payload.variables?.org === 'aftermatter') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              organization: {
+                id: 'O_aftermatter',
+                login: 'aftermatter',
+                projectsV2: {
+                  nodes: [
+                    {
+                      id: 'PVT_org_1',
+                      number: 3,
+                      title: 'AfterMatter Roadmap',
+                      shortDescription: 'Org-wide plan',
+                      readme: '',
+                      closed: false,
+                      url: 'https://github.com/orgs/aftermatter/projects/3',
+                      updatedAt: now,
+                      items: { totalCount: 0 },
+                      owner: {
+                        __typename: 'Organization',
+                        id: 'O_aftermatter',
+                        login: 'aftermatter',
+                        avatarUrl: 'https://avatars.githubusercontent.com/u/999',
+                      },
+                      fields: { nodes: [] },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ data: {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    await syncEngine.syncProjects({ syncItems: false });
+
+    const settings = await db.settings.get('singleton');
+    expect(settings?.knownOrgs?.some((o) => o.login === 'aftermatter' && o.type === 'Organization')).toBe(
+      true
+    );
+    const orgProj = await db.projects.get('PVT_org_1');
+    expect(orgProj?.title).toBe('AfterMatter Roadmap');
+    expect(orgProj?.ownerLogin).toBe('aftermatter');
+  });
 });

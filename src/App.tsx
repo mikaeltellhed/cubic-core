@@ -49,6 +49,7 @@ import { githubApi } from './services/githubApi';
 import { syncEngine } from './services/syncEngine';
 import type {
   DisplayOptions,
+  GitHubAccountOwner,
   GitHubIssue,
   IssueFilterState,
   WorkflowStatus,
@@ -199,42 +200,142 @@ export function App() {
     return () => mq.removeEventListener('change', apply);
   }, [settings.theme]);
 
+  const activeOrg = settings.activeOrg ?? 'all';
   const activeRepo = settings.activeRepo ?? 'all';
+
+  // Build deduplicated list of available Organizations & Personal account for the workspace switcher
+  const availableOrgs = useMemo<GitHubAccountOwner[]>(() => {
+    const map = new Map<string, GitHubAccountOwner>();
+    for (const o of settings.knownOrgs ?? []) {
+      map.set(o.login.toLowerCase(), o);
+    }
+    for (const p of allProjects) {
+      if (!p.ownerLogin) continue;
+      const key = p.ownerLogin.toLowerCase();
+      const prev = map.get(key);
+      map.set(key, {
+        ...prev,
+        login: p.ownerLogin,
+        type: p.ownerType,
+        avatarUrl: p.ownerAvatarUrl || prev?.avatarUrl,
+        nodeId: p.ownerId || prev?.nodeId,
+      });
+    }
+    for (const r of repos) {
+      const key = r.owner.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          login: r.owner,
+          type:
+            settings.viewer?.login && key === settings.viewer.login.toLowerCase()
+              ? 'User'
+              : 'Organization',
+        });
+      }
+    }
+    if (settings.viewer?.login) {
+      const key = settings.viewer.login.toLowerCase();
+      const prev = map.get(key);
+      map.set(key, {
+        ...prev,
+        login: settings.viewer.login,
+        type: 'User',
+        avatarUrl: settings.viewer.avatar_url || prev?.avatarUrl,
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'Organization' ? -1 : 1;
+      return a.login.localeCompare(b.login);
+    });
+  }, [settings.knownOrgs, settings.viewer, repos, allProjects]);
+
+  // Scope workspace collections to the selected Organization (or all workspaces)
+  const scopedRepos = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? repos
+        : repos.filter((r) => r.owner.toLowerCase() === activeOrg.toLowerCase()),
+    [repos, activeOrg]
+  );
+
+  const scopedIssues = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? allIssues
+        : allIssues.filter(
+            (i) => (i.repoFullName.split('/')[0] ?? '').toLowerCase() === activeOrg.toLowerCase()
+          ),
+    [allIssues, activeOrg]
+  );
+
+  const scopedLabels = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? allLabels
+        : allLabels.filter(
+            (l) => (l.repoFullName.split('/')[0] ?? '').toLowerCase() === activeOrg.toLowerCase()
+          ),
+    [allLabels, activeOrg]
+  );
+
+  const scopedMilestones = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? allMilestones
+        : allMilestones.filter(
+            (m) => (m.repoFullName.split('/')[0] ?? '').toLowerCase() === activeOrg.toLowerCase()
+          ),
+    [allMilestones, activeOrg]
+  );
+
+  const scopedProjects = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? allProjects
+        : allProjects.filter((p) => p.ownerLogin.toLowerCase() === activeOrg.toLowerCase()),
+    [allProjects, activeOrg]
+  );
 
   const uniqueCollaborators = useMemo(() => {
     const map = new Map<string, (typeof allCollaborators)[number]['user']>();
     for (const c of allCollaborators) {
+      if (
+        activeOrg !== 'all' &&
+        (c.repoFullName.split('/')[0] ?? '').toLowerCase() !== activeOrg.toLowerCase()
+      ) {
+        continue;
+      }
       if (activeRepo === 'all' || c.repoFullName === activeRepo) {
         map.set(c.user.login, c.user);
       }
     }
     return Array.from(map.values());
-  }, [allCollaborators, activeRepo]);
+  }, [allCollaborators, activeOrg, activeRepo]);
 
   // Compute unread Inbox count and per-repo Triage counts
   const readMap = useMemo(() => new Map(readStates.map((r) => [r.issueKey, r])), [readStates]);
   const inboxUnreadCount = useMemo(() => {
-    return allIssues.filter((i) => {
+    return scopedIssues.filter((i) => {
       const rec = readMap.get(i.id);
       if (rec?.dismissed) return false;
       if (!rec) return true;
       return i.updated_at > rec.lastReadAt;
     }).length;
-  }, [allIssues, readMap]);
+  }, [scopedIssues, readMap]);
 
   const triageCountsByRepo = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const i of allIssues) {
+    for (const i of scopedIssues) {
       if (getIssueWorkflowStatus(i) === 'triage') {
         counts[i.repoFullName] = (counts[i.repoFullName] ?? 0) + 1;
       }
     }
     return counts;
-  }, [allIssues]);
+  }, [scopedIssues]);
 
   // Filter & Sort Issues locally in < 2ms
   const filteredIssues = useMemo<GitHubIssue[]>(() => {
-    let list = allIssues;
+    let list = scopedIssues;
 
     if (nav.type === 'all_issues' && activeRepo !== 'all') {
       list = list.filter((i) => i.repoFullName === activeRepo);
@@ -346,7 +447,7 @@ export function App() {
           return a.updated_at.localeCompare(b.updated_at) * dir;
       }
     });
-  }, [allIssues, nav, activeRepo, activeTab, settings.viewer, display.showClosed, display.orderBy, display.orderDir, filters]);
+  }, [scopedIssues, nav, activeRepo, activeTab, settings.viewer, display.showClosed, display.orderBy, display.orderDir, filters]);
 
   const orderedIssueIds = useMemo(() => filteredIssues.map((i) => i.id), [filteredIssues]);
 
@@ -375,6 +476,21 @@ export function App() {
     setOpenIssueId(null);
     setSelectedIds([]);
     setNav({ type: 'projects', projectId });
+  }, []);
+
+  const handleSelectOrg = useCallback((org: string | 'all') => {
+    setOpenIssueId(null);
+    setSelectedIds([]);
+    void updateSettings({ activeOrg: org, activeRepo: 'all' });
+    setNav((curr) => {
+      if (curr.type === 'projects') {
+        return { type: 'projects' };
+      }
+      if (curr.type === 'all_issues') {
+        return { type: 'all_issues', repo: 'all', tab: curr.tab ?? 'active' };
+      }
+      return curr;
+    });
   }, []);
 
   const handleToggleTheme = useCallback(() => {
@@ -577,7 +693,10 @@ export function App() {
       <Sidebar
         nav={nav}
         onNavigate={handleNavigate}
-        repos={repos}
+        orgs={availableOrgs}
+        activeOrg={activeOrg}
+        onSelectOrg={handleSelectOrg}
+        repos={scopedRepos}
         activeRepo={activeRepo}
         onSelectRepo={(repo) => void updateSettings({ activeRepo: repo })}
         savedViews={savedViews}
@@ -616,11 +735,11 @@ export function App() {
               />
             ) : nav.type === 'inbox' ? (
               <InboxView
-                issues={allIssues}
+                issues={scopedIssues}
                 readStates={readStates}
-                labels={allLabels}
-                milestones={allMilestones}
-                projects={allProjects}
+                labels={scopedLabels}
+                milestones={scopedMilestones}
+                projects={scopedProjects}
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
@@ -655,15 +774,18 @@ export function App() {
                     />
                   );
                 }
+                const effectiveOwnerFilter =
+                  nav.owner ?? (activeOrg !== 'all' ? activeOrg : null);
                 return (
                   <ProjectsView
                     projects={allProjects}
                     projectItems={allProjectItems}
                     issues={allIssues}
                     repos={repos}
+                    orgs={availableOrgs}
                     settings={settings}
                     syncRuntime={syncRuntime}
-                    ownerFilter={nav.owner ?? null}
+                    ownerFilter={effectiveOwnerFilter}
                     onOpenProject={(projectId) =>
                       setNav({ type: 'projects', projectId, owner: nav.owner })
                     }
@@ -672,9 +794,9 @@ export function App() {
               })()
             ) : nav.type === 'labels' ? (
               <LabelsView
-                labels={allLabels}
-                issues={allIssues}
-                repos={repos}
+                labels={scopedLabels}
+                issues={scopedIssues}
+                repos={scopedRepos}
                 activeRepo={activeRepo}
                 onFilterByLabel={(labelName) => {
                   setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
@@ -684,9 +806,9 @@ export function App() {
               />
             ) : nav.type === 'milestones' ? (
               <MilestonesView
-                milestones={allMilestones}
-                issues={allIssues}
-                repos={repos}
+                milestones={scopedMilestones}
+                issues={scopedIssues}
+                repos={scopedRepos}
                 activeRepo={activeRepo}
                 onFilterByMilestone={(milestoneNumber) => {
                   setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
@@ -723,11 +845,11 @@ export function App() {
                 onSelectTab={(tab) => setActiveTab(tab)}
                 issues={filteredIssues}
                 allIssues={allIssues}
-                repos={repos}
-                showRepoPrefix={activeRepo === 'all' && repos.length > 1}
-                labels={allLabels}
-                milestones={allMilestones}
-                projects={allProjects}
+                repos={scopedRepos}
+                showRepoPrefix={activeRepo === 'all' && scopedRepos.length > 1}
+                labels={scopedLabels}
+                milestones={scopedMilestones}
+                projects={scopedProjects}
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
@@ -801,15 +923,19 @@ export function App() {
               setCreateOpen(false);
               setCreateProjectCtx({ projectId: null });
             }}
-            repos={repos}
-            defaultRepo={activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? ''}
+            repos={scopedRepos.length > 0 ? scopedRepos : repos}
+            defaultRepo={
+              activeRepo !== 'all'
+                ? activeRepo
+                : scopedRepos[0]?.fullName ?? repos[0]?.fullName ?? ''
+            }
             defaultStatus={createDefaultStatus}
             defaultProjectId={createProjectCtx.projectId}
             defaultProjectStatusOptionId={createProjectCtx.statusOptionId}
             defaultProjectStatusValue={createProjectCtx.statusValue}
             labels={allLabels}
             milestones={allMilestones}
-            projects={allProjects}
+            projects={scopedProjects}
             collaborators={uniqueCollaborators}
             onCreated={(id) => setOpenIssueId(id)}
           />

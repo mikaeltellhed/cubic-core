@@ -382,11 +382,22 @@ export interface DraftRecord {
   updatedAt: string;
 }
 
+export interface GitHubAccountOwner {
+  login: string;
+  type: 'Organization' | 'User';
+  avatarUrl?: string;
+  nodeId?: string;
+  installationId?: number;
+  hasProjectsPermission?: boolean;
+}
+
 export interface AppSettings {
   id: 'singleton';
   githubClientId?: string;
   githubToken: string;
   viewer: GitHubUser | null;
+  activeOrg: string | 'all';
+  knownOrgs?: GitHubAccountOwner[];
   activeRepo: string | 'all';
   theme: 'dark' | 'light' | 'system';
   offlineMode: boolean;

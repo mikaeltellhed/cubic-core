@@ -81,6 +81,8 @@ describe('Security regressions — logout isolation, account binding & refresh r
     await updateSettings({
       githubToken: 'ghp_secret_pat',
       viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+      activeOrg: 'acme',
+      knownOrgs: [{ login: 'acme', type: 'Organization' }],
       activeRepo: 'acme/private-app',
     });
 
@@ -95,6 +97,8 @@ describe('Security regressions — logout isolation, account binding & refresh r
     const settings = await db.settings.get('singleton');
     expect(settings?.githubToken).toBe('');
     expect(settings?.viewer).toBeNull();
+    expect(settings?.activeOrg).toBe('all');
+    expect(settings?.knownOrgs).toEqual([]);
     expect(settings?.activeRepo).toBe('all');
   });
 
@@ -148,6 +152,8 @@ describe('Security regressions — logout isolation, account binding & refresh r
   it('wipes cached workspace data when switching between different GitHub accounts', async () => {
     await updateSettings({
       viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+      activeOrg: 'alice-org',
+      knownOrgs: [{ login: 'alice-org', type: 'Organization' }],
       activeRepo: 'alice/secret',
     });
     await db.repos.put({
@@ -194,7 +200,10 @@ describe('Security regressions — logout isolation, account binding & refresh r
     expect(await db.repos.count()).toBe(0);
     expect(await db.projects.count()).toBe(0);
     expect(await db.projectItems.count()).toBe(0);
-    expect((await db.settings.get('singleton'))?.activeRepo).toBe('all');
+    const afterSwitch = await db.settings.get('singleton');
+    expect(afterSwitch?.activeOrg).toBe('all');
+    expect(afterSwitch?.knownOrgs).toEqual([]);
+    expect(afterSwitch?.activeRepo).toBe('all');
   });
 
   it('serializes concurrent forced refreshes and discards in-flight hydration after logout', async () => {
@@ -265,8 +274,15 @@ describe('Security regressions — GraphQL origin enforcement, scope handling & 
   });
 
   it('handles GraphQL INSUFFICIENT_SCOPES cleanly without leaking tokens or crashing', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/user/installations')) {
+        return new Response(JSON.stringify({ installations: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
         JSON.stringify({
           errors: [
             {
@@ -276,8 +292,8 @@ describe('Security regressions — GraphQL origin enforcement, scope handling & 
           ],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
+      );
+    });
 
     await updateSettings({
       githubToken: 'ghp_limited_token',

@@ -256,7 +256,7 @@ export async function prepareForAccountSwitch(nextViewerId: number | null): Prom
   const prevViewerId = current.viewer?.id ?? null;
   if (prevViewerId !== null && nextViewerId !== null && prevViewerId !== nextViewerId) {
     await clearAllWorkspaceData();
-    await updateSettings({ activeRepo: 'all' });
+    await updateSettings({ activeOrg: 'all', knownOrgs: [], activeRepo: 'all' });
   }
 }
 
@@ -319,6 +319,8 @@ export async function signOutAll(): Promise<{ serverCleared: boolean }> {
   await updateSettings({
     githubToken: '',
     viewer: null,
+    activeOrg: 'all',
+    knownOrgs: [],
     activeRepo: 'all',
     rateLimitRemaining: null,
     rateLimitLimit: null,
