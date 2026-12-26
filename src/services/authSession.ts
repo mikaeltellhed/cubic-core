@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { clearAllWorkspaceData, getSettings, updateSettings } from '../db/database';
+import { runWithNamedLock } from './sync/leader';
 
 export interface AuthSessionSnapshot {
   oauthToken: string;
@@ -176,7 +177,7 @@ export async function hydrateOAuthSession(
   emit({ hydrating: true });
 
   let run!: Promise<{ authenticated: boolean; accessToken: string }>;
-  run = (async () => {
+  const executeHydration = async (): Promise<{ authenticated: boolean; accessToken: string }> => {
     try {
       const res = await fetch('/api/auth/token', {
         method: 'POST',
@@ -232,7 +233,13 @@ export async function hydrateOAuthSession(
       if (inFlightForcedRefresh === run) inFlightForcedRefresh = null;
       if (inFlightHydration === run) inFlightHydration = null;
     }
-  })();
+  };
+
+  run = forceRefresh
+    ? runWithNamedLock('cubic:auth-refresh', executeHydration).then(
+        (r) => r.value ?? { authenticated: false, accessToken: '' }
+      )
+    : executeHydration();
 
   if (forceRefresh) {
     inFlightForcedRefresh = run;

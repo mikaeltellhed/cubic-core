@@ -1,4 +1,3 @@
-import { updateSettings } from '../db/database';
 import type {
   GitHubAccountOwner,
   GitHubComment,
@@ -15,26 +14,45 @@ import type {
   RepoRecord,
 } from '../types/github';
 import { emptyReactions } from '../types/github';
+import {
+  isPrimaryRateLimitMessage,
+  isSecondaryRateLimitMessage,
+  requestGovernor,
+} from './sync/governor';
 
 const API_BASE = 'https://api.github.com';
+const DEFAULT_READ_TIMEOUT_MS = 15_000;
 
 export class GitHubApiError extends Error {
   status: number;
   documentationUrl?: string;
+  isRateLimit: boolean;
+  retryAfterMs?: number;
 
-  constructor(message: string, status: number, documentationUrl?: string) {
+  constructor(
+    message: string,
+    status: number,
+    documentationUrl?: string,
+    opts: { isRateLimit?: boolean; retryAfterMs?: number } = {}
+  ) {
     super(message);
     this.name = 'GitHubApiError';
     this.status = status;
     this.documentationUrl = documentationUrl;
+    this.isRateLimit = Boolean(opts.isRateLimit);
+    this.retryAfterMs = opts.retryAfterMs;
   }
 }
 
-interface RequestResult<T> {
+export interface RequestResult<T> {
   data: T | null;
   notModified: boolean;
+  status: number;
   etag?: string;
+  lastModified?: string;
   linkNext?: string | null;
+  linkLast?: string | null;
+  startedAt: number;
 }
 
 function isTrustedGitHubApiUrl(rawUrl: string): boolean {
@@ -46,14 +64,27 @@ function isTrustedGitHubApiUrl(rawUrl: string): boolean {
   }
 }
 
-function parseNextLink(linkHeader: string | null): string | null {
+function parseLinkRel(linkHeader: string | null, rel: 'next' | 'last'): string | null {
   if (!linkHeader) return null;
   const parts = linkHeader.split(',');
+  const pattern = new RegExp(`<([^>]+)>;\\s*rel="${rel}"`);
   for (const part of parts) {
-    const match = part.match(/<([^>]+)>;\s*rel="next"/);
+    const match = part.match(pattern);
     if (match && isTrustedGitHubApiUrl(match[1])) return match[1];
   }
   return null;
+}
+
+export function extractPageNumberFromUrl(url: string | null | undefined): number | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const p = parsed.searchParams.get('page');
+    const n = p ? Number(p) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : null;
+  } catch {
+    return null;
+  }
 }
 
 async function ghRequest<T>(
@@ -63,13 +94,18 @@ async function ghRequest<T>(
     method?: string;
     body?: unknown;
     etag?: string;
+    lastModified?: string;
     accept?: string;
+    signal?: AbortSignal;
+    timeoutMs?: number;
   } = {}
 ): Promise<RequestResult<T>> {
   const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`;
   if (!isTrustedGitHubApiUrl(url)) {
     throw new GitHubApiError('Refusing to send GitHub credentials to an untrusted URL.', 400);
   }
+  const method = options.method ?? 'GET';
+  const isMutation = method !== 'GET' && method !== 'HEAD';
   const headers: Record<string, string> = {
     Accept: options.accept ?? 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -79,55 +115,108 @@ async function ghRequest<T>(
   }
   if (options.etag) {
     headers['If-None-Match'] = options.etag;
+  } else if (options.lastModified) {
+    headers['If-Modified-Since'] = options.lastModified;
   }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(url, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-
-  // Update rate limit metrics opportunistically
-  const remaining = res.headers.get('x-ratelimit-remaining');
-  const limit = res.headers.get('x-ratelimit-limit');
-  const reset = res.headers.get('x-ratelimit-reset');
-  if (remaining !== null && limit !== null) {
-    void updateSettings({
-      rateLimitRemaining: Number(remaining),
-      rateLimitLimit: Number(limit),
-      rateLimitReset: reset ? Number(reset) * 1000 : null,
-    });
-  }
-
-  if (res.status === 304) {
-    return { data: null, notModified: true, etag: options.etag };
-  }
-
-  if (res.status === 204) {
-    return { data: null, notModified: false };
-  }
-
-  const etag = res.headers.get('etag') ?? undefined;
-  const linkNext = parseNextLink(res.headers.get('link'));
-
-  if (!res.ok) {
-    let message = `GitHub API error (${res.status})`;
-    let docUrl: string | undefined;
-    try {
-      const errBody = (await res.json()) as { message?: string; documentation_url?: string };
-      if (errBody.message) message = errBody.message;
-      docUrl = errBody.documentation_url;
-    } catch {
-      // ignore json parse failure
+  const executeFetch = async (): Promise<RequestResult<T>> => {
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const onExternalAbort = () => controller.abort();
+    if (options.signal) {
+      if (options.signal.aborted) controller.abort();
+      else options.signal.addEventListener('abort', onExternalAbort, { once: true });
     }
-    throw new GitHubApiError(message, res.status, docUrl);
-  }
+    if (!isMutation) {
+      timeoutHandle = setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS);
+    }
 
-  const data = (await res.json()) as T;
-  return { data, notModified: false, etag, linkNext };
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method,
+        cache: 'no-store',
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (options.signal) options.signal.removeEventListener('abort', onExternalAbort);
+    }
+
+    requestGovernor.observeHeaders('core', res.headers, { isMutation });
+
+    if (res.status === 304) {
+      requestGovernor.recordSuccess('core');
+      return {
+        data: null,
+        notModified: true,
+        status: 304,
+        etag: res.headers.get('etag') ?? options.etag,
+        lastModified: res.headers.get('last-modified') ?? options.lastModified,
+        linkNext: parseLinkRel(res.headers.get('link'), 'next'),
+        linkLast: parseLinkRel(res.headers.get('link'), 'last'),
+        startedAt,
+      };
+    }
+
+    if (res.status === 204) {
+      requestGovernor.recordSuccess('core');
+      return { data: null, notModified: false, status: 204, startedAt };
+    }
+
+    const etag = res.headers.get('etag') ?? undefined;
+    const lastModified = res.headers.get('last-modified') ?? undefined;
+    const linkNext = parseLinkRel(res.headers.get('link'), 'next');
+    const linkLast = parseLinkRel(res.headers.get('link'), 'last');
+
+    if (!res.ok) {
+      let message = `GitHub API error (${res.status})`;
+      let docUrl: string | undefined;
+      try {
+        const errBody = (await res.json()) as { message?: string; documentation_url?: string };
+        if (errBody.message) message = errBody.message;
+        docUrl = errBody.documentation_url;
+      } catch {
+        // ignore json parse failure
+      }
+
+      const remainingHeader = res.headers.get('x-ratelimit-remaining');
+      const isRateLimit =
+        res.status === 429 ||
+        (res.status === 403 &&
+          (remainingHeader === '0' ||
+            res.headers.has('retry-after') ||
+            isPrimaryRateLimitMessage(message) ||
+            isSecondaryRateLimitMessage(message)));
+
+      if (isRateLimit) {
+        const hit = requestGovernor.recordRateLimitHit({
+          resource: 'core',
+          status: res.status,
+          headers: res.headers,
+          message,
+        });
+        throw new GitHubApiError(message, res.status, docUrl, {
+          isRateLimit: true,
+          retryAfterMs: Math.max(1000, hit.pausedUntil - Date.now()),
+        });
+      }
+
+      throw new GitHubApiError(message, res.status, docUrl);
+    }
+
+    requestGovernor.recordSuccess('core');
+    const data = (await res.json()) as T;
+    return { data, notModified: false, status: res.status, etag, lastModified, linkNext, linkLast, startedAt };
+  };
+
+  return isMutation ? executeFetch() : requestGovernor.runRead(executeFetch);
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -242,6 +331,8 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
     html_url: raw.html_url ?? `https://github.com/${repoFullName}/issues/${raw.number}`,
     commentsLoadedAt: existing?.commentsLoadedAt,
     timelineLoadedAt: existing?.timelineLoadedAt,
+    serverUpdatedAt: raw.updated_at,
+    ackedAt: existing?.ackedAt,
     syncStatus: 'synced',
     localUpdatedAt: raw.updated_at,
   };
@@ -298,13 +389,18 @@ export function mapRawTimelineEvent(
   raw: any,
   repoFullName: string,
   issueKey: string,
-  index: number
+  _index = 0
 ): GitHubTimelineEvent | null {
+  void _index;
   if (!raw || !raw.event || raw.event === 'commented' || raw.event === 'subscribed') {
     return null;
   }
+  // Deterministic event key (never array index, so pagination & refreshes stay duplicate-free)
+  const fallbackKey = raw.source?.issue?.number
+    ? `xref-${raw.source.issue.number}-${raw.created_at ?? ''}`
+    : `${raw.event}-${raw.actor?.login ?? 'ghost'}-${raw.created_at ?? ''}-${raw.label?.name ?? raw.assignee?.login ?? raw.commit_id ?? raw.milestone?.title ?? ''}`;
   return {
-    id: `${issueKey}#ev-${raw.id ?? `${raw.event}-${raw.created_at ?? index}-${index}`}`,
+    id: `${issueKey}#ev-${raw.id ?? fallbackKey}`,
     repoFullName,
     issueKey,
     event: raw.event,
@@ -425,6 +521,126 @@ export const githubApi = {
     };
   },
 
+  /**
+   * Stable-URL conditional probe for a repository's newest updated issues (304 = 0 quota).
+   * Includes raw PR timestamps for watermark boundary calculations, while returning filtered issues separately.
+   */
+  async fetchIssuesHead(
+    owner: string,
+    repo: string,
+    token: string,
+    options: { etag?: string; lastModified?: string; perPage?: number; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    issues: Record<string, unknown>[];
+    rawCount: number;
+    oldestRawUpdatedAt: string | null;
+    newestRawUpdatedAt: string | null;
+    notModified: boolean;
+    etag?: string;
+    lastModified?: string;
+    linkNext?: string | null;
+    startedAt: number;
+  }> {
+    const perPage = options.perPage ?? 50;
+    const url = `${API_BASE}/repos/${owner}/${repo}/issues?state=all&sort=updated&direction=desc&per_page=${perPage}`;
+    const res = await ghRequest<Record<string, unknown>[]>(url, token, {
+      etag: options.etag,
+      lastModified: options.lastModified,
+      signal: options.signal,
+    });
+    if (res.notModified) {
+      return {
+        url,
+        issues: [],
+        rawCount: 0,
+        oldestRawUpdatedAt: null,
+        newestRawUpdatedAt: null,
+        notModified: true,
+        etag: res.etag,
+        lastModified: res.lastModified,
+        linkNext: res.linkNext,
+        startedAt: res.startedAt,
+      };
+    }
+    const rawItems = res.data ?? [];
+    const issues = rawItems.filter((item) => !('pull_request' in item));
+    const timestamps = rawItems
+      .map((item) => (typeof item.updated_at === 'string' ? item.updated_at : null))
+      .filter((t): t is string => t !== null);
+    const newestRawUpdatedAt = timestamps.length > 0 ? timestamps[0] : null;
+    const oldestRawUpdatedAt = timestamps.length > 0 ? timestamps[timestamps.length - 1] : null;
+
+    return {
+      url,
+      issues,
+      rawCount: rawItems.length,
+      oldestRawUpdatedAt,
+      newestRawUpdatedAt,
+      notModified: false,
+      etag: res.etag,
+      lastModified: res.lastModified,
+      linkNext: res.linkNext,
+      startedAt: res.startedAt,
+    };
+  },
+
+  /** Ascending catch-up fetch when >1 page of updates occurred between polls */
+  async fetchIssuesCatchUp(
+    owner: string,
+    repo: string,
+    token: string,
+    options: { since: string; maxPages?: number; signal?: AbortSignal }
+  ): Promise<{
+    issues: Record<string, unknown>[];
+    highestUpdatedAt: string | null;
+    complete: boolean;
+    startedAt: number;
+  }> {
+    const params = new URLSearchParams({
+      state: 'all',
+      sort: 'updated',
+      direction: 'asc',
+      per_page: '100',
+      since: options.since,
+    });
+    let nextUrl: string | null = `${API_BASE}/repos/${owner}/${repo}/issues?${params.toString()}`;
+    const maxPages = options.maxPages ?? 5;
+    const all: Record<string, unknown>[] = [];
+    let highestUpdatedAt: string | null = null;
+    let startedAt = Date.now();
+    let page = 0;
+    let complete = false;
+
+    while (nextUrl && page < maxPages) {
+      const res: RequestResult<Record<string, unknown>[]> = await ghRequest<Record<string, unknown>[]>(
+        nextUrl,
+        token,
+        { signal: options.signal }
+      );
+      if (page === 0) startedAt = res.startedAt;
+      const rawItems = res.data ?? [];
+      for (const item of rawItems) {
+        if (typeof item.updated_at === 'string') {
+          if (!highestUpdatedAt || item.updated_at > highestUpdatedAt) {
+            highestUpdatedAt = item.updated_at;
+          }
+        }
+        if (!('pull_request' in item)) {
+          all.push(item);
+        }
+      }
+      if (!res.linkNext || rawItems.length < 100) {
+        complete = true;
+        break;
+      }
+      nextUrl = res.linkNext;
+      page += 1;
+    }
+
+    return { issues: all, highestUpdatedAt, complete, startedAt };
+  },
+
   async fetchIssuesPaginated(
     owner: string,
     repo: string,
@@ -487,6 +703,36 @@ export const githubApi = {
     );
     if (!data) throw new GitHubApiError('Issue not found', 404);
     return data;
+  },
+
+  async getIssueConditional(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { etag?: string; lastModified?: string; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    issue: Record<string, unknown> | null;
+    notModified: boolean;
+    etag?: string;
+    lastModified?: string;
+    startedAt: number;
+  }> {
+    const url = `${API_BASE}/repos/${owner}/${repo}/issues/${number}`;
+    const res = await ghRequest<Record<string, unknown>>(url, token, {
+      etag: options.etag,
+      lastModified: options.lastModified,
+      signal: options.signal,
+    });
+    return {
+      url,
+      issue: res.data,
+      notModified: res.notModified,
+      etag: res.etag,
+      lastModified: res.lastModified,
+      startedAt: res.startedAt,
+    };
   },
 
   async createIssue(
@@ -556,12 +802,83 @@ export const githubApi = {
     });
   },
 
-  async listComments(owner: string, repo: string, number: number, token: string): Promise<Record<string, unknown>[]> {
+  async listComments(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { etag?: string; page?: number; since?: string; signal?: AbortSignal } = {}
+  ): Promise<Record<string, unknown>[]> {
+    const params = new URLSearchParams({ per_page: '100' });
+    if (options.page && options.page > 1) params.set('page', String(options.page));
+    if (options.since) params.set('since', options.since);
     const { data } = await ghRequest<Record<string, unknown>[]>(
-      `/repos/${owner}/${repo}/issues/${number}/comments?per_page=100`,
-      token
+      `/repos/${owner}/${repo}/issues/${number}/comments?${params.toString()}`,
+      token,
+      { etag: options.etag, signal: options.signal }
     );
     return data ?? [];
+  },
+
+  async listCommentsConditional(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { etag?: string; page?: number; maxPages?: number; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    comments: Record<string, unknown>[];
+    notModified: boolean;
+    etag?: string;
+    lastPage: number;
+    complete: boolean;
+    startedAt: number;
+  }> {
+    const startPage = options.page ?? 1;
+    const url = `${API_BASE}/repos/${owner}/${repo}/issues/${number}/comments?per_page=100&page=${startPage}`;
+    const first = await ghRequest<Record<string, unknown>[]>(url, token, {
+      etag: options.etag,
+      signal: options.signal,
+    });
+    if (first.notModified) {
+      return {
+        url,
+        comments: [],
+        notModified: true,
+        etag: first.etag,
+        lastPage: extractPageNumberFromUrl(first.linkLast) ?? startPage,
+        complete: !first.linkNext,
+        startedAt: first.startedAt,
+      };
+    }
+
+    const all = [...(first.data ?? [])];
+    let nextUrl = first.linkNext;
+    let lastPage = extractPageNumberFromUrl(first.linkLast) ?? startPage;
+    let pagesFetched = 1;
+    const maxPages = options.maxPages ?? 5;
+
+    while (nextUrl && pagesFetched < maxPages) {
+      const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token, {
+        signal: options.signal,
+      });
+      if (next.data) all.push(...next.data);
+      const nextNum = extractPageNumberFromUrl(nextUrl);
+      if (nextNum && nextNum > lastPage) lastPage = nextNum;
+      nextUrl = next.linkNext;
+      pagesFetched += 1;
+    }
+
+    return {
+      url,
+      comments: all,
+      notModified: false,
+      etag: first.etag,
+      lastPage,
+      complete: !nextUrl && startPage === 1,
+      startedAt: first.startedAt,
+    };
   },
 
   async createComment(
@@ -608,6 +925,67 @@ export const githubApi = {
       token
     );
     return data ?? [];
+  },
+
+  async listTimelineConditional(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { etag?: string; page?: number; maxPages?: number; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    events: Record<string, unknown>[];
+    notModified: boolean;
+    etag?: string;
+    lastPage: number;
+    hasNext: boolean;
+    startedAt: number;
+  }> {
+    const startPage = options.page ?? 1;
+    const url = `${API_BASE}/repos/${owner}/${repo}/issues/${number}/timeline?per_page=100&page=${startPage}`;
+    const first = await ghRequest<Record<string, unknown>[]>(url, token, {
+      etag: options.etag,
+      signal: options.signal,
+    });
+    if (first.notModified) {
+      return {
+        url,
+        events: [],
+        notModified: true,
+        etag: first.etag,
+        lastPage: extractPageNumberFromUrl(first.linkLast) ?? startPage,
+        hasNext: Boolean(first.linkNext),
+        startedAt: first.startedAt,
+      };
+    }
+
+    const all = [...(first.data ?? [])];
+    let nextUrl = first.linkNext;
+    let lastPage = extractPageNumberFromUrl(first.linkLast) ?? startPage;
+    let pagesFetched = 1;
+    const maxPages = options.maxPages ?? 4;
+
+    while (nextUrl && pagesFetched < maxPages) {
+      const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token, {
+        signal: options.signal,
+      });
+      if (next.data) all.push(...next.data);
+      const nextNum = extractPageNumberFromUrl(nextUrl);
+      if (nextNum && nextNum > lastPage) lastPage = nextNum;
+      nextUrl = next.linkNext;
+      pagesFetched += 1;
+    }
+
+    return {
+      url,
+      events: all,
+      notModified: false,
+      etag: first.etag,
+      lastPage,
+      hasNext: Boolean(nextUrl),
+      startedAt: first.startedAt,
+    };
   },
 
   async listIssueReactions(
@@ -806,6 +1184,59 @@ export const githubApi = {
       token
     );
     return data ?? [];
+  },
+
+  async listSubIssuesConditional(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { etag?: string; maxPages?: number; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    items: Record<string, unknown>[];
+    notModified: boolean;
+    etag?: string;
+    complete: boolean;
+    startedAt: number;
+  }> {
+    const url = `${API_BASE}/repos/${owner}/${repo}/issues/${number}/sub_issues?per_page=100`;
+    const first = await ghRequest<Record<string, unknown>[]>(url, token, {
+      etag: options.etag,
+      signal: options.signal,
+    });
+    if (first.notModified) {
+      return {
+        url,
+        items: [],
+        notModified: true,
+        etag: first.etag,
+        complete: !first.linkNext,
+        startedAt: first.startedAt,
+      };
+    }
+
+    const all = [...(first.data ?? [])];
+    let nextUrl = first.linkNext;
+    let pagesFetched = 1;
+    const maxPages = options.maxPages ?? 5;
+    while (nextUrl && pagesFetched < maxPages) {
+      const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token, {
+        signal: options.signal,
+      });
+      if (next.data) all.push(...next.data);
+      nextUrl = next.linkNext;
+      pagesFetched += 1;
+    }
+
+    return {
+      url,
+      items: all,
+      notModified: false,
+      etag: first.etag,
+      complete: !nextUrl,
+      startedAt: first.startedAt,
+    };
   },
 
   async getParentIssue(

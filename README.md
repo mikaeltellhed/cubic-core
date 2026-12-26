@@ -76,7 +76,7 @@ flowchart LR
 
 - **Instant Local-First Architecture (IndexedDB)**: Zero-spinner navigation, hover/focus pre-warming of issue comments & timeline events, and instant full-text search across all connected repositories.
 - **Transparent Background Sync**: Every edit commits locally first and syncs directly to `api.github.com` asynchronously with rapid-edit coalescing, temporary-to-canonical `#number` remapping, exponential backoff, and offline queueing.
-- **0-Cost Conditional Polling**: Tracks per-repository `ETag` (`If-None-Match`) headers and `since` timestamps so `304 Not Modified` checks consume zero GitHub API rate limit.
+- **Smart Adaptive Live Sync (0-Cost ETag Polling)**: Keeps issues, comments, sub-issues, and GitHub Projects v2 updating in near-realtime as teammates or coding agents interact with GitHub — without burning your 5,000 req/hr quota. Uses stable-URL `ETag` (`If-None-Match`) probes with `cache: 'no-store'` (`304 Not Modified` = 0 primary quota), automatic multi-page ascending catch-up when >50 issues change, a 1-point GraphQL heartbeat across up to 50 background repos, 5-state adaptive cadence (`Burst` / `Active` / `Idle` / `Hidden` / `Offline`), single-leader cross-tab coordination (`navigator.locks` + `BroadcastChannel`), separate REST & GraphQL quota budgets with 25% reserve headroom + secondary rate-limit backoff, and transactional field-level rebase so live updates never clobber local drafts or pending edits.
 - **Complete GitHub Issues Parity**:
   - Open, Closed (`completed`), and Closed (`not_planned`) states + workflow status mapping (`Triage`, `Backlog`, `Todo`, `In Progress`, `In Review`, `Done`, `Canceled`)
   - Multi-repository workspaces & unified views

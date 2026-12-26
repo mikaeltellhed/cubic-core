@@ -217,6 +217,8 @@ export interface GitHubIssue {
   html_url: string;
   commentsLoadedAt?: string;
   timelineLoadedAt?: string;
+  serverUpdatedAt?: string;
+  ackedAt?: number;
   syncStatus: SyncStatus;
   lastSyncError?: string;
   localUpdatedAt: string;
@@ -244,6 +246,7 @@ export interface GitHubTimelineEvent {
   event: string;
   actor: GitHubUser;
   created_at: string;
+  local?: boolean;
   label?: { name: string; color: string };
   assignee?: GitHubUser;
   milestone?: { title: string };
@@ -300,12 +303,52 @@ export interface MutationRecord {
   entityKey: string;
   op: MutationOp;
   payload: Record<string, unknown>;
+  affectedKeys?: string[];
+  dirtyFields?: string[];
+  labelDelta?: { add: string[]; remove: string[] };
+  assigneeDelta?: { add: GitHubUser[]; remove: string[] };
+  base?: Record<string, unknown>;
+  attemptStartedAt?: number;
   description: string;
-  status: 'pending' | 'syncing' | 'error';
+  status: 'pending' | 'syncing' | 'error' | 'conflict';
   retries: number;
   lastError?: string;
   createdAt: string;
   nextRetryAt?: number;
+}
+
+export type SyncMode = 'burst' | 'active' | 'idle' | 'hidden' | 'offline';
+
+export interface HttpCacheRecord {
+  key: string; // `${actorId}:${mapperVersion}:${canonicalUrl}`
+  scope: 'repo_issues' | 'issue' | 'timeline' | 'comments' | 'sub_issues' | 'labels' | 'milestones';
+  repoFullName?: string;
+  url: string;
+  etag?: string;
+  lastModified?: string;
+  watermark?: string; // server max updated_at
+  lastPage?: number;
+  nextUrl?: string | null;
+  checkedAt: number;
+  changedAt?: number;
+}
+
+export interface RateBudgetRecord {
+  resource: 'core' | 'graphql';
+  limit: number;
+  remaining: number;
+  resetAt: number; // epoch ms
+  observedAt: number;
+  pausedUntil?: number;
+  penaltyCount: number;
+  pollIntervalSec?: number;
+}
+
+export interface SyncLeaseRecord {
+  name: string;
+  owner: string;
+  epoch: number;
+  expiresAt: number;
 }
 
 export interface SavedView {

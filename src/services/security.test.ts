@@ -9,6 +9,7 @@ import {
   signOutAll,
 } from './authSession';
 import { syncEngine } from './syncEngine';
+import { requestGovernor } from './sync/governor';
 import {
   GitHubGraphqlError,
   graphqlRequest,
@@ -18,6 +19,7 @@ import { renderMarkdownToHtml } from '../utils/markdown';
 
 beforeEach(async () => {
   __resetAuthSessionForTests();
+  requestGovernor.resetForTests();
   await db.delete();
   await db.open();
   await db.settings.put({ ...DEFAULT_SETTINGS });
@@ -78,6 +80,28 @@ describe('Security regressions — logout isolation, account binding & refresh r
       updatedAt: new Date().toISOString(),
       syncStatus: 'synced',
     });
+    await db.httpCache.put({
+      key: '101:v3:https://api.github.com/repos/acme/private-app/issues',
+      scope: 'repo_issues',
+      repoFullName: 'acme/private-app',
+      url: 'https://api.github.com/repos/acme/private-app/issues',
+      etag: '"secret-etag"',
+      checkedAt: Date.now(),
+    });
+    await db.rateBudgets.put({
+      resource: 'core',
+      limit: 5000,
+      remaining: 4800,
+      resetAt: Date.now() + 3600_000,
+      observedAt: Date.now(),
+      penaltyCount: 0,
+    });
+    await db.syncLeases.put({
+      name: 'cubic:leader',
+      owner: 'tab-1',
+      epoch: 1,
+      expiresAt: Date.now() + 10_000,
+    });
     await updateSettings({
       githubToken: 'ghp_secret_pat',
       viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
@@ -94,6 +118,9 @@ describe('Security regressions — logout isolation, account binding & refresh r
     expect(await db.projectItems.count()).toBe(0);
     expect(await db.drafts.count()).toBe(0);
     expect(await db.mutations.count()).toBe(0);
+    expect(await db.httpCache.count()).toBe(0);
+    expect(await db.rateBudgets.count()).toBe(0);
+    expect(await db.syncLeases.count()).toBe(0);
     const settings = await db.settings.get('singleton');
     expect(settings?.githubToken).toBe('');
     expect(settings?.viewer).toBeNull();
@@ -221,7 +248,9 @@ describe('Security regressions — logout isolation, account binding & refresh r
     // Two concurrent forced refreshes coalesce to a single network request
     const p1 = hydrateOAuthSession(true);
     const p2 = hydrateOAuthSession(true);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
 
     // User logs out while refresh is still in flight
     await signOutAll();

@@ -1,4 +1,3 @@
-import { updateSettings } from '../db/database';
 import type {
   GitHubIssue,
   GitHubProject,
@@ -8,6 +7,11 @@ import type {
   ProjectIterationOption,
 } from '../types/github';
 import { emptyReactions } from '../types/github';
+import {
+  isPrimaryRateLimitMessage,
+  isSecondaryRateLimitMessage,
+  requestGovernor,
+} from './sync/governor';
 
 const API_ORIGIN = 'https://api.github.com';
 export const GITHUB_GRAPHQL_ENDPOINT = `${API_ORIGIN}/graphql`;
@@ -16,6 +20,7 @@ export type GraphqlErrorCode =
   | 'INSUFFICIENT_SCOPES'
   | 'FORBIDDEN'
   | 'UNAUTHORIZED'
+  | 'RATE_LIMITED'
   | 'UNTRUSTED_URL'
   | 'GRAPHQL_ERROR'
   | 'NETWORK_ERROR';
@@ -23,12 +28,19 @@ export type GraphqlErrorCode =
 export class GitHubGraphqlError extends Error {
   code: GraphqlErrorCode;
   status?: number;
+  retryAfterMs?: number;
 
-  constructor(message: string, code: GraphqlErrorCode, status?: number) {
+  constructor(
+    message: string,
+    code: GraphqlErrorCode,
+    status?: number,
+    retryAfterMs?: number
+  ) {
     super(message);
     this.name = 'GitHubGraphqlError';
     this.code = code;
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -50,6 +62,13 @@ function classifyGraphqlErrors(errors: RawGraphqlError[]): GraphqlErrorCode {
   for (const err of errors) {
     const type = (err.type ?? '').toUpperCase();
     const msg = (err.message ?? '').toLowerCase();
+    if (
+      type === 'RATE_LIMITED' ||
+      isPrimaryRateLimitMessage(msg) ||
+      isSecondaryRateLimitMessage(msg)
+    ) {
+      return 'RATE_LIMITED';
+    }
     if (
       type === 'INSUFFICIENT_SCOPES' ||
       msg.includes('insufficient_scopes') ||
@@ -74,7 +93,12 @@ export async function graphqlRequest<T>(
   query: string,
   variables: Record<string, unknown>,
   token: string,
-  endpoint = GITHUB_GRAPHQL_ENDPOINT
+  endpoint = GITHUB_GRAPHQL_ENDPOINT,
+  options: {
+    signal?: AbortSignal;
+    isMutation?: boolean;
+    onPartialErrors?: (errors: { type?: string; message?: string }[]) => void;
+  } = {}
 ): Promise<T> {
   if (!isTrustedGraphqlEndpoint(endpoint)) {
     throw new GitHubGraphqlError(
@@ -87,84 +111,128 @@ export async function graphqlRequest<T>(
     throw new GitHubGraphqlError('Sign in with GitHub to access GitHub Projects v2.', 'UNAUTHORIZED', 401);
   }
 
-  let res: Response;
-  try {
-    res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ query, variables }),
-    });
-  } catch (err) {
-    throw new GitHubGraphqlError(
-      err instanceof Error ? err.message : 'Network error calling GitHub GraphQL API',
-      'NETWORK_ERROR'
-    );
-  }
+  const isMutation = options.isMutation ?? query.trimStart().startsWith('mutation');
 
-  const remaining = res.headers.get('x-ratelimit-remaining');
-  const limit = res.headers.get('x-ratelimit-limit');
-  const reset = res.headers.get('x-ratelimit-reset');
-  if (remaining !== null && limit !== null) {
-    void updateSettings({
-      rateLimitRemaining: Number(remaining),
-      rateLimitLimit: Number(limit),
-      rateLimitReset: reset ? Number(reset) * 1000 : null,
-    });
-  }
+  const exec = async (): Promise<T> => {
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ query, variables }),
+        signal: options.signal,
+      });
+    } catch (err) {
+      throw new GitHubGraphqlError(
+        err instanceof Error ? err.message : 'Network error calling GitHub GraphQL API',
+        'NETWORK_ERROR'
+      );
+    }
 
-  if (res.status === 401) {
-    throw new GitHubGraphqlError('GitHub session expired. Please sign in again.', 'UNAUTHORIZED', 401);
-  }
-  if (res.status === 403) {
-    throw new GitHubGraphqlError(
-      'Grant Projects access on GitHub to sync GitHub Projects v2.',
-      'FORBIDDEN',
-      403
-    );
-  }
+    requestGovernor.observeHeaders('graphql', res.headers, { isMutation });
 
-  const body = (await res.json().catch(() => null)) as {
-    data?: T;
-    errors?: RawGraphqlError[];
-    message?: string;
-  } | null;
+    const body = (await res.json().catch(() => null)) as {
+      data?: T & { rateLimit?: { limit?: number; remaining?: number; resetAt?: string; cost?: number } };
+      errors?: RawGraphqlError[];
+      message?: string;
+    } | null;
 
-  if (!res.ok) {
-    throw new GitHubGraphqlError(
-      body?.message ?? `GitHub GraphQL error (${res.status})`,
-      'GRAPHQL_ERROR',
-      res.status
-    );
-  }
+    if (body?.data && typeof body.data === 'object' && 'rateLimit' in body.data) {
+      requestGovernor.observeGraphqlRateLimit(body.data.rateLimit);
+    }
 
-  if (body?.errors?.length && !body.data) {
-    const code = classifyGraphqlErrors(body.errors);
-    const message =
-      code === 'INSUFFICIENT_SCOPES' || code === 'FORBIDDEN'
-        ? 'Grant Projects access on GitHub to sync GitHub Projects v2.'
-        : body.errors[0]?.message ?? 'GitHub GraphQL query failed.';
-    throw new GitHubGraphqlError(message, code, res.status);
-  }
+    if (res.status === 401) {
+      throw new GitHubGraphqlError('GitHub session expired. Please sign in again.', 'UNAUTHORIZED', 401);
+    }
 
-  if (body?.errors?.length && body.data) {
-    const code = classifyGraphqlErrors(body.errors);
-    if (code === 'INSUFFICIENT_SCOPES') {
+    const remainingHeader = res.headers.get('x-ratelimit-remaining');
+    const isHttpRateLimit =
+      res.status === 429 ||
+      (res.status === 403 &&
+        (remainingHeader === '0' ||
+          res.headers.has('retry-after') ||
+          isPrimaryRateLimitMessage(body?.message ?? '') ||
+          isSecondaryRateLimitMessage(body?.message ?? '')));
+
+    if (isHttpRateLimit) {
+      const hit = requestGovernor.recordRateLimitHit({
+        resource: 'graphql',
+        status: res.status,
+        headers: res.headers,
+        message: body?.message ?? 'GitHub GraphQL rate limit exceeded.',
+        isGraphqlRateLimited: remainingHeader === '0',
+      });
+      throw new GitHubGraphqlError(
+        body?.message ?? 'GitHub GraphQL rate limit reached. Pausing automatic sync.',
+        'RATE_LIMITED',
+        res.status,
+        Math.max(1000, hit.pausedUntil - Date.now())
+      );
+    }
+
+    if (res.status === 403) {
       throw new GitHubGraphqlError(
         'Grant Projects access on GitHub to sync GitHub Projects v2.',
-        'INSUFFICIENT_SCOPES',
+        'FORBIDDEN',
         403
       );
     }
-  }
 
-  if (!body?.data) {
-    throw new GitHubGraphqlError('Empty response from GitHub GraphQL API.', 'GRAPHQL_ERROR', res.status);
-  }
-  return body.data;
+    if (!res.ok) {
+      throw new GitHubGraphqlError(
+        body?.message ?? `GitHub GraphQL error (${res.status})`,
+        'GRAPHQL_ERROR',
+        res.status
+      );
+    }
+
+    if (body?.errors?.length) {
+      const code = classifyGraphqlErrors(body.errors);
+      if (code === 'RATE_LIMITED') {
+        const hit = requestGovernor.recordRateLimitHit({
+          resource: 'graphql',
+          status: res.status,
+          headers: res.headers,
+          message: body.errors[0]?.message ?? 'GraphQL rate limit exceeded.',
+          isGraphqlRateLimited: true,
+        });
+        throw new GitHubGraphqlError(
+          body.errors[0]?.message ?? 'GitHub GraphQL rate limit reached.',
+          'RATE_LIMITED',
+          res.status,
+          Math.max(1000, hit.pausedUntil - Date.now())
+        );
+      }
+      if (!body.data) {
+        const message =
+          code === 'INSUFFICIENT_SCOPES' || code === 'FORBIDDEN'
+            ? 'Grant Projects access on GitHub to sync GitHub Projects v2.'
+            : body.errors[0]?.message ?? 'GitHub GraphQL query failed.';
+        throw new GitHubGraphqlError(message, code, res.status);
+      }
+      if (code === 'INSUFFICIENT_SCOPES') {
+        throw new GitHubGraphqlError(
+          'Grant Projects access on GitHub to sync GitHub Projects v2.',
+          'INSUFFICIENT_SCOPES',
+          403
+        );
+      }
+      options.onPartialErrors?.(body.errors);
+    }
+
+    if (!body?.data) {
+      throw new GitHubGraphqlError('Empty response from GitHub GraphQL API.', 'GRAPHQL_ERROR', res.status);
+    }
+    requestGovernor.recordSuccess('graphql');
+    return body.data;
+  };
+
+  return isMutation ? exec() : requestGovernor.runRead(exec);
 }
 
 const PROJECT_FIELDS_FRAGMENT = `
@@ -525,18 +593,25 @@ export const githubGraphql = {
   async fetchProjectItems(
     projectId: string,
     token: string,
-    maxPages = 3
-  ): Promise<{ items: GitHubProjectItem[]; issueStubs: GitHubIssue[] }> {
+    maxPages = 5
+  ): Promise<{
+    items: GitHubProjectItem[];
+    issueStubs: GitHubIssue[];
+    totalCount: number;
+    complete: boolean;
+    partialErrors: boolean;
+  }> {
     const query = `
       query ProjectItems($projectId: ID!, $after: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
             items(first: 100, after: $after) {
+              totalCount
               pageInfo { hasNextPage endCursor }
               nodes {
                 id
                 updatedAt
-                fieldValues(first: 20) {
+                fieldValues(first: 12) {
                   nodes {
                     __typename
                     ... on ProjectV2ItemFieldSingleSelectValue {
@@ -594,11 +669,15 @@ export const githubGraphql = {
             }
           }
         }
+        rateLimit { limit remaining resetAt cost }
       }
     `;
 
     const items: GitHubProjectItem[] = [];
     const issueStubs: GitHubIssue[] = [];
+    let totalCount = 0;
+    let complete = false;
+    let partialErrors = false;
     let after: string | null = null;
     let page = 0;
 
@@ -606,13 +685,27 @@ export const githubGraphql = {
       const data: {
         node?: {
           items?: {
+            totalCount?: number;
             pageInfo?: { hasNextPage: boolean; endCursor: string | null };
             nodes?: unknown[];
           };
         };
-      } = await graphqlRequest(query, { projectId, after }, token);
+      } = await graphqlRequest(
+        query,
+        { projectId, after },
+        token,
+        GITHUB_GRAPHQL_ENDPOINT,
+        {
+          onPartialErrors: () => {
+            partialErrors = true;
+          },
+        }
+      );
 
       const connection = data.node?.items;
+      if (typeof connection?.totalCount === 'number') {
+        totalCount = connection.totalCount;
+      }
       for (const node of connection?.nodes ?? []) {
         const mapped = mapProjectItemNode(projectId, node);
         if (mapped) {
@@ -622,13 +715,166 @@ export const githubGraphql = {
       }
 
       if (!connection?.pageInfo?.hasNextPage || !connection.pageInfo.endCursor) {
+        complete = Boolean(connection);
         break;
       }
       after = connection.pageInfo.endCursor;
       page += 1;
     }
 
-    return { items, issueStubs };
+    return { items, issueStubs, totalCount: totalCount || items.length, complete, partialErrors };
+  },
+
+  /**
+   * 1-point GraphQL heartbeat for up to 50 background repositories.
+   * Returns latest issue updatedAt & totalCount per repo so only changed repos trigger a REST probe.
+   */
+  async fetchReposHeartbeat(
+    repos: { fullName: string; owner: string; name: string }[],
+    token: string,
+    signal?: AbortSignal
+  ): Promise<{ fullName: string; totalCount: number; latestUpdatedAt: string | null }[]> {
+    const batch = repos.slice(0, 50);
+    if (batch.length === 0) return [];
+
+    const varDecls: string[] = [];
+    const selections: string[] = [];
+    const variables: Record<string, unknown> = {};
+
+    batch.forEach((r, idx) => {
+      varDecls.push(`$o${idx}: String!`, `$n${idx}: String!`);
+      variables[`o${idx}`] = r.owner;
+      variables[`n${idx}`] = r.name;
+      selections.push(
+        `r${idx}: repository(owner: $o${idx}, name: $n${idx}) { issues(first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) { totalCount nodes { updatedAt } } }`
+      );
+    });
+
+    const query = `query ReposHeartbeat(${varDecls.join(', ')}) { ${selections.join(' ')} rateLimit { limit remaining resetAt cost } }`;
+    const data = await graphqlRequest<
+      Record<string, { issues?: { totalCount?: number; nodes?: { updatedAt?: string }[] } } | null>
+    >(query, variables, token, GITHUB_GRAPHQL_ENDPOINT, { signal });
+
+    return batch.map((r, idx) => {
+      const node = data[`r${idx}`];
+      return {
+        fullName: r.fullName,
+        totalCount: Number(node?.issues?.totalCount ?? 0),
+        latestUpdatedAt: node?.issues?.nodes?.[0]?.updatedAt ?? null,
+      };
+    });
+  },
+
+  /** 1-point targeted query for the open issue's Project v2 memberships */
+  async fetchIssueProjectItems(
+    issueNodeId: string,
+    issueKey: string,
+    repoFullName: string,
+    issueNumber: number,
+    token: string,
+    signal?: AbortSignal
+  ): Promise<{ items: GitHubProjectItem[]; discoveredProjectIds: string[] }> {
+    const query = `
+      query IssueProjects($id: ID!) {
+        node(id: $id) {
+          ... on Issue {
+            projectItems(first: 20, includeArchived: false) {
+              nodes {
+                id
+                updatedAt
+                project { id }
+                fieldValues(first: 10) {
+                  nodes {
+                    __typename
+                    ... on ProjectV2ItemFieldSingleSelectValue {
+                      name
+                      optionId
+                      field { ... on ProjectV2FieldCommon { name } }
+                    }
+                    ... on ProjectV2ItemFieldDateValue {
+                      date
+                      field { ... on ProjectV2FieldCommon { name } }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        rateLimit { limit remaining resetAt cost }
+      }
+    `;
+    const data = await graphqlRequest<{
+      node?: {
+        projectItems?: {
+          nodes?: {
+            id: string;
+            updatedAt: string;
+            project?: { id: string };
+            fieldValues?: { nodes?: Record<string, unknown>[] };
+          }[];
+        };
+      };
+    }>(query, { id: issueNodeId }, token, GITHUB_GRAPHQL_ENDPOINT, { signal });
+
+    const items: GitHubProjectItem[] = [];
+    const discoveredProjectIds: string[] = [];
+
+    for (const node of data.node?.projectItems?.nodes ?? []) {
+      const projectId = node.project?.id;
+      if (!projectId) continue;
+      discoveredProjectIds.push(projectId);
+
+      const fieldValues: Record<string, string> = {};
+      let statusValue: string | null = null;
+      let statusOptionId: string | null = null;
+      let priorityValue: string | null = null;
+      let priorityOptionId: string | null = null;
+      let targetDate: string | null = null;
+      let startDate: string | null = null;
+
+      for (const fv of node.fieldValues?.nodes ?? []) {
+        const fieldName = String((fv.field as { name?: string } | undefined)?.name ?? '');
+        if (!fieldName) continue;
+        const lower = fieldName.toLowerCase();
+        if (fv.__typename === 'ProjectV2ItemFieldSingleSelectValue') {
+          const val = fv.name ? String(fv.name) : '';
+          if (val) fieldValues[fieldName] = val;
+          if (lower === 'status') {
+            statusValue = val || null;
+            statusOptionId = fv.optionId ? String(fv.optionId) : null;
+          } else if (lower === 'priority') {
+            priorityValue = val || null;
+            priorityOptionId = fv.optionId ? String(fv.optionId) : null;
+          }
+        } else if (fv.__typename === 'ProjectV2ItemFieldDateValue' && fv.date) {
+          const val = String(fv.date);
+          fieldValues[fieldName] = val;
+          if (lower.includes('start')) startDate = val;
+          else targetDate = val;
+        }
+      }
+
+      items.push({
+        id: node.id,
+        projectId,
+        issueKey,
+        issueNodeId,
+        repoFullName,
+        issueNumber,
+        statusValue,
+        statusOptionId,
+        priorityValue,
+        priorityOptionId,
+        startDate,
+        targetDate,
+        fieldValues,
+        updatedAt: node.updatedAt,
+        syncStatus: 'synced',
+      });
+    }
+
+    return { items, discoveredProjectIds };
   },
 
   async createProjectV2(

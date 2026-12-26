@@ -1,0 +1,709 @@
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { db, DEFAULT_SETTINGS, updateSettings } from '../../db/database';
+import { emptyReactions, type GitHubIssue, type MutationRecord } from '../../types/github';
+import { __resetAuthSessionForTests } from '../authSession';
+import { syncEngine } from '../syncEngine';
+import { requestGovernor } from './governor';
+import {
+  applyRemoteIssuesTransactional,
+  overlayPendingMutations,
+  reconcileIssueActivityTransactional,
+  reconcileSubIssuesTransactional,
+} from './reconcile';
+import { BurstCapTracker, computeNextIntervalMs, computeSyncMode } from './scheduler';
+
+function makeIssue(overrides: Partial<GitHubIssue> = {}): GitHubIssue {
+  const now = '2026-06-01T10:00:00Z';
+  return {
+    id: 'acme/app#1',
+    githubId: 1001,
+    nodeId: 'I_1001',
+    repoFullName: 'acme/app',
+    number: 1,
+    title: 'Base issue',
+    body: 'Initial body',
+    state: 'open',
+    state_reason: null,
+    locked: false,
+    active_lock_reason: null,
+    user: { id: 1, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+    assignees: [],
+    labels: ['bug'],
+    milestoneNumber: null,
+    commentsCount: 0,
+    reactions: emptyReactions(),
+    created_at: now,
+    updated_at: now,
+    serverUpdatedAt: now,
+    closed_at: null,
+    html_url: 'https://github.com/acme/app/issues/1',
+    syncStatus: 'synced',
+    localUpdatedAt: now,
+    ...overrides,
+  };
+}
+
+function makeRawIssue(number: number, updatedAt: string, overrides: Record<string, unknown> = {}) {
+  return {
+    id: 10_000 + number,
+    node_id: `I_${10_000 + number}`,
+    number,
+    title: `Issue #${number}`,
+    body: `Body #${number}`,
+    state: 'open',
+    state_reason: null,
+    locked: false,
+    user: { id: 1, login: 'agent-bot', avatar_url: '', html_url: 'https://github.com/agent-bot' },
+    assignees: [],
+    labels: [],
+    comments: 0,
+    created_at: '2026-06-01T00:00:00Z',
+    updated_at: updatedAt,
+    html_url: `https://github.com/acme/app/issues/${number}`,
+    ...overrides,
+  };
+}
+
+async function seedRealRepo() {
+  const now = '2026-06-01T00:00:00Z';
+  await db.repos.put({
+    fullName: 'acme/app',
+    owner: 'acme',
+    name: 'app',
+    description: 'Real test repo',
+    private: false,
+    defaultBranch: 'main',
+    openIssuesCount: 1,
+    html_url: 'https://github.com/acme/app',
+    isDemo: false,
+    cacheHits304: 0,
+    addedAt: now,
+    lastFullSyncAt: now,
+  });
+  await updateSettings({
+    githubToken: 'ghp_test_token',
+    viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+    offlineMode: false,
+  });
+}
+
+beforeEach(async () => {
+  __resetAuthSessionForTests();
+  requestGovernor.resetForTests();
+  syncEngine.resetForTests();
+  await db.delete();
+  await db.open();
+  await db.settings.put({ ...DEFAULT_SETTINGS });
+});
+
+afterEach(() => {
+  syncEngine.resetForTests();
+  vi.restoreAllMocks();
+});
+
+describe('Smart Polling — Stable-URL ETag 304 & Multi-page Catch-up', () => {
+  it('uses stable URL + cache: no-store, caches ETag, and takes 0-write 304 fast path', async () => {
+    await seedRealRepo();
+
+    const seenInits: { url: string; cache?: RequestCache; ifNoneMatch?: string | null }[] = [];
+    let callCount = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      callCount += 1;
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      seenInits.push({
+        url,
+        cache: init?.cache,
+        ifNoneMatch: headers.get('If-None-Match'),
+      });
+
+      if (callCount === 1) {
+        return new Response(JSON.stringify([makeRawIssue(42, '2026-06-01T12:00:00Z')]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            ETag: 'W/"abc123"',
+            'X-RateLimit-Resource': 'core',
+            'X-RateLimit-Limit': '5000',
+            'X-RateLimit-Remaining': '4999',
+            'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600),
+          },
+        });
+      }
+
+      // Second call must receive If-None-Match and respond 304 Not Modified
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: 'W/"abc123"',
+          'X-RateLimit-Resource': 'core',
+          'X-RateLimit-Limit': '5000',
+          'X-RateLimit-Remaining': '4999',
+          'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3600),
+        },
+      });
+    });
+
+    const first = await syncEngine.pollRepoHead('acme/app', { background: true });
+    expect(first.changed).toBe(true);
+    expect(first.notModified).toBe(false);
+    expect(seenInits[0].cache).toBe('no-store');
+    expect(seenInits[0].url).toBe(
+      'https://api.github.com/repos/acme/app/issues?state=all&sort=updated&direction=desc&per_page=50'
+    );
+    expect(seenInits[0].ifNoneMatch).toBeNull();
+    expect((await db.issues.get('acme/app#42'))?.title).toBe('Issue #42');
+
+    // Second poll sends the stored ETag to the exact same stable URL
+    const second = await syncEngine.pollRepoHead('acme/app', { background: true });
+    expect(second.notModified).toBe(true);
+    expect(second.changed).toBe(false);
+    expect(seenInits[1].url).toBe(seenInits[0].url);
+    expect(seenInits[1].cache).toBe('no-store');
+    expect(seenInits[1].ifNoneMatch).toBe('W/"abc123"');
+
+    const repo = await db.repos.get('acme/app');
+    expect(repo?.cacheHits304).toBe(1);
+  });
+
+  it('triggers ascending multi-page catch-up when >50 issues updated since watermark', async () => {
+    await seedRealRepo();
+
+    // Seed an existing watermark in httpCache from 10:00:00Z
+    const canonicalUrl =
+      'https://api.github.com/repos/acme/app/issues?state=all&sort=updated&direction=desc&per_page=50';
+    await db.httpCache.put({
+      key: `101:v3:${canonicalUrl}`,
+      scope: 'repo_issues',
+      repoFullName: 'acme/app',
+      url: canonicalUrl,
+      etag: '"old-etag"',
+      watermark: '2026-06-01T10:00:00Z',
+      checkedAt: Date.now() - 60_000,
+    });
+
+    // Head response has 50 items all newer than 10:00:00Z (11:01..11:50) -> triggers catch-up!
+    const head50 = Array.from({ length: 50 }, (_, idx) => {
+      const n = 100 - idx;
+      const min = String(50 - idx).padStart(2, '0');
+      return makeRawIssue(n, `2026-06-01T11:${min}:00Z`);
+    });
+    // Catch-up ascending page returns older missed item #20 from 10:05:00Z
+    const catchUpPage = [makeRawIssue(20, '2026-06-01T10:05:00Z')];
+
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('direction=desc')) {
+        return new Response(JSON.stringify(head50), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"new-etag"' },
+        });
+      }
+      if (url.includes('direction=asc')) {
+        return new Response(JSON.stringify(catchUpPage), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    await syncEngine.pollRepoHead('acme/app', { background: true });
+
+    expect(requestedUrls.some((u) => u.includes('direction=asc') && u.includes('since='))).toBe(true);
+    expect(await db.issues.get('acme/app#100')).toBeDefined();
+    expect(await db.issues.get('acme/app#20')).toBeDefined();
+  });
+});
+
+describe('Smart Polling — Request Governor & Rate-Limit Resilience', () => {
+  it('tracks REST (core) and GraphQL budgets separately and enforces reserve headroom', async () => {
+    requestGovernor.observeHeaders(
+      'core',
+      new Headers({
+        'X-RateLimit-Resource': 'core',
+        'X-RateLimit-Limit': '5000',
+        'X-RateLimit-Remaining': '900', // below 25% reserve (1250)
+        'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 1800),
+      })
+    );
+    requestGovernor.observeGraphqlRateLimit({
+      limit: 5000,
+      remaining: 4500,
+      resetAt: new Date(Date.now() + 3600_000).toISOString(),
+      cost: 1,
+    });
+
+    expect(requestGovernor.canRunBackgroundPoll('core', true)).toBe(false);
+    expect(requestGovernor.canRunBackgroundPoll('graphql', true)).toBe(true);
+    expect(requestGovernor.getStretchFactor('core')).toBeGreaterThanOrEqual(4);
+    expect(requestGovernor.getStretchFactor('graphql')).toBe(1);
+  });
+
+  it('honors Retry-After and applies exponential fallback when CORS hides Retry-After', () => {
+    const now = Date.now();
+    // 1. Explicit Retry-After: 45s (+ 1–4s positive jitter)
+    const hit1 = requestGovernor.recordRateLimitHit({
+      resource: 'core',
+      status: 429,
+      headers: new Headers({ 'Retry-After': '45' }),
+      message: 'secondary rate limit',
+      now,
+    });
+    expect(hit1.kind).toBe('secondary');
+    expect(hit1.pausedUntil).toBeGreaterThanOrEqual(now + 46_000);
+    expect(hit1.pausedUntil).toBeLessThanOrEqual(now + 49_000);
+    expect(requestGovernor.getPausedUntil('core', now)).toBe(hit1.pausedUntil);
+
+    // 2. Missing Retry-After (CORS stripped) -> exponential fallback 60s -> 120s -> 240s (+jitter)
+    requestGovernor.resetForTests();
+    const f1 = requestGovernor.recordRateLimitHit({
+      resource: 'core',
+      status: 403,
+      headers: new Headers(),
+      message: 'secondary limit',
+      now,
+    });
+    const f2 = requestGovernor.recordRateLimitHit({
+      resource: 'core',
+      status: 403,
+      headers: new Headers(),
+      message: 'secondary limit',
+      now,
+    });
+    const f3 = requestGovernor.recordRateLimitHit({
+      resource: 'core',
+      status: 403,
+      headers: new Headers(),
+      message: 'secondary limit',
+      now,
+    });
+    expect(f1.pausedUntil - now).toBeGreaterThanOrEqual(60_000);
+    expect(f1.pausedUntil - now).toBeLessThan(70_000);
+    expect(f2.pausedUntil - now).toBeGreaterThanOrEqual(120_000);
+    expect(f2.pausedUntil - now).toBeLessThan(130_000);
+    expect(f3.pausedUntil - now).toBeGreaterThanOrEqual(240_000);
+    expect(f3.pausedUntil - now).toBeLessThan(250_000);
+  });
+
+  it('classifies GraphQL HTTP 200 RATE_LIMITED as rate-limit cooldown without triggering scope error', async () => {
+    await seedRealRepo();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/user/installations')) {
+        return new Response(JSON.stringify({ installations: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          errors: [
+            {
+              type: 'RATE_LIMITED',
+              message: 'API rate limit already exceeded for user ID 101.',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    });
+
+    await syncEngine.syncProjects({ syncItems: false });
+    expect(syncEngine.getState().projectsAccessError).toBeNull();
+    expect(requestGovernor.getPausedUntil('graphql')).not.toBeNull();
+  });
+});
+
+describe('Smart Polling — Adaptive Scheduler & Burst Cap', () => {
+  it('transitions across offline, hidden, burst, active, and idle modes accurately', () => {
+    const t0 = 1_000_000;
+    expect(
+      computeSyncMode({
+        online: false,
+        offlineMode: false,
+        anyVisible: true,
+        lastInputAt: t0,
+        lastRemoteChangeAt: t0,
+        lastLocalWriteAt: t0,
+        burstBudgetExhausted: false,
+        now: t0,
+      })
+    ).toBe('offline');
+
+    expect(
+      computeSyncMode({
+        online: true,
+        offlineMode: false,
+        anyVisible: false,
+        lastInputAt: t0,
+        lastRemoteChangeAt: t0,
+        lastLocalWriteAt: t0,
+        burstBudgetExhausted: false,
+        now: t0,
+      })
+    ).toBe('hidden');
+
+    expect(
+      computeSyncMode({
+        online: true,
+        offlineMode: false,
+        anyVisible: true,
+        lastInputAt: t0,
+        lastRemoteChangeAt: t0 - 10_000,
+        lastLocalWriteAt: 0,
+        burstBudgetExhausted: false,
+        now: t0,
+      })
+    ).toBe('burst');
+
+    expect(
+      computeSyncMode({
+        online: true,
+        offlineMode: false,
+        anyVisible: true,
+        lastInputAt: t0 - 60_000,
+        lastRemoteChangeAt: t0 - 120_000,
+        lastLocalWriteAt: 0,
+        burstBudgetExhausted: false,
+        now: t0,
+      })
+    ).toBe('active');
+
+    expect(
+      computeSyncMode({
+        online: true,
+        offlineMode: false,
+        anyVisible: true,
+        lastInputAt: t0 - 6 * 60_000,
+        lastRemoteChangeAt: t0 - 10 * 60_000,
+        lastLocalWriteAt: 0,
+        burstBudgetExhausted: false,
+        now: t0,
+      })
+    ).toBe('idle');
+  });
+
+  it('caps Burst mode to 2 minutes per 5-minute rolling window and honors X-Poll-Interval', () => {
+    const tracker = new BurstCapTracker();
+    let t = 100_000;
+    tracker.onModeObserved('burst', t);
+    t += 70_000;
+    tracker.onModeObserved('burst', t);
+    expect(tracker.isExhausted(t)).toBe(false);
+    t += 55_000; // total 125s >= 120s
+    tracker.onModeObserved('burst', t);
+    expect(tracker.isExhausted(t)).toBe(true);
+
+    const interval = computeNextIntervalMs('open_issue', 'burst', {
+      pollIntervalFloorMs: 60_000,
+      jitterRandom: () => 0.5,
+    });
+    expect(interval).toBe(60_000);
+  });
+});
+
+describe('Smart Polling — Reconcile, Field-Level Rebase & Actor Fencing', () => {
+  it('rebases concurrent remote edits with local pending mutations without losing either side', () => {
+    const remote = makeIssue({
+      title: 'Old remote title',
+      state: 'closed',
+      state_reason: 'completed',
+      labels: ['bug', 'agent-verified'],
+      updated_at: '2026-06-01T10:05:00Z',
+    });
+    const pending: MutationRecord[] = [
+      {
+        id: 'm1',
+        repoFullName: 'acme/app',
+        entityType: 'issue',
+        entityKey: 'acme/app#1',
+        op: 'update_issue',
+        payload: { issueNumber: 1, title: 'My local title edit', labels: ['bug', 'priority:high'] },
+        dirtyFields: ['title', 'labels'],
+        labelDelta: { add: ['priority:high'], remove: [] },
+        description: 'Update title & priority',
+        status: 'pending',
+        retries: 0,
+        createdAt: '2026-06-01T10:02:00Z',
+      },
+    ];
+
+    const merged = overlayPendingMutations(remote, pending);
+    // Remote agent's state & label are preserved!
+    expect(merged.state).toBe('closed');
+    expect(merged.labels).toContain('agent-verified');
+    // User's local title & added priority label are ALSO preserved!
+    expect(merged.title).toBe('My local title edit');
+    expect(merged.labels).toContain('priority:high');
+    expect(merged.syncStatus).toBe('pending');
+  });
+
+  it('aborts transactional writes when actor changed mid-flight (actor fencing)', async () => {
+    await seedRealRepo(); // viewer id = 101
+
+    // Switch viewer to 202 before late response from actor 101 arrives
+    await updateSettings({
+      viewer: { id: 202, login: 'bob', avatar_url: '', html_url: 'https://github.com/bob' },
+    });
+
+    const res = await applyRemoteIssuesTransactional({
+      repoFullName: 'acme/app',
+      rawIssues: [makeRawIssue(77, '2026-06-01T12:00:00Z')],
+      actorId: 101,
+      startedAt: Date.now(),
+    });
+
+    expect(res.aborted).toBe(true);
+    expect(await db.issues.get('acme/app#77')).toBeUndefined();
+  });
+
+  it('extracts comments from /timeline events and protects pending comment edits', async () => {
+    await seedRealRepo();
+    await db.issues.put(makeIssue());
+
+    // Pre-existing comment with a local pending edit
+    await db.comments.put({
+      id: 'acme/app#c-500',
+      githubId: 500,
+      repoFullName: 'acme/app',
+      issueKey: 'acme/app#1',
+      issueNumber: 1,
+      user: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+      body: 'Edited locally while offline',
+      reactions: { ...emptyReactions(), '+1': 1, viewerReactions: ['+1'] },
+      created_at: '2026-06-01T10:01:00Z',
+      updated_at: '2026-06-01T10:02:00Z',
+      html_url: 'https://github.com/acme/app/issues/1#issuecomment-500',
+      syncStatus: 'pending',
+    });
+    await db.mutations.put({
+      id: 'mut-c500',
+      actorId: 101,
+      repoFullName: 'acme/app',
+      entityType: 'comment',
+      entityKey: 'acme/app#c-500',
+      op: 'update_comment',
+      payload: { commentId: 'acme/app#c-500', githubCommentId: 500, body: 'Edited locally while offline' },
+      description: 'Edit comment',
+      status: 'pending',
+      retries: 0,
+      createdAt: '2026-06-01T10:02:00Z',
+    });
+
+    const rec = await reconcileIssueActivityTransactional({
+      repoFullName: 'acme/app',
+      issueKey: 'acme/app#1',
+      issueNumber: 1,
+      actorId: 101,
+      rawTimeline: [
+        {
+          id: 500,
+          event: 'commented',
+          body: 'Stale server body',
+          actor: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+          created_at: '2026-06-01T10:01:00Z',
+          updated_at: '2026-06-01T10:01:00Z',
+        },
+        {
+          id: 501,
+          event: 'commented',
+          body: 'Agent finished PR #99!',
+          actor: { id: 9, login: 'coding-agent', avatar_url: '', html_url: 'https://github.com/coding-agent' },
+          created_at: '2026-06-01T10:03:00Z',
+          updated_at: '2026-06-01T10:03:00Z',
+        },
+      ],
+    });
+
+    expect(rec.newCommentIds).toEqual(['acme/app#c-501']);
+    expect((await db.comments.get('acme/app#c-500'))?.body).toBe('Edited locally while offline');
+    expect((await db.comments.get('acme/app#c-501'))?.body).toBe('Agent finished PR #99!');
+  });
+
+  it('prunes detached sub-issues only on complete scan while protecting pending attaches', async () => {
+    await seedRealRepo();
+    await db.issues.bulkPut([
+      makeIssue({ id: 'acme/app#1', number: 1 }),
+      makeIssue({ id: 'acme/app#2', number: 2, parentIssueKey: 'acme/app#1', parentIssueNumber: 1 }),
+      makeIssue({ id: 'acme/app#3', number: 3, parentIssueKey: 'acme/app#1', parentIssueNumber: 1 }),
+    ]);
+
+    // Pending attach for #3 so it must NOT be detached even if absent from server yet
+    await db.mutations.put({
+      id: 'mut-attach-3',
+      actorId: 101,
+      repoFullName: 'acme/app',
+      entityType: 'sub_issue',
+      entityKey: 'acme/app#3',
+      affectedKeys: ['acme/app#1', 'acme/app#3'],
+      op: 'add_sub_issue',
+      payload: { parentIssueKey: 'acme/app#1', childIssueKey: 'acme/app#3' },
+      description: 'Attach #3',
+      status: 'pending',
+      retries: 0,
+      createdAt: '2026-06-01T10:04:00Z',
+    });
+
+    // Incomplete scan: neither #2 nor #3 should be detached
+    await reconcileSubIssuesTransactional({
+      parentIssueKey: 'acme/app#1',
+      parentIssueNumber: 1,
+      parentRepoFullName: 'acme/app',
+      rawChildren: [],
+      complete: false,
+      actorId: 101,
+    });
+    expect((await db.issues.get('acme/app#2'))?.parentIssueKey).toBe('acme/app#1');
+
+    // Complete scan: #2 detached, #3 protected by pending mutation!
+    await reconcileSubIssuesTransactional({
+      parentIssueKey: 'acme/app#1',
+      parentIssueNumber: 1,
+      parentRepoFullName: 'acme/app',
+      rawChildren: [],
+      complete: true,
+      actorId: 101,
+    });
+    expect((await db.issues.get('acme/app#2'))?.parentIssueKey).toBeNull();
+    expect((await db.issues.get('acme/app#3'))?.parentIssueKey).toBe('acme/app#1');
+  });
+});
+
+describe('Smart Polling — Outbox Rate-Limit Preservation, Split Creation & Partial GraphQL Safety', () => {
+  it('keeps mutation pending without consuming retries on HTTP 429 rate-limit error', async () => {
+    await seedRealRepo();
+    await db.issues.put(makeIssue());
+    await updateSettings({ offlineMode: true });
+    await syncEngine.updateIssueLocal('acme/app#1', { title: 'Waiting for quota' });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ message: 'You have exceeded a secondary rate limit.' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
+      })
+    );
+
+    await updateSettings({ offlineMode: false });
+    await syncEngine.flushMutations();
+
+    const muts = await db.mutations.toArray();
+    expect(muts).toHaveLength(1);
+    expect(muts[0].status).toBe('pending');
+    expect(muts[0].retries).toBe(0);
+    expect(requestGovernor.getPausedUntil('core')).not.toBeNull();
+  });
+
+  it('does not duplicate issue creation if POST /issues succeeds and POST /sub_issues fails', async () => {
+    await seedRealRepo();
+    await db.issues.put(makeIssue({ id: 'acme/app#10', githubId: 10010, number: 10 }));
+    await updateSettings({ offlineMode: true });
+
+    await syncEngine.createSubIssueLocal('acme/app#10', { title: 'Atomic sub-issue' });
+
+    let postIssueCalls = 0;
+    let subIssueCalls = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/repos/acme/app/issues') && method === 'POST') {
+        postIssueCalls += 1;
+        return new Response(JSON.stringify(makeRawIssue(11, '2026-06-01T12:00:00Z', { id: 10011, title: 'Atomic sub-issue' })), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/repos/acme/app/issues/10/sub_issues') && method === 'POST') {
+        subIssueCalls += 1;
+        if (subIssueCalls === 1) {
+          return new Response(JSON.stringify({ message: 'Temporary server error' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ id: 10011 }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    await updateSettings({ offlineMode: false });
+    await syncEngine.flushMutations();
+
+    // Issue #11 is created once, and attach_sub_issue failed -> queued as separate step
+    expect(postIssueCalls).toBe(1);
+    expect(subIssueCalls).toBe(1);
+    expect(await db.issues.get('acme/app#11')).toBeDefined();
+
+    // Retry the failed add_sub_issue mutation -> must NOT POST /issues a second time!
+    const remaining = await db.mutations.toArray();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].op).toBe('add_sub_issue');
+    await syncEngine.retryMutation(remaining[0].id);
+
+    expect(postIssueCalls).toBe(1);
+    expect(subIssueCalls).toBe(2);
+    expect(await db.mutations.count()).toBe(0);
+  });
+
+  it('never prunes cached project items when GraphQL fetchProjectItems returns partial errors', async () => {
+    await seedRealRepo();
+    await db.projects.put({
+      id: 'PVT_1',
+      number: 1,
+      ownerLogin: 'acme',
+      ownerType: 'Organization',
+      ownerId: 'O_1',
+      title: 'Roadmap',
+      shortDescription: '',
+      readme: '',
+      closed: false,
+      url: 'https://github.com/orgs/acme/projects/1',
+      fields: [],
+      totalItemsCount: 1,
+      updatedAt: '2026-06-01T00:00:00Z',
+      syncStatus: 'synced',
+    });
+    await db.projectItems.put({
+      id: 'PVTI_existing',
+      projectId: 'PVT_1',
+      issueKey: 'acme/app#1',
+      repoFullName: 'acme/app',
+      issueNumber: 1,
+      fieldValues: {},
+      updatedAt: '2026-06-01T00:00:00Z',
+      syncStatus: 'synced',
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: {
+            node: {
+              items: {
+                totalCount: 1,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+          },
+          errors: [{ type: 'FORBIDDEN', message: 'SAML SSO required for one repo' }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await syncEngine.syncProjectItems('PVT_1');
+
+    // Partial error response must NOT wipe PVTI_existing!
+    expect(await db.projectItems.get('PVTI_existing')).toBeDefined();
+  });
+});

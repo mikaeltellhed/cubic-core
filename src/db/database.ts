@@ -10,10 +10,13 @@ import type {
   GitHubProject,
   GitHubProjectItem,
   GitHubTimelineEvent,
+  HttpCacheRecord,
   MutationRecord,
+  RateBudgetRecord,
   ReadStateRecord,
   RepoRecord,
   SavedView,
+  SyncLeaseRecord,
 } from '../types/github';
 
 export class CubicDatabase extends Dexie {
@@ -31,6 +34,9 @@ export class CubicDatabase extends Dexie {
   readState!: EntityTable<ReadStateRecord, 'issueKey'>;
   drafts!: EntityTable<DraftRecord, 'key'>;
   settings!: EntityTable<AppSettings, 'id'>;
+  httpCache!: EntityTable<HttpCacheRecord, 'key'>;
+  rateBudgets!: EntityTable<RateBudgetRecord, 'resource'>;
+  syncLeases!: EntityTable<SyncLeaseRecord, 'name'>;
 
   constructor(name = 'CubicIssueTrackerDB') {
     super(name);
@@ -68,6 +74,38 @@ export class CubicDatabase extends Dexie {
       drafts: 'key, updatedAt',
       settings: 'id',
     });
+
+    this.version(3)
+      .stores({
+        repos: 'fullName, isDemo, lastSyncedAt',
+        issues:
+          'id, repoFullName, number, state, updated_at, localUpdatedAt, milestoneNumber, parentIssueKey, syncStatus, [repoFullName+state], [repoFullName+number]',
+        comments: 'id, repoFullName, issueKey, issueNumber, created_at, syncStatus',
+        timeline: 'id, repoFullName, issueKey, created_at',
+        labels: 'id, repoFullName, name, syncStatus',
+        milestones: 'id, repoFullName, number, state, syncStatus',
+        projects: 'id, ownerLogin, number, closed, updatedAt',
+        projectItems: 'id, projectId, issueKey, [projectId+issueKey]',
+        collaborators: 'id, repoFullName',
+        mutations: 'id, repoFullName, entityKey, status, createdAt, *affectedKeys',
+        savedViews: 'id, repoFullName, createdAt',
+        readState: 'issueKey, lastReadAt',
+        drafts: 'key, updatedAt',
+        settings: 'id',
+        httpCache: 'key, scope, repoFullName, checkedAt',
+        rateBudgets: 'resource',
+        syncLeases: 'name, expiresAt',
+      })
+      .upgrade(async (tx) => {
+        await tx.table('timeline').clear();
+        await tx
+          .table('issues')
+          .toCollection()
+          .modify((issue: GitHubIssue) => {
+            issue.timelineLoadedAt = undefined;
+            if (!issue.serverUpdatedAt) issue.serverUpdatedAt = issue.updated_at;
+          });
+      });
   }
 }
 
@@ -97,13 +135,15 @@ export async function getSettings(): Promise<AppSettings> {
 }
 
 export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-  const current = await getSettings();
-  const next = { ...current, ...patch, id: 'singleton' as const };
-  await db.settings.put(next);
-  return next;
+  return db.transaction('rw', db.settings, async () => {
+    const existing = (await db.settings.get('singleton')) ?? DEFAULT_SETTINGS;
+    const next: AppSettings = { ...existing, ...patch, id: 'singleton' };
+    await db.settings.put(next);
+    return next;
+  });
 }
 
-/** Wipes all cached repository, issue, project, comment, draft, and outbox data (used on logout & account switch). */
+/** Wipes all cached repository, issue, project, validator, budget, lease, comment, draft, and outbox data (used on logout & account switch). */
 export async function clearAllWorkspaceData(): Promise<void> {
   await db.transaction(
     'rw',
@@ -121,6 +161,9 @@ export async function clearAllWorkspaceData(): Promise<void> {
       db.savedViews,
       db.readState,
       db.drafts,
+      db.httpCache,
+      db.rateBudgets,
+      db.syncLeases,
     ],
     async () => {
       await Promise.all([
@@ -137,6 +180,9 @@ export async function clearAllWorkspaceData(): Promise<void> {
         db.savedViews.clear(),
         db.readState.clear(),
         db.drafts.clear(),
+        db.httpCache.clear(),
+        db.rateBudgets.clear(),
+        db.syncLeases.clear(),
       ]);
     }
   );

@@ -235,6 +235,7 @@ export function App() {
   const mutations = useLiveQuery(() => db.mutations.orderBy('createdAt').toArray(), []) ?? [];
   const savedViews = useLiveQuery(() => db.savedViews.toArray(), []) ?? [];
   const readStates = useLiveQuery(() => db.readState.toArray(), []) ?? [];
+  const rateBudgets = useLiveQuery(() => db.rateBudgets.toArray(), []) ?? [];
   const commentsCount = useLiveQuery(() => db.comments.count(), []) ?? 0;
 
   // Apply light/dark/system theme to root element and react to OS changes
@@ -252,6 +253,11 @@ export function App() {
 
   const activeOrg = settings.activeOrg ?? 'all';
   const activeRepo = settings.activeRepo ?? 'all';
+
+  // Publish active repository interest to the smart polling scheduler
+  useEffect(() => {
+    syncEngine.setActiveRepo(activeRepo);
+  }, [activeRepo]);
 
   // Resolve `/projects/:owner/:number` deep link once projects are hydrated in IndexedDB
   useEffect(() => {
@@ -903,6 +909,7 @@ export function App() {
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
+                syncRuntime={syncRuntime}
               />
             ) : nav.type === 'inbox' ? (
               <InboxView
@@ -932,6 +939,7 @@ export function App() {
                       onChangeDisplay={setDisplay}
                       onBack={() => handleNavigate({ type: 'projects', owner: nav.owner })}
                       onOpenIssue={(id) => setOpenIssueId(id)}
+                      syncRuntime={syncRuntime}
                       onCreateIssueInProject={({
                         projectId,
                         statusOptionId,
@@ -1006,6 +1014,8 @@ export function App() {
                 settings={settings}
                 repos={repos}
                 mutations={mutations}
+                rateBudgets={rateBudgets}
+                syncRuntime={syncRuntime}
                 cachedCounts={{
                   issues: allIssues.length,
                   comments: commentsCount,
@@ -1016,7 +1026,7 @@ export function App() {
                 isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
                 onSetTheme={handleSetTheme}
                 onToggleOffline={handleToggleOffline}
-                onSyncAll={(full) => void syncEngine.syncAllRepos({ full })}
+                onSyncAll={(full) => void syncEngine.syncAllRepos({ full, includeProjects: true })}
                 onOpenShortcuts={() => setShortcutsOpen(true)}
                 onBack={() => handleNavigate({ type: 'all_issues', repo: activeRepo, tab: 'all' })}
               />
@@ -1053,7 +1063,7 @@ export function App() {
                   setCreateProjectCtx({ projectId: null });
                   setCreateOpen(true);
                 }}
-                onSyncNow={() => void syncEngine.syncAllRepos()}
+                onSyncNow={() => void syncEngine.syncAllRepos({ includeProjects: true })}
                 isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
                 searchInputRef={searchInputRef}
                 onSaveView={(name) => void handleSaveView(name)}
@@ -1093,7 +1103,7 @@ export function App() {
               }
             }}
             onOpenConnectRepo={() => setConnectOpen(true)}
-            onSyncNow={() => void syncEngine.syncAllRepos()}
+            onSyncNow={() => void syncEngine.syncAllRepos({ includeProjects: true })}
             onToggleTheme={handleToggleTheme}
             onOpenShortcuts={() => setShortcutsOpen(true)}
           />

@@ -34,8 +34,8 @@ import {
 } from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
-import { syncEngine } from '../services/syncEngine';
-import type { AppSettings, MutationRecord, RepoRecord } from '../types/github';
+import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
+import type { AppSettings, MutationRecord, RateBudgetRecord, RepoRecord } from '../types/github';
 import { formatRelativeDate } from '../utils/time';
 import { GitHubDeviceLoginCard } from './GitHubDeviceLoginCard';
 import { UserAvatar } from './Icons';
@@ -47,6 +47,8 @@ interface SettingsViewProps {
   settings: AppSettings;
   repos: RepoRecord[];
   mutations: MutationRecord[];
+  rateBudgets?: RateBudgetRecord[];
+  syncRuntime?: SyncRuntimeState;
   cachedCounts: {
     issues: number;
     comments: number;
@@ -67,6 +69,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   repos,
   mutations,
+  rateBudgets = [],
+  syncRuntime,
   cachedCounts,
   isSyncing,
   onSetTheme,
@@ -116,10 +120,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [tab, effectiveToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const total304Hits = repos.reduce((sum, r) => sum + (r.cacheHits304 ?? 0), 0);
-  const resetMinutes =
-    settings.rateLimitReset && settings.rateLimitReset > Date.now()
-      ? Math.max(1, Math.round((settings.rateLimitReset - Date.now()) / 60_000))
+  const coreBudget = rateBudgets.find((b) => b.resource === 'core');
+  const graphqlBudget = rateBudgets.find((b) => b.resource === 'graphql');
+  const formatResetMin = (resetAt?: number | null) =>
+    resetAt && resetAt > Date.now()
+      ? Math.max(1, Math.round((resetAt - Date.now()) / 60_000))
       : null;
+  const coreResetMinutes = formatResetMin(coreBudget?.resetAt ?? settings.rateLimitReset);
+  const graphqlResetMinutes = formatResetMin(graphqlBudget?.resetAt);
+  const coreRemaining = coreBudget?.remaining ?? settings.rateLimitRemaining;
+  const coreLimit = coreBudget?.limit ?? settings.rateLimitLimit ?? 5000;
+  const isRatePaused = Boolean(syncRuntime?.pausedUntil && syncRuntime.pausedUntil > Date.now());
+  const pausedMin = isRatePaused && syncRuntime?.pausedUntil
+    ? Math.max(1, Math.ceil((syncRuntime.pausedUntil - Date.now()) / 60_000))
+    : null;
   const connectedSet = new Set(repos.map((r) => r.fullName.toLowerCase()));
 
   const handleSaveToken = async (e: React.FormEvent) => {
@@ -624,8 +638,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
+                {/* Live Polling Status Banner */}
+                {syncRuntime && (
+                  <div className="px-4 py-2.5 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 flex items-center justify-between gap-3 flex-wrap text-[12px]">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          syncRuntime.mode === 'offline'
+                            ? 'bg-[var(--text-faint)]'
+                            : isRatePaused
+                              ? 'bg-amber-500'
+                              : 'bg-emerald-500'
+                        }`}
+                      />
+                      <span className="font-medium text-[var(--text-primary)] capitalize">
+                        {isRatePaused
+                          ? `Rate-limit cooldown (~${pausedMin}m)`
+                          : `Adaptive polling: ${syncRuntime.mode}`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3 text-[var(--text-muted)]">
+                      <span>{syncRuntime.isLeader ? 'Leader tab' : 'Follower tab (shared sync)'}</span>
+                      {syncRuntime.lastCheckedAt > 0 && (
+                        <span>
+                          Last check: {formatRelativeDate(new Date(syncRuntime.lastCheckedAt).toISOString())}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Metrics */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   <MetricCard
                     label="Cached Issues"
                     value={`${cachedCounts.issues}`}
@@ -639,13 +683,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                   <MetricCard label="304 ETag Hits" value={`${total304Hits}`} detail="0 API quota used" />
                   <MetricCard
-                    label="GitHub Quota"
+                    label="REST Quota"
                     value={
-                      settings.rateLimitRemaining !== null
-                        ? `${settings.rateLimitRemaining} / ${settings.rateLimitLimit ?? 5000}`
+                      coreRemaining !== null
+                        ? `${coreRemaining} / ${coreLimit}`
                         : '—'
                     }
-                    detail={resetMinutes ? `Resets in ~${resetMinutes}m` : 'Add PAT for 5,000/hr'}
+                    detail={
+                      coreBudget?.pausedUntil && coreBudget.pausedUntil > Date.now()
+                        ? 'Cooldown active'
+                        : coreResetMinutes
+                          ? `Resets in ~${coreResetMinutes}m`
+                          : 'Sign in for 5,000/hr'
+                    }
+                    accent={
+                      coreBudget?.pausedUntil && coreBudget.pausedUntil > Date.now()
+                        ? 'amber'
+                        : undefined
+                    }
+                  />
+                  <MetricCard
+                    label="GraphQL Quota"
+                    value={
+                      graphqlBudget
+                        ? `${graphqlBudget.remaining} / ${graphqlBudget.limit}`
+                        : '—'
+                    }
+                    detail={
+                      graphqlBudget?.pausedUntil && graphqlBudget.pausedUntil > Date.now()
+                        ? 'Cooldown active'
+                        : graphqlResetMinutes
+                          ? `Resets in ~${graphqlResetMinutes}m`
+                          : 'Projects & heartbeats'
+                    }
+                    accent={
+                      graphqlBudget?.pausedUntil && graphqlBudget.pausedUntil > Date.now()
+                        ? 'amber'
+                        : undefined
+                    }
                   />
                 </div>
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  ArrowDown,
   ArrowLeft,
   Check,
   CheckSquare,
@@ -27,7 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../db/database';
-import { syncEngine } from '../services/syncEngine';
+import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   GitHubComment,
   GitHubLabel,
@@ -76,6 +77,7 @@ interface IssueDetailViewProps {
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
   collaborators: GitHubUser[];
+  syncRuntime?: SyncRuntimeState;
 }
 
 const LOCK_REASONS: { value: LockReason; label: string }[] = [
@@ -96,6 +98,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   projectItems = [],
   onOpenProject,
   collaborators,
+  syncRuntime,
 }) => {
   const issue = useLiveQuery(() => db.issues.get(issueId), [issueId]);
   const parentIssue = useLiveQuery(
@@ -135,6 +138,12 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const [editingBody, setEditingBody] = useState(false);
   const [bodyDraft, setBodyDraft] = useState('');
   const [bodyTab, setBodyTab] = useState<'write' | 'preview'>('write');
+  const [livePulse, setLivePulse] = useState(false);
+  const [highlightedCommentIds, setHighlightedCommentIds] = useState<Set<string>>(() => new Set());
+  const [newUpdatesCount, setNewUpdatesCount] = useState(0);
+
+  const bodyEditBaseRef = useRef<string>('');
+  const mainScrollRef = useRef<HTMLElement>(null);
 
   const [subIssuesOpen, setSubIssuesOpen] = useState(true);
   const [subComposerOpen, setSubComposerOpen] = useState(false);
@@ -209,11 +218,60 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // Watch open issue for adaptive 0-cost ETag live updates
+  useEffect(() => {
+    const unwatch = syncEngine.watchIssue(issueId);
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const unsubRemote = syncEngine.onRemoteUpdate(({ issueIds, commentIds }) => {
+      if (!issueIds.includes(issueId)) return;
+
+      setLivePulse(true);
+      timers.push(setTimeout(() => setLivePulse(false), 1_500));
+
+      if (commentIds.length > 0) {
+        setHighlightedCommentIds((prev) => {
+          const next = new Set(prev);
+          for (const cid of commentIds) next.add(cid);
+          return next;
+        });
+        timers.push(
+          setTimeout(() => {
+            setHighlightedCommentIds((prev) => {
+              const next = new Set(prev);
+              for (const cid of commentIds) next.delete(cid);
+              return next;
+            });
+          }, 1_800)
+        );
+
+        const el = mainScrollRef.current;
+        if (el) {
+          const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distanceFromBottom > 160) {
+            setNewUpdatesCount((c) => c + commentIds.length);
+          }
+        }
+      }
+    });
+
+    return () => {
+      unwatch();
+      unsubRemote();
+      for (const t of timers) clearTimeout(t);
+    };
+  }, [issueId]);
+
   // Prefetch details silently when opening an issue + mark as read in inbox
   useEffect(() => {
     void syncEngine.prefetchIssueDetails(issueId);
     void syncEngine.prefetchSubIssues(issueId);
-    void db.readState.put({ issueKey: issueId, lastReadAt: new Date().toISOString() });
+    void db.readState.get(issueId).then((prev) =>
+      db.readState.put({
+        ...prev,
+        issueKey: issueId,
+        lastReadAt: new Date().toISOString(),
+      })
+    );
     setEditingTitle(false);
     setEditingBody(false);
     setEditingCommentId(null);
@@ -225,6 +283,8 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     setSubComposerOpen(false);
     setNewSubTitle('');
     setLinkSubQuery('');
+    setNewUpdatesCount(0);
+    setHighlightedCommentIds(new Set());
 
     // Load saved comment draft from IndexedDB
     void db.drafts.get(`comment::${issueId}`).then((d) => {
@@ -502,7 +562,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          {syncRuntime && (
+            <LiveSyncBadge syncRuntime={syncRuntime} pulsing={livePulse} />
+          )}
           {currentIdx >= 0 && (
             <div className="flex items-center gap-1">
               <span className="text-[12px] text-[var(--text-muted)] tabular-nums mr-1">
@@ -532,9 +595,20 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
       </header>
 
       {/* Two-Column Split */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
         {/* Main Content Column */}
-        <main className="flex-1 min-w-0 overflow-y-auto px-6 md:px-12 py-8">
+        <main
+          ref={mainScrollRef}
+          onScroll={(e) => {
+            if (newUpdatesCount > 0) {
+              const el = e.currentTarget;
+              if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
+                setNewUpdatesCount(0);
+              }
+            }
+          }}
+          className="flex-1 min-w-0 overflow-y-auto px-6 md:px-12 py-8 relative"
+        >
           <div className="max-w-[780px] mx-auto space-y-6">
             {/* Inline Editable Title */}
             <div>
@@ -582,6 +656,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      bodyEditBaseRef.current = issue.body;
                       setBodyDraft(issue.body);
                       setBodyTab('write');
                       setEditingBody(true);
@@ -626,6 +701,21 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                     </div>
                     <span className="text-[11px] text-[var(--text-muted)]">⌘↵ to save</span>
                   </div>
+                  {issue.body !== bodyEditBaseRef.current && (
+                    <div className="px-3 py-1.5 bg-[var(--warning-soft)] border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[12px] text-[var(--warning-fg)]">
+                      <span>Description was updated on GitHub while you were editing.</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          bodyEditBaseRef.current = issue.body;
+                          setBodyDraft(issue.body);
+                        }}
+                        className="font-medium underline hover:opacity-80 cursor-pointer shrink-0"
+                      >
+                        Load latest
+                      </button>
+                    </div>
+                  )}
                   {bodyTab === 'write' ? (
                     <textarea
                       autoFocus
@@ -676,6 +766,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        bodyEditBaseRef.current = '';
                         setBodyDraft('');
                         setEditingBody(true);
                       }}
@@ -936,11 +1027,16 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   const c = item.data;
                   const isEditing = editingCommentId === c.id;
                   const isConfirmDelete = confirmDeleteCommentId === c.id;
+                  const isHighlighted = highlightedCommentIds.has(c.id);
 
                   return (
                     <div
                       key={c.id}
-                      className="rounded-[8px] bg-[var(--bg-surface)]/75 border border-[var(--border-subtle)] p-4 space-y-3"
+                      className={`rounded-[8px] border p-4 space-y-3 transition-colors duration-700 ${
+                        isHighlighted
+                          ? 'bg-[var(--accent-soft)]/50 border-[var(--accent)]/40'
+                          : 'bg-[var(--bg-surface)]/75 border-[var(--border-subtle)]'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-[12.5px]">
@@ -1150,6 +1246,26 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               )}
             </section>
           </div>
+          {newUpdatesCount > 0 && (
+            <div className="sticky bottom-3 flex justify-center pointer-events-none">
+              <button
+                type="button"
+                onClick={() => {
+                  setNewUpdatesCount(0);
+                  mainScrollRef.current?.scrollTo({
+                    top: mainScrollRef.current.scrollHeight,
+                    behavior: 'smooth',
+                  });
+                }}
+                className="pointer-events-auto h-[30px] px-3.5 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium shadow-md inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+                <span>
+                  {newUpdatesCount} new update{newUpdatesCount === 1 ? '' : 's'}
+                </span>
+              </button>
+            </div>
+          )}
         </main>
 
         {/* Right Properties Sidebar */}
@@ -1707,6 +1823,56 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
         </aside>
       </div>
     </div>
+  );
+};
+
+const LiveSyncBadge: React.FC<{ syncRuntime: SyncRuntimeState; pulsing: boolean }> = ({
+  syncRuntime,
+  pulsing,
+}) => {
+  const isPaused = Boolean(syncRuntime.pausedUntil && syncRuntime.pausedUntil > Date.now());
+  const pauseMin =
+    isPaused && syncRuntime.pausedUntil
+      ? Math.max(1, Math.ceil((syncRuntime.pausedUntil - Date.now()) / 60_000))
+      : null;
+
+  if (syncRuntime.mode === 'offline') {
+    return (
+      <span
+        title="Offline — edits are queued locally"
+        className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-[var(--text-faint)]" />
+        <span>Offline</span>
+      </span>
+    );
+  }
+
+  if (isPaused) {
+    return (
+      <span
+        title={`GitHub rate limit cooldown — resumes in ~${pauseMin}m`}
+        className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] text-[var(--warning-fg)] bg-[var(--warning-soft)]"
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+        <span>Paused{pauseMin ? ` · ${pauseMin}m` : ''}</span>
+      </span>
+    );
+  }
+
+  return (
+    <span
+      title={`Live adaptive sync (${syncRuntime.mode}${syncRuntime.isLeader ? ' · leader' : ' · shared tab'})`}
+      className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] text-[var(--text-muted)]"
+    >
+      <span className="relative flex h-1.5 w-1.5">
+        {pulsing && (
+          <span className="motion-reduce:hidden animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+        )}
+        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
+      </span>
+      <span className="hidden sm:inline">Live</span>
+    </span>
   );
 };
 

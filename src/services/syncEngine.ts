@@ -34,19 +34,41 @@ import {
   mapRawIssue,
   mapRawLabel,
   mapRawMilestone,
-  mapRawTimelineEvent,
 } from './githubApi';
 import { githubGraphql, GitHubGraphqlError } from './githubGraphql';
+import { requestGovernor } from './sync/governor';
+import { runWithNamedLock, SyncCoordinator } from './sync/leader';
+import {
+  applyRemoteIssuesTransactional,
+  makeHttpCacheKey,
+  overlayPendingMutations,
+  reconcileIssueActivityTransactional,
+  reconcileSubIssuesTransactional,
+} from './sync/reconcile';
+import {
+  BurstCapTracker,
+  computeNextIntervalMs,
+  computeSyncMode,
+  type PollJobKind,
+} from './sync/scheduler';
+import type { SyncMode } from '../types/github';
 
 type SyncListener = (state: SyncRuntimeState) => void;
 type RemapListener = (oldId: string, newId: string) => void;
+type RemoteUpdateListener = (update: { issueIds: string[]; commentIds: string[] }) => void;
 
 export interface SyncRuntimeState {
   isSyncing: boolean;
+  isBackgroundSyncing: boolean;
   isFlushing: boolean;
   projectsSyncing: boolean;
   projectsAccessError: 'insufficient_scopes' | 'unauthenticated' | 'error' | null;
   projectsErrorMessage: string | null;
+  mode: SyncMode;
+  isLeader: boolean;
+  pausedUntil: number | null;
+  lastRemoteChangeAt: number;
+  lastCheckedAt: number;
   lastError: string | null;
   lastActivityAt: number;
 }
@@ -55,20 +77,39 @@ class SyncEngine {
   private listeners = new Set<SyncListener>();
   private remapListeners = new Set<RemapListener>();
   private projectRemapListeners = new Set<RemapListener>();
+  private remoteUpdateListeners = new Set<RemoteUpdateListener>();
   private state: SyncRuntimeState = {
     isSyncing: false,
+    isBackgroundSyncing: false,
     isFlushing: false,
     projectsSyncing: false,
     projectsAccessError: null,
     projectsErrorMessage: null,
+    mode: 'active',
+    isLeader: true,
+    pausedUntil: null,
+    lastRemoteChangeAt: 0,
+    lastCheckedAt: 0,
     lastError: null,
     lastActivityAt: Date.now(),
   };
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private schedulerTimer: ReturnType<typeof setTimeout> | null = null;
+  private focusDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private prefetchedInFlight = new Set<string>();
   private subIssuesInFlight = new Set<string>();
   private projectItemsInFlight = new Set<string>();
+  private repoPollInFlight = new Set<string>();
+  private issuePollInFlight = new Set<string>();
+  private jobNextDue = new Map<string, number>();
+  private repoHeartbeatCache = new Map<string, { totalCount: number; latestUpdatedAt: string | null }>();
+  private burstCap = new BurstCapTracker();
+  private coordinator: SyncCoordinator | null = null;
+  private lastLocalWriteAt = 0;
+  private lastUserInputAt = Date.now();
+  private bgRunning = false;
+  private bgAbortController: AbortController | null = null;
   private tempCounter = -1;
   private lastMutationTs = 0;
 
@@ -93,12 +134,68 @@ class SyncEngine {
     return () => this.projectRemapListeners.delete(listener);
   }
 
+  onRemoteUpdate(listener: RemoteUpdateListener): () => void {
+    this.remoteUpdateListeners.add(listener);
+    return () => this.remoteUpdateListeners.delete(listener);
+  }
+
+  private emitRemoteUpdate(issueIds: string[], commentIds: string[] = []) {
+    if (issueIds.length === 0 && commentIds.length === 0) return;
+    const now = Date.now();
+    this.emit({ lastRemoteChangeAt: now });
+    for (const l of this.remoteUpdateListeners) l({ issueIds, commentIds });
+  }
+
   private emitRemap(oldId: string, newId: string) {
     for (const l of this.remapListeners) l(oldId, newId);
+    this.coordinator?.post({ t: 'remap', kind: 'issue', oldId, newId });
   }
 
   private emitProjectRemap(oldId: string, newId: string) {
     for (const l of this.projectRemapListeners) l(oldId, newId);
+    this.coordinator?.post({ t: 'remap', kind: 'project', oldId, newId });
+  }
+
+  /** View interest APIs (called by App, IssueDetailView, ProjectDetailView) */
+  setActiveRepo(repo: string | 'all') {
+    this.coordinator?.updateLocalInterest({ activeRepo: repo });
+    if (repo !== 'all') {
+      this.makeJobDueNow(`hot_repo:${repo}`);
+    }
+  }
+
+  watchIssue(issueId: string): () => void {
+    this.lastLocalWriteAt = Date.now(); // Enter Burst briefly on opening an issue
+    this.coordinator?.updateLocalInterest({ openIssueId: issueId });
+    this.makeJobDueNow(`open_issue:${issueId}`);
+    this.makeJobDueNow(`open_issue_subissues:${issueId}`);
+    if (this.coordinator && !this.coordinator.isLeader()) {
+      this.coordinator.post({ t: 'poke', target: 'issue', key: issueId });
+    }
+    return () => {
+      this.coordinator?.updateLocalInterest({ openIssueId: null });
+    };
+  }
+
+  watchProject(projectId: string): () => void {
+    this.coordinator?.updateLocalInterest({ openProjectId: projectId });
+    this.makeJobDueNow(`open_project:${projectId}`);
+    if (this.coordinator && !this.coordinator.isLeader()) {
+      this.coordinator.post({ t: 'poke', target: 'project', key: projectId });
+    }
+    return () => {
+      this.coordinator?.updateLocalInterest({ openProjectId: null });
+    };
+  }
+
+  notifyUserActivity() {
+    const now = Date.now();
+    if (now - this.lastUserInputAt < 5_000) return;
+    this.lastUserInputAt = now;
+    this.coordinator?.updateLocalInterest({ lastInputAt: now });
+    if (this.state.mode === 'idle') {
+      this.rescheduleSoon(500);
+    }
   }
 
   private emit(patch: Partial<SyncRuntimeState>) {
@@ -108,6 +205,42 @@ class SyncEngine {
 
   getState(): SyncRuntimeState {
     return this.state;
+  }
+
+  resetForTests() {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
+    }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    if (this.schedulerTimer) {
+      clearTimeout(this.schedulerTimer);
+      this.schedulerTimer = null;
+    }
+    if (this.focusDebounceTimer) {
+      clearTimeout(this.focusDebounceTimer);
+      this.focusDebounceTimer = null;
+    }
+    this.prefetchedInFlight.clear();
+    this.subIssuesInFlight.clear();
+    this.projectItemsInFlight.clear();
+    this.repoPollInFlight.clear();
+    this.issuePollInFlight.clear();
+    this.jobNextDue.clear();
+    this.repoHeartbeatCache.clear();
+    this.emit({
+      isSyncing: false,
+      isBackgroundSyncing: false,
+      isFlushing: false,
+      projectsSyncing: false,
+      projectsAccessError: null,
+      projectsErrorMessage: null,
+      pausedUntil: null,
+      lastError: null,
+    });
   }
 
   private nextTempNumber(): number {
@@ -138,25 +271,74 @@ class SyncEngine {
     entityKey: string;
     op: MutationOp;
     payload: Record<string, unknown>;
+    affectedKeys?: string[];
+    dirtyFields?: string[];
+    labelDelta?: { add: string[]; remove: string[] };
+    assigneeDelta?: { add: GitHubUser[]; remove: string[] };
     description: string;
     coalesce?: boolean;
   }): Promise<void> {
     const settings = await getSettings();
     const actorId = settings.viewer?.id;
+    this.lastLocalWriteAt = Date.now();
 
     if (params.coalesce && params.op === 'update_issue') {
-      const existing = await db.mutations
-        .where('entityKey')
-        .equals(params.entityKey)
-        .filter((m) => m.op === 'update_issue' && m.status === 'pending' && m.actorId === actorId)
-        .first();
-      if (existing) {
+      const coalesced = await db.transaction('rw', db.mutations, async () => {
+        const existing = await db.mutations
+          .where('entityKey')
+          .equals(params.entityKey)
+          .filter((m) => m.op === 'update_issue' && m.status === 'pending' && m.actorId === actorId)
+          .first();
+        if (!existing) return false;
+
+        // Merge labelDelta if both exist
+        let mergedLabelDelta = existing.labelDelta;
+        if (params.labelDelta) {
+          const addSet = new Set(existing.labelDelta?.add ?? []);
+          const remSet = new Set(existing.labelDelta?.remove ?? []);
+          for (const a of params.labelDelta.add) {
+            remSet.delete(a);
+            addSet.add(a);
+          }
+          for (const r of params.labelDelta.remove) {
+            addSet.delete(r);
+            remSet.add(r);
+          }
+          mergedLabelDelta = { add: Array.from(addSet), remove: Array.from(remSet) };
+        }
+
+        let mergedAssigneeDelta = existing.assigneeDelta;
+        if (params.assigneeDelta) {
+          const addMap = new Map((existing.assigneeDelta?.add ?? []).map((u) => [u.login, u]));
+          const remSet = new Set(existing.assigneeDelta?.remove ?? []);
+          for (const a of params.assigneeDelta.add) {
+            remSet.delete(a.login);
+            addMap.set(a.login, a);
+          }
+          for (const r of params.assigneeDelta.remove) {
+            addMap.delete(r);
+            remSet.add(r);
+          }
+          mergedAssigneeDelta = { add: Array.from(addMap.values()), remove: Array.from(remSet) };
+        }
+
+        const mergedDirty = Array.from(
+          new Set([...(existing.dirtyFields ?? []), ...(params.dirtyFields ?? [])])
+        );
+
         await db.mutations.update(existing.id, {
           payload: { ...existing.payload, ...params.payload },
+          dirtyFields: mergedDirty,
+          labelDelta: mergedLabelDelta,
+          assigneeDelta: mergedAssigneeDelta,
           description: params.description,
-          createdAt: new Date().toISOString(),
+          createdAt: this.nextMutationCreatedAt(),
         });
+        return true;
+      });
+      if (coalesced) {
         this.scheduleFlush(180);
+        this.coordinator?.post({ t: 'poke', target: 'outbox' });
         return;
       }
     }
@@ -169,6 +351,10 @@ class SyncEngine {
       entityKey: params.entityKey,
       op: params.op,
       payload: params.payload,
+      affectedKeys: params.affectedKeys ?? [params.entityKey],
+      dirtyFields: params.dirtyFields,
+      labelDelta: params.labelDelta,
+      assigneeDelta: params.assigneeDelta,
       description: params.description,
       status: 'pending',
       retries: 0,
@@ -176,6 +362,7 @@ class SyncEngine {
     };
     await db.mutations.put(record);
     this.scheduleFlush(120);
+    this.coordinator?.post({ t: 'poke', target: 'outbox' });
   }
 
   scheduleFlush(delayMs = 150) {
@@ -534,12 +721,36 @@ class SyncEngine {
     }
 
     if (Object.keys(apiPayload).length > 0) {
+      const dirtyFields = Object.keys(apiPayload);
+      let labelDelta: { add: string[]; remove: string[] } | undefined;
+      if (apiPayload.labels) {
+        const prevSet = new Set(current.labels);
+        const nextSet = new Set(updated.labels);
+        labelDelta = {
+          add: updated.labels.filter((l) => !prevSet.has(l)),
+          remove: current.labels.filter((l) => !nextSet.has(l)),
+        };
+      }
+      let assigneeDelta: { add: GitHubUser[]; remove: string[] } | undefined;
+      if (apiPayload.assignees) {
+        const prevLogins = new Set(current.assignees.map((a) => a.login));
+        const nextLogins = new Set(updated.assignees.map((a) => a.login));
+        assigneeDelta = {
+          add: updated.assignees.filter((a) => !prevLogins.has(a.login)),
+          remove: current.assignees.filter((a) => !nextLogins.has(a.login)).map((a) => a.login),
+        };
+      }
+
       await this.enqueueMutation({
         repoFullName: current.repoFullName,
         entityType: 'issue',
         entityKey: issueId,
         op: 'update_issue',
         payload: { issueNumber: current.number, ...apiPayload },
+        affectedKeys: [issueId],
+        dirtyFields,
+        labelDelta,
+        assigneeDelta,
         description: `Update #${current.number > 0 ? current.number : 'NEW'} (${changes.join(', ')})`,
         coalesce: true,
       });
@@ -1228,6 +1439,15 @@ class SyncEngine {
 
   // ==================== OUTBOX FLUSH ENGINE ====================
 
+  private scheduleRetryTimer(nextRetryAt: number) {
+    const delay = Math.max(500, nextRetryAt - Date.now());
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.flushMutations();
+    }, Math.min(delay, 600_000));
+  }
+
   async flushMutations(): Promise<void> {
     if (this.state.isFlushing) return;
     const settings = await getSettings();
@@ -1235,95 +1455,185 @@ class SyncEngine {
       return;
     }
 
-    const pending = await db.mutations
-      .orderBy('createdAt')
-      .filter((m) => m.status === 'pending' && (!m.nextRetryAt || m.nextRetryAt <= Date.now()))
-      .toArray();
-
-    if (pending.length === 0) return;
-
-    this.emit({ isFlushing: true, lastError: null });
-
-    try {
-      for (const queued of pending) {
-        const latestSettings = await getSettings();
-        if (latestSettings.offlineMode) break;
-
-        // Re-read from IndexedDB in case a prior mutation (e.g. create_issue) remapped entityKey/payload
-        const mut = await db.mutations.get(queued.id);
-        if (!mut) continue;
-
-        const isProjectMutation = mut.entityType === 'project' || mut.entityType === 'project_item';
-        const repo = mut.repoFullName && mut.repoFullName !== '__projects__'
-          ? await db.repos.get(mut.repoFullName)
-          : undefined;
-        if (!isProjectMutation && !repo) {
-          await db.mutations.delete(mut.id);
-          continue;
+    const lockName = `cubic:outbox:${settings.viewer?.id ?? 'anon'}`;
+    await runWithNamedLock(
+      lockName,
+      async () => {
+        // Recover any orphaned `syncing` rows left by a previously closed/crashed tab
+        const orphaned = await db.mutations
+          .filter((m) => m.status === 'syncing')
+          .toArray();
+        for (const o of orphaned) {
+          await db.mutations.update(o.id, { status: 'pending', attemptStartedAt: undefined });
         }
 
-        const isDemoExecution = repo
-          ? repo.isDemo
-          : (await db.repos.toArray()).every((r) => r.isDemo) && !latestSettings.githubToken && !latestSettings.viewer;
+        const now = Date.now();
+        const pending = await db.mutations
+          .orderBy('createdAt')
+          .filter((m) => m.status === 'pending' && (!m.nextRetryAt || m.nextRetryAt <= now))
+          .toArray();
 
-        await db.mutations.update(mut.id, { status: 'syncing' });
+        if (pending.length === 0) {
+          const future = await db.mutations
+            .filter((m) => m.status === 'pending' && Boolean(m.nextRetryAt && m.nextRetryAt > now))
+            .toArray();
+          if (future.length > 0) {
+            const earliest = Math.min(...future.map((m) => m.nextRetryAt!));
+            this.scheduleRetryTimer(earliest);
+          }
+          return;
+        }
+
+        this.emit({ isFlushing: true, lastError: null });
+        let earliestFutureRetry: number | null = null;
 
         try {
-          if (isDemoExecution) {
-            await this.executeDemoMutation(mut);
-          } else {
-            let token = await ensureFreshToken(latestSettings.githubToken);
-            if (!token) {
-              throw new GitHubApiError('Sign in with GitHub to push changes.', 401);
+          for (const queued of pending) {
+            const latestSettings = await getSettings();
+            if (latestSettings.offlineMode) break;
+
+            // Re-read from IndexedDB in case a prior mutation (e.g. create_issue) remapped entityKey/payload
+            const mut = await db.mutations.get(queued.id);
+            if (!mut || mut.status !== 'pending') continue;
+
+            const isProjectMutation =
+              mut.entityType === 'project' || mut.entityType === 'project_item';
+            const repo =
+              mut.repoFullName && mut.repoFullName !== '__projects__'
+                ? await db.repos.get(mut.repoFullName)
+                : undefined;
+            if (!isProjectMutation && !repo) {
+              await db.mutations.delete(mut.id);
+              continue;
             }
-            const currentActorId = latestSettings.viewer?.id;
-            if (!mut.actorId || !currentActorId || mut.actorId !== currentActorId) {
-              throw new GitHubApiError(
-                'Queued edit belongs to a different or unauthenticated account and was blocked.',
-                403
-              );
-            }
+
+            const isDemoExecution = repo
+              ? repo.isDemo
+              : (await db.repos.toArray()).every((r) => r.isDemo) &&
+                !latestSettings.githubToken &&
+                !latestSettings.viewer;
+
+            await db.mutations.update(mut.id, {
+              status: 'syncing',
+              attemptStartedAt: Date.now(),
+            });
+
             try {
-              await this.executeGitHubMutation(mut, repo, token);
-            } catch (firstErr) {
-              const isUnauthorized =
-                (firstErr instanceof GitHubApiError && firstErr.status === 401) ||
-                (firstErr instanceof GitHubGraphqlError && firstErr.code === 'UNAUTHORIZED');
-              if (isUnauthorized && !latestSettings.githubToken) {
-                token = await ensureFreshToken('', { forceRefresh: true });
-                if (token) {
-                  await this.executeGitHubMutation(mut, repo, token);
-                } else {
-                  throw firstErr;
-                }
+              if (isDemoExecution) {
+                await this.executeDemoMutation(mut);
               } else {
-                throw firstErr;
+                const resource = isProjectMutation ? 'graphql' : 'core';
+                const pausedUntil = requestGovernor.getPausedUntil(resource);
+                if (pausedUntil) {
+                  await db.mutations.update(mut.id, {
+                    status: 'pending',
+                    nextRetryAt: pausedUntil,
+                    attemptStartedAt: undefined,
+                  });
+                  earliestFutureRetry =
+                    earliestFutureRetry === null
+                      ? pausedUntil
+                      : Math.min(earliestFutureRetry, pausedUntil);
+                  continue;
+                }
+
+                let token = await ensureFreshToken(latestSettings.githubToken);
+                if (!token) {
+                  throw new GitHubApiError('Sign in with GitHub to push changes.', 401);
+                }
+                const currentActorId = latestSettings.viewer?.id;
+                if (!mut.actorId || !currentActorId || mut.actorId !== currentActorId) {
+                  throw new GitHubApiError(
+                    'Queued edit belongs to a different or unauthenticated account and was blocked.',
+                    403
+                  );
+                }
+
+                await requestGovernor.paceWrite(pending.length === 1);
+
+                try {
+                  await this.executeGitHubMutation(mut, repo, token);
+                } catch (firstErr) {
+                  const isUnauthorized =
+                    (firstErr instanceof GitHubApiError && firstErr.status === 401) ||
+                    (firstErr instanceof GitHubGraphqlError && firstErr.code === 'UNAUTHORIZED');
+                  if (isUnauthorized && !latestSettings.githubToken) {
+                    token = await ensureFreshToken('', { forceRefresh: true });
+                    if (token) {
+                      await this.executeGitHubMutation(mut, repo, token);
+                    } else {
+                      throw firstErr;
+                    }
+                  } else {
+                    throw firstErr;
+                  }
+                }
               }
+              await db.mutations.delete(mut.id);
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              const isRateLimit =
+                (err instanceof GitHubApiError && err.isRateLimit) ||
+                (err instanceof GitHubGraphqlError && err.code === 'RATE_LIMITED');
+
+              // Rate-limit errors NEVER consume retries or permanently fail queued mutations
+              if (isRateLimit) {
+                const retryAfterMs =
+                  err instanceof GitHubApiError || err instanceof GitHubGraphqlError
+                    ? (err.retryAfterMs ?? 60_000)
+                    : 60_000;
+                const retryAt = Date.now() + retryAfterMs;
+                await db.mutations.update(mut.id, {
+                  status: 'pending',
+                  lastError: message,
+                  nextRetryAt: retryAt,
+                  attemptStartedAt: undefined,
+                });
+                earliestFutureRetry =
+                  earliestFutureRetry === null ? retryAt : Math.min(earliestFutureRetry, retryAt);
+                this.emit({ pausedUntil: retryAt, lastError: message });
+                break;
+              }
+
+              const isWaitingOnParent = message.includes('Waiting for');
+              const nextRetries = isWaitingOnParent ? mut.retries : mut.retries + 1;
+              const isAuthErr =
+                (err instanceof GitHubApiError &&
+                  !err.isRateLimit &&
+                  (err.status === 401 || err.status === 403 || err.status === 404)) ||
+                (err instanceof GitHubGraphqlError &&
+                  (err.code === 'UNAUTHORIZED' ||
+                    err.code === 'FORBIDDEN' ||
+                    err.code === 'INSUFFICIENT_SCOPES'));
+              const retryAt = Date.now() + Math.min(60_000, 1500 * Math.pow(2, Math.max(1, nextRetries)));
+              const terminal = isAuthErr || nextRetries >= 4;
+
+              await db.mutations.update(mut.id, {
+                status: terminal ? 'error' : 'pending',
+                retries: nextRetries,
+                lastError: message,
+                nextRetryAt: terminal ? undefined : retryAt,
+                attemptStartedAt: undefined,
+              });
+              if (!terminal) {
+                earliestFutureRetry =
+                  earliestFutureRetry === null ? retryAt : Math.min(earliestFutureRetry, retryAt);
+              }
+              if (mut.entityType === 'issue' && terminal) {
+                await db.issues.update(mut.entityKey, { syncStatus: 'error', lastSyncError: message });
+              }
+              this.emit({ lastError: message });
             }
           }
-          await db.mutations.delete(mut.id);
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          const nextRetries = mut.retries + 1;
-          const isAuthErr =
-            (err instanceof GitHubApiError && (err.status === 401 || err.status === 403 || err.status === 404)) ||
-            (err instanceof GitHubGraphqlError &&
-              (err.code === 'UNAUTHORIZED' || err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES'));
-          await db.mutations.update(mut.id, {
-            status: isAuthErr || nextRetries >= 4 ? 'error' : 'pending',
-            retries: nextRetries,
-            lastError: message,
-            nextRetryAt: Date.now() + Math.min(60_000, 1500 * Math.pow(2, nextRetries)),
-          });
-          if (mut.entityType === 'issue') {
-            await db.issues.update(mut.entityKey, { syncStatus: 'error', lastSyncError: message });
+        } finally {
+          this.emit({ isFlushing: false });
+          if (earliestFutureRetry) {
+            this.scheduleRetryTimer(earliestFutureRetry);
           }
-          this.emit({ lastError: message });
         }
-      }
-    } finally {
-      this.emit({ isFlushing: false });
-    }
+      },
+      { ifAvailable: true }
+    );
   }
 
   private async remapTempIssueRecords(
@@ -1662,26 +1972,68 @@ class SyncEngine {
           milestone: (mut.payload.milestone as number | null) ?? null,
         });
         const mapped = mapRawIssue(raw, repo.fullName, existingLocal);
+        mapped.ackedAt = Date.now();
+        // Commit canonical issue immediately so downstream step failures NEVER duplicate the issue!
+        await this.remapTempIssueRecords(tempId, mapped, mut.id);
+
         if (mut.payload.state === 'closed') {
-          await githubApi.updateIssue(owner, name, mapped.number, token, {
-            state: 'closed',
-            state_reason: (mut.payload.state_reason as IssueStateReason) ?? 'completed',
-          });
-          mapped.state = 'closed';
-          mapped.state_reason = (mut.payload.state_reason as IssueStateReason) ?? 'completed';
+          try {
+            await githubApi.updateIssue(owner, name, mapped.number, token, {
+              state: 'closed',
+              state_reason: (mut.payload.state_reason as IssueStateReason) ?? 'completed',
+            });
+            await db.issues.update(mapped.id, {
+              state: 'closed',
+              state_reason: (mut.payload.state_reason as IssueStateReason) ?? 'completed',
+              ackedAt: Date.now(),
+            });
+          } catch {
+            // Queue follow-up close without duplicating creation
+            await this.enqueueMutation({
+              repoFullName: repo.fullName,
+              entityType: 'issue',
+              entityKey: mapped.id,
+              op: 'update_issue',
+              payload: {
+                issueNumber: mapped.number,
+                state: 'closed',
+                state_reason: (mut.payload.state_reason as IssueStateReason) ?? 'completed',
+              },
+              description: `Close #${mapped.number}`,
+            });
+          }
         }
-        // Attach to parent if this was created as a sub-issue
+
+        // Attach to parent if this was created as a sub-issue (separate failure-isolated step)
         const parentKey = mut.payload.parentIssueKey as string | null | undefined;
         if (parentKey && mapped.githubId) {
           const parent = await db.issues.get(parentKey);
           if (parent && parent.number > 0) {
-            const [pOwner, pRepo] = parent.repoFullName.split('/');
-            await githubApi.addSubIssue(pOwner, pRepo, parent.number, mapped.githubId, token);
-            mapped.parentIssueKey = parent.id;
-            mapped.parentIssueNumber = parent.number;
+            try {
+              const [pOwner, pRepo] = parent.repoFullName.split('/');
+              await githubApi.addSubIssue(pOwner, pRepo, parent.number, mapped.githubId, token);
+              await db.issues.update(mapped.id, {
+                parentIssueKey: parent.id,
+                parentIssueNumber: parent.number,
+              });
+            } catch {
+              await this.enqueueMutation({
+                repoFullName: parent.repoFullName,
+                entityType: 'sub_issue',
+                entityKey: `${parent.id}->${mapped.id}`,
+                op: 'add_sub_issue',
+                payload: {
+                  parentIssueKey: parent.id,
+                  parentIssueNumber: parent.number,
+                  childIssueKey: mapped.id,
+                  childGithubId: mapped.githubId,
+                },
+                affectedKeys: [parent.id, mapped.id],
+                description: `Link #${mapped.number} as sub-issue of #${parent.number}`,
+              });
+            }
           }
         }
-        await this.remapTempIssueRecords(tempId, mapped, mut.id);
         break;
       }
 
@@ -1721,7 +2073,15 @@ class SyncEngine {
         void _ignored;
         const raw = await githubApi.updateIssue(owner, name, issueNumber, token, patch);
         const existing = await db.issues.get(mut.entityKey);
-        await db.issues.put(mapRawIssue(raw, repo.fullName, existing));
+        const mapped = mapRawIssue(raw, repo.fullName, existing);
+        mapped.ackedAt = Date.now();
+        // Preserve any newer pending edits that arrived while this PATCH was in flight
+        const newerMuts = await db.mutations
+          .where('entityKey')
+          .equals(mut.entityKey)
+          .filter((m) => m.id !== mut.id)
+          .toArray();
+        await db.issues.put(overlayPendingMutations(mapped, newerMuts));
         break;
       }
 
@@ -1880,7 +2240,7 @@ class SyncEngine {
 
   async retryMutation(mutationId: string): Promise<void> {
     await db.mutations.update(mutationId, { status: 'pending', nextRetryAt: 0, lastError: undefined });
-    void this.flushMutations();
+    await this.flushMutations();
   }
 
   async discardMutation(mutationId: string): Promise<void> {
@@ -1987,7 +2347,17 @@ class SyncEngine {
   async removeRepository(fullName: string): Promise<void> {
     await db.transaction(
       'rw',
-      [db.repos, db.issues, db.comments, db.timeline, db.labels, db.milestones, db.collaborators, db.mutations],
+      [
+        db.repos,
+        db.issues,
+        db.comments,
+        db.timeline,
+        db.labels,
+        db.milestones,
+        db.collaborators,
+        db.mutations,
+        db.httpCache,
+      ],
       async () => {
         await db.repos.delete(fullName);
         await db.issues.where('repoFullName').equals(fullName).delete();
@@ -1997,11 +2367,379 @@ class SyncEngine {
         await db.milestones.where('repoFullName').equals(fullName).delete();
         await db.collaborators.where('repoFullName').equals(fullName).delete();
         await db.mutations.where('repoFullName').equals(fullName).delete();
+        await db.httpCache.where('repoFullName').equals(fullName).delete();
       }
     );
+    this.repoHeartbeatCache.delete(fullName);
     const settings = await getSettings();
     if (settings.activeRepo === fullName) {
       await updateSettings({ activeRepo: 'all' });
+    }
+  }
+
+  /**
+   * 0-cost stable-URL ETag head probe for a repository (304 Not Modified = 0 primary quota).
+   * Automatically triggers ascending catch-up if >1 page of issues changed between polls.
+   */
+  async pollRepoHead(
+    fullName: string,
+    options: { background?: boolean; signal?: AbortSignal } = {}
+  ): Promise<{ changed: boolean; notModified: boolean }> {
+    if (this.repoPollInFlight.has(fullName)) return { changed: false, notModified: false };
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { changed: false, notModified: false };
+    }
+    const repo = await db.repos.get(fullName);
+    if (!repo || repo.isDemo) return { changed: false, notModified: false };
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (options.background && !requestGovernor.canRunBackgroundPoll('core', Boolean(token))) {
+      return { changed: false, notModified: false };
+    }
+
+    this.repoPollInFlight.add(fullName);
+    if (options.background) this.emit({ isBackgroundSyncing: true });
+
+    try {
+      const actorId = settings.viewer?.id ?? null;
+      const canonicalUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues?state=all&sort=updated&direction=desc&per_page=50`;
+      const cacheKey = makeHttpCacheKey(actorId, canonicalUrl);
+      const cached = await db.httpCache.get(cacheKey);
+
+      const head = await githubApi.fetchIssuesHead(repo.owner, repo.name, token, {
+        etag: cached?.etag,
+        lastModified: cached?.lastModified,
+        perPage: 50,
+        signal: options.signal,
+      });
+
+      const checkedAt = Date.now();
+      this.emit({ lastCheckedAt: checkedAt });
+
+      if (head.notModified) {
+        await db.transaction('rw', [db.repos, db.httpCache], async () => {
+          const curRepo = await db.repos.get(fullName);
+          if (curRepo) {
+            await db.repos.update(fullName, {
+              cacheHits304: (curRepo.cacheHits304 ?? 0) + 1,
+            });
+          }
+          if (cached) {
+            await db.httpCache.update(cacheKey, { checkedAt });
+          }
+        });
+        return { changed: false, notModified: true };
+      }
+
+      const prevWatermark = cached?.watermark;
+      let highestWatermark = head.newestRawUpdatedAt ?? prevWatermark;
+
+      // Apply first page atomically with field-level outbox rebase
+      const applied = await applyRemoteIssuesTransactional({
+        repoFullName: fullName,
+        rawIssues: head.issues,
+        actorId,
+        startedAt: head.startedAt,
+        cacheEntry: {
+          key: cacheKey,
+          scope: 'repo_issues',
+          repoFullName: fullName,
+          url: canonicalUrl,
+          etag: head.etag,
+          lastModified: head.lastModified,
+          watermark: highestWatermark,
+          checkedAt,
+          changedAt: checkedAt,
+        },
+      });
+
+      const allChangedIds = [...applied.changedIssueIds];
+
+      // Multi-page catch-up if >=50 items changed and oldest row on page 1 is still >= prevWatermark
+      if (
+        !applied.aborted &&
+        prevWatermark &&
+        head.rawCount >= 50 &&
+        head.oldestRawUpdatedAt &&
+        head.oldestRawUpdatedAt >= prevWatermark
+      ) {
+        const overlapMs = Math.max(0, Date.parse(prevWatermark) - 120_000);
+        const overlapSince = new Date(overlapMs).toISOString();
+        const catchUp = await githubApi.fetchIssuesCatchUp(repo.owner, repo.name, token, {
+          since: overlapSince,
+          maxPages: 5,
+          signal: options.signal,
+        });
+        if (catchUp.highestUpdatedAt && (!highestWatermark || catchUp.highestUpdatedAt > highestWatermark)) {
+          highestWatermark = catchUp.highestUpdatedAt;
+        }
+        const catchApplied = await applyRemoteIssuesTransactional({
+          repoFullName: fullName,
+          rawIssues: catchUp.issues,
+          actorId,
+          startedAt: catchUp.startedAt,
+          cacheEntry: catchUp.complete
+            ? {
+                key: cacheKey,
+                scope: 'repo_issues',
+                repoFullName: fullName,
+                url: canonicalUrl,
+                etag: head.etag,
+                lastModified: head.lastModified,
+                watermark: highestWatermark,
+                checkedAt: Date.now(),
+                changedAt: Date.now(),
+              }
+            : null,
+        });
+        allChangedIds.push(...catchApplied.changedIssueIds);
+      }
+
+      if (!applied.aborted) {
+        await db.repos.update(fullName, {
+          lastSyncedAt: highestWatermark ?? new Date().toISOString(),
+        });
+      }
+
+      if (allChangedIds.length > 0) {
+        this.emitRemoteUpdate(Array.from(new Set(allChangedIds)));
+        return { changed: true, notModified: false };
+      }
+      return { changed: false, notModified: false };
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.isRateLimit) {
+        this.emit({ pausedUntil: requestGovernor.getPausedUntil('core') });
+      }
+      return { changed: false, notModified: false };
+    } finally {
+      this.repoPollInFlight.delete(fullName);
+      if (options.background) this.emit({ isBackgroundSyncing: false });
+    }
+  }
+
+  /**
+   * Live 0-cost ETag watch for the currently open issue:
+   * - Conditionally polls `/issues/{n}` (304 = 0 quota)
+   * - On 200 (or force), refreshes tail timeline (which includes comments!) + sub-issues if summary changed
+   */
+  async pollOpenIssue(
+    issueId: string,
+    options: { force?: boolean; signal?: AbortSignal } = {}
+  ): Promise<{ changed: boolean }> {
+    if (this.issuePollInFlight.has(issueId)) return { changed: false };
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { changed: false };
+    }
+    const issue = await db.issues.get(issueId);
+    if (!issue || issue.number <= 0) return { changed: false };
+    const repo = await db.repos.get(issue.repoFullName);
+    if (!repo || repo.isDemo) return { changed: false };
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!options.force && !requestGovernor.canRunBackgroundPoll('core', Boolean(token))) {
+      return { changed: false };
+    }
+
+    this.issuePollInFlight.add(issueId);
+    try {
+      const actorId = settings.viewer?.id ?? null;
+      const issueUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/${issue.number}`;
+      const issueCacheKey = makeHttpCacheKey(actorId, issueUrl);
+      const cachedIssue = options.force ? undefined : await db.httpCache.get(issueCacheKey);
+
+      const res = await githubApi.getIssueConditional(repo.owner, repo.name, issue.number, token, {
+        etag: cachedIssue?.etag,
+        lastModified: cachedIssue?.lastModified,
+        signal: options.signal,
+      });
+
+      const now = Date.now();
+      this.emit({ lastCheckedAt: now });
+
+      if (res.notModified && !options.force) {
+        await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+        if (cachedIssue) await db.httpCache.update(issueCacheKey, { checkedAt: now });
+        return { changed: false };
+      }
+
+      if (!res.issue) return { changed: false };
+
+      const prevCommentsCount = issue.commentsCount;
+      const prevSubTotal = issue.subIssuesSummary?.total ?? 0;
+      const prevSubDone = issue.subIssuesSummary?.completed ?? 0;
+
+      const applied = await applyRemoteIssuesTransactional({
+        repoFullName: repo.fullName,
+        rawIssues: [res.issue],
+        actorId,
+        startedAt: res.startedAt,
+        cacheEntry: {
+          key: issueCacheKey,
+          scope: 'issue',
+          repoFullName: repo.fullName,
+          url: issueUrl,
+          etag: res.etag,
+          lastModified: res.lastModified,
+          checkedAt: now,
+          changedAt: now,
+        },
+      });
+
+      if (applied.aborted) return { changed: false };
+
+      // Fetch tail timeline (includes `commented` events + status/label/ref events in 1 request!)
+      const tlBaseUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/${issue.number}/timeline`;
+      const tlCacheKey = makeHttpCacheKey(actorId, tlBaseUrl);
+      const cachedTl = options.force ? undefined : await db.httpCache.get(tlCacheKey);
+      const tlPage = cachedTl?.lastPage ?? 1;
+
+      const tlRes = await githubApi
+        .listTimelineConditional(repo.owner, repo.name, issue.number, token, {
+          etag: cachedTl?.etag,
+          page: tlPage,
+          maxPages: 4,
+          signal: options.signal,
+        })
+        .catch(() => null);
+
+      const newCommentIds: string[] = [];
+
+      if (tlRes && !tlRes.notModified) {
+        const actRes = await reconcileIssueActivityTransactional({
+          repoFullName: repo.fullName,
+          issueKey: issueId,
+          issueNumber: issue.number,
+          actorId,
+          rawTimeline: tlRes.events,
+          cacheEntries: [
+            {
+              key: tlCacheKey,
+              scope: 'timeline',
+              repoFullName: repo.fullName,
+              url: tlBaseUrl,
+              etag: tlRes.etag,
+              lastPage: tlRes.lastPage,
+              checkedAt: Date.now(),
+              changedAt: Date.now(),
+            },
+          ],
+        });
+        newCommentIds.push(...actRes.newCommentIds);
+      }
+
+      // If comment count dropped (deletion) or multi-page comments had edits, reconcile comments directly
+      const updatedIssue = await db.issues.get(issueId);
+      const newCount = updatedIssue?.commentsCount ?? prevCommentsCount;
+      if (newCount < prevCommentsCount || (!tlRes && newCount !== prevCommentsCount)) {
+        const cRes = await githubApi
+          .listCommentsConditional(repo.owner, repo.name, issue.number, token, {
+            page: 1,
+            maxPages: 5,
+            signal: options.signal,
+          })
+          .catch(() => null);
+        if (cRes && !cRes.notModified) {
+          const cRec = await reconcileIssueActivityTransactional({
+            repoFullName: repo.fullName,
+            issueKey: issueId,
+            issueNumber: issue.number,
+            actorId,
+            rawComments: cRes.comments,
+            commentsComplete: cRes.complete,
+          });
+          newCommentIds.push(...cRec.newCommentIds);
+        }
+      }
+
+      // Refresh sub-issues immediately if summary changed
+      const newSubTotal = updatedIssue?.subIssuesSummary?.total ?? 0;
+      const newSubDone = updatedIssue?.subIssuesSummary?.completed ?? 0;
+      if (newSubTotal !== prevSubTotal || newSubDone !== prevSubDone) {
+        await this.prefetchSubIssues(issueId, true);
+      }
+
+      // 1-point GraphQL project status refresh when the open issue changed or on explicit open
+      if (
+        updatedIssue?.nodeId &&
+        token &&
+        (applied.changedCount > 0 || options.force) &&
+        requestGovernor.canRunBackgroundPoll('graphql', true)
+      ) {
+        const projRes = await githubGraphql
+          .fetchIssueProjectItems(
+            updatedIssue.nodeId,
+            issueId,
+            repo.fullName,
+            updatedIssue.number,
+            token,
+            options.signal
+          )
+          .catch(() => null);
+        if (projRes && projRes.items.length > 0) {
+          const pendingProjItemIds = new Set(
+            (await db.mutations.filter((m) => m.entityType === 'project_item').toArray()).map(
+              (m) => m.entityKey
+            )
+          );
+          await db.transaction('rw', [db.projectItems, db.settings], async () => {
+            const cur = await db.settings.get('singleton');
+            if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
+            const toPut = projRes.items.filter((pi) => !pendingProjItemIds.has(pi.id));
+            if (toPut.length > 0) await db.projectItems.bulkPut(toPut);
+          });
+        }
+      }
+
+      const changed = applied.changedCount > 0 || newCommentIds.length > 0;
+      if (changed) {
+        this.emitRemoteUpdate([issueId], Array.from(new Set(newCommentIds)));
+      }
+      return { changed };
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.isRateLimit) {
+        this.emit({ pausedUntil: requestGovernor.getPausedUntil('core') });
+      }
+      return { changed: false };
+    } finally {
+      this.issuePollInFlight.delete(issueId);
+    }
+  }
+
+  /**
+   * 1-point GraphQL heartbeat across all background repos (up to 50).
+   * Only repos whose latestUpdatedAt or totalCount changed get a REST head probe!
+   */
+  async pollBackgroundReposHeartbeat(
+    excludeRepos: Set<string>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token || !requestGovernor.canRunBackgroundPoll('graphql', true)) return;
+
+    const bgRepos = (await db.repos.filter((r) => !r.isDemo).toArray()).filter(
+      (r) => !excludeRepos.has(r.fullName)
+    );
+    if (bgRepos.length === 0) return;
+
+    try {
+      const results = await githubGraphql.fetchReposHeartbeat(bgRepos, token, signal);
+      for (const r of results) {
+        const prev = this.repoHeartbeatCache.get(r.fullName);
+        this.repoHeartbeatCache.set(r.fullName, {
+          totalCount: r.totalCount,
+          latestUpdatedAt: r.latestUpdatedAt,
+        });
+        if (!prev) continue;
+        if (prev.latestUpdatedAt !== r.latestUpdatedAt || prev.totalCount !== r.totalCount) {
+          await this.pollRepoHead(r.fullName, { background: true, signal });
+        }
+      }
+    } catch {
+      // Non-fatal background heartbeat failure
     }
   }
 
@@ -2027,41 +2765,44 @@ class SyncEngine {
 
       const token = await ensureFreshToken(settings.githubToken);
       const isFull = Boolean(options.full || !repo.lastFullSyncAt);
+      const actorId = settings.viewer?.id ?? null;
 
-      // 1. Parallel fetch issues (delta via since + ETag), labels (ETag), milestones (ETag)
+      if (!isFull) {
+        // Fast delta sync uses the stable-URL 0-cost ETag probe!
+        await this.pollRepoHead(fullName, { background: false });
+        return;
+      }
+
+      // Full sync: paginated issues + labels + milestones + collaborators
       const [issuesRes, labelsRes, milestonesRes] = await Promise.all([
-        githubApi.fetchIssuesPaginated(repo.owner, repo.name, token, {
-          since: isFull ? undefined : repo.lastSyncedAt,
-          etag: isFull ? undefined : repo.etagIssues,
-          maxPages: isFull ? 5 : 2,
-        }),
-        githubApi.listLabels(repo.owner, repo.name, token, isFull ? undefined : repo.etagLabels),
-        githubApi.listMilestones(repo.owner, repo.name, token, isFull ? undefined : repo.etagMilestones),
+        githubApi.fetchIssuesPaginated(repo.owner, repo.name, token, { maxPages: 5 }),
+        githubApi.listLabels(repo.owner, repo.name, token),
+        githubApi.listMilestones(repo.owner, repo.name, token),
       ]);
 
-      let hits = repo.cacheHits304 ?? 0;
-      if (issuesRes.notModified) hits += 1;
-      if (labelsRes.notModified) hits += 1;
-      if (milestonesRes.notModified) hits += 1;
-
-      if (!issuesRes.notModified && issuesRes.issues.length > 0) {
-        const pendingKeys = new Set(
-          (await db.mutations.where('repoFullName').equals(fullName).toArray()).map((m) => m.entityKey)
-        );
-        const existingMap = new Map(
-          (await db.issues.where('repoFullName').equals(fullName).toArray()).map((i) => [i.id, i])
-        );
-        const toPut: GitHubIssue[] = [];
-        for (const raw of issuesRes.issues) {
-          const key = `${fullName}#${raw.number}`;
-          // Do not overwrite issues that have pending local edits waiting to flush
-          if (pendingKeys.has(key)) continue;
-          toPut.push(mapRawIssue(raw, fullName, existingMap.get(key)));
-        }
-        if (toPut.length > 0) {
-          await db.issues.bulkPut(toPut);
+      let highestWatermark: string | undefined;
+      for (const raw of issuesRes.issues) {
+        if (typeof raw.updated_at === 'string' && (!highestWatermark || raw.updated_at > highestWatermark)) {
+          highestWatermark = raw.updated_at;
         }
       }
+
+      const canonicalUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues?state=all&sort=updated&direction=desc&per_page=50`;
+      await applyRemoteIssuesTransactional({
+        repoFullName: fullName,
+        rawIssues: issuesRes.issues,
+        actorId,
+        startedAt: Date.now(),
+        cacheEntry: {
+          key: makeHttpCacheKey(actorId, canonicalUrl),
+          scope: 'repo_issues',
+          repoFullName: fullName,
+          url: canonicalUrl,
+          watermark: highestWatermark,
+          checkedAt: Date.now(),
+          changedAt: Date.now(),
+        },
+      });
 
       if (!labelsRes.notModified) {
         const mapped = labelsRes.labels.map((l) => mapRawLabel(l, fullName));
@@ -2073,34 +2814,27 @@ class SyncEngine {
         if (mapped.length > 0) await db.milestones.bulkPut(mapped);
       }
 
-      if (isFull) {
-        try {
-          const assignees = await githubApi.listAssignees(repo.owner, repo.name, token);
-          if (assignees.length > 0) {
-            await db.collaborators.bulkPut(
-              assignees.map((user) => ({
-                id: `${fullName}::${user.login.toLowerCase()}`,
-                repoFullName: fullName,
-                user,
-              }))
-            );
-          }
-        } catch {
-          // Non-fatal on repos where assignees list requires permissions
+      try {
+        const assignees = await githubApi.listAssignees(repo.owner, repo.name, token);
+        if (assignees.length > 0) {
+          await db.collaborators.bulkPut(
+            assignees.map((user) => ({
+              id: `${fullName}::${user.login.toLowerCase()}`,
+              repoFullName: fullName,
+              user,
+            }))
+          );
         }
+      } catch {
+        // Non-fatal on repos where assignees list requires permissions
       }
 
       await db.repos.update(fullName, {
-        etagIssues: issuesRes.etag ?? repo.etagIssues,
         etagLabels: labelsRes.etag ?? repo.etagLabels,
         etagMilestones: milestonesRes.etag ?? repo.etagMilestones,
-        lastSyncedAt: now,
-        lastFullSyncAt: isFull ? now : repo.lastFullSyncAt,
-        cacheHits304: hits,
+        lastSyncedAt: highestWatermark ?? now,
+        lastFullSyncAt: now,
       });
-
-      // Pre-warm top 8 recent open issues' comments in background so opening them is 0ms!
-      void this.prewarmRepoIssues(fullName, 8);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.emit({ lastError: msg });
@@ -2109,13 +2843,48 @@ class SyncEngine {
     }
   }
 
-  async syncAllRepos(options: { full?: boolean } = {}): Promise<void> {
+  /** Refresh labels & milestones conditionally (slow 10m cadence) */
+  async syncRepoMetadata(fullName: string): Promise<void> {
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    const repo = await db.repos.get(fullName);
+    if (!repo || repo.isDemo) return;
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!requestGovernor.canRunBackgroundPoll('core', Boolean(token))) return;
+
+    try {
+      const [labelsRes, milestonesRes] = await Promise.all([
+        githubApi.listLabels(repo.owner, repo.name, token, repo.etagLabels),
+        githubApi.listMilestones(repo.owner, repo.name, token, repo.etagMilestones),
+      ]);
+      let hits = repo.cacheHits304 ?? 0;
+      if (labelsRes.notModified) hits += 1;
+      else if (labelsRes.labels.length > 0) {
+        await db.labels.bulkPut(labelsRes.labels.map((l) => mapRawLabel(l, fullName)));
+      }
+      if (milestonesRes.notModified) hits += 1;
+      else if (milestonesRes.milestones.length > 0) {
+        await db.milestones.bulkPut(milestonesRes.milestones.map((m) => mapRawMilestone(m, fullName)));
+      }
+      await db.repos.update(fullName, {
+        etagLabels: labelsRes.etag ?? repo.etagLabels,
+        etagMilestones: milestonesRes.etag ?? repo.etagMilestones,
+        cacheHits304: hits,
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async syncAllRepos(options: { full?: boolean; includeProjects?: boolean } = {}): Promise<void> {
     await this.flushMutations();
     const repos = await db.repos.toArray();
     for (const repo of repos) {
-      await this.syncRepo(repo.fullName, options);
+      await this.syncRepo(repo.fullName, { full: options.full });
     }
-    void this.syncProjects({ syncItems: true });
+    if (options.includeProjects) {
+      void this.syncProjects({ syncItems: true });
+    }
   }
 
   /** Sync GitHub Projects v2 for the authenticated user and connected repo orgs */
@@ -2221,7 +2990,11 @@ class SyncEngine {
       }
     } catch (err) {
       if (err instanceof GitHubGraphqlError) {
-        if (err.code === 'INSUFFICIENT_SCOPES' || err.code === 'FORBIDDEN') {
+        if (err.code === 'RATE_LIMITED') {
+          this.emit({
+            pausedUntil: requestGovernor.getPausedUntil('graphql'),
+          });
+        } else if (err.code === 'INSUFFICIENT_SCOPES' || err.code === 'FORBIDDEN') {
           this.emit({
             projectsAccessError: 'insufficient_scopes',
             projectsErrorMessage: err.message,
@@ -2254,17 +3027,25 @@ class SyncEngine {
 
     this.projectItemsInFlight.add(projectId);
     try {
-      const { items, issueStubs } = await githubGraphql.fetchProjectItems(projectId, token);
+      const actorId = settings.viewer?.id ?? null;
+      const { items, issueStubs, totalCount, complete, partialErrors } =
+        await githubGraphql.fetchProjectItems(projectId, token);
       const pendingItemIds = new Set(
         (await db.mutations.filter((m) => m.entityType === 'project_item').toArray()).map((m) => m.entityKey)
       );
 
-      await db.transaction('rw', [db.projectItems, db.issues, db.projects], async () => {
-        const existingItems = await db.projectItems.where('projectId').equals(projectId).toArray();
-        const freshIds = new Set(items.map((i) => i.id));
-        for (const old of existingItems) {
-          if (!freshIds.has(old.id) && !old.id.startsWith('temp-pvti') && !pendingItemIds.has(old.id)) {
-            await db.projectItems.delete(old.id);
+      await db.transaction('rw', [db.projectItems, db.issues, db.projects, db.settings], async () => {
+        const curSettings = await db.settings.get('singleton');
+        if (actorId !== null && (curSettings?.viewer?.id ?? null) !== actorId) return;
+
+        // Only prune absent project memberships on a COMPLETE, error-free scan!
+        if (complete && !partialErrors) {
+          const existingItems = await db.projectItems.where('projectId').equals(projectId).toArray();
+          const freshIds = new Set(items.map((i) => i.id));
+          for (const old of existingItems) {
+            if (!freshIds.has(old.id) && !old.id.startsWith('temp-pvti') && !pendingItemIds.has(old.id)) {
+              await db.projectItems.delete(old.id);
+            }
           }
         }
         const toPutItems = items.filter((i) => !pendingItemIds.has(i.id));
@@ -2282,18 +3063,20 @@ class SyncEngine {
         }
 
         await db.projects.update(projectId, {
-          totalItemsCount: items.length,
+          totalItemsCount: totalCount,
           lastSyncedAt: new Date().toISOString(),
         });
       });
-    } catch {
-      // Non-fatal; cached project items remain visible
+    } catch (err) {
+      if (err instanceof GitHubGraphqlError && err.code === 'RATE_LIMITED') {
+        this.emit({ pausedUntil: requestGovernor.getPausedUntil('graphql') });
+      }
     } finally {
       this.projectItemsInFlight.delete(projectId);
     }
   }
 
-  /** Lazily fetch native GitHub sub-issues for a parent issue and upsert into IndexedDB */
+  /** Lazily fetch native GitHub sub-issues with conditional ETag & complete-scan pruning */
   async prefetchSubIssues(issueId: string, force = false): Promise<void> {
     if (this.subIssuesInFlight.has(issueId)) return;
     const settings = await getSettings();
@@ -2305,44 +3088,48 @@ class SyncEngine {
     const repo = await db.repos.get(issue.repoFullName);
     if (!repo || repo.isDemo) return;
 
-    if (!force && issue.subIssuesLoadedAt && issue.subIssuesLoadedAt >= issue.updated_at) {
-      return;
-    }
-
     this.subIssuesInFlight.add(issueId);
     try {
       const token = await ensureFreshToken(settings.githubToken);
-      const rawChildren = await githubApi.listSubIssues(repo.owner, repo.name, issue.number, token);
-      const pendingKeys = new Set(
-        (await db.mutations.toArray()).map((m) => m.entityKey)
-      );
+      const actorId = settings.viewer?.id ?? null;
+      const subUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/${issue.number}/sub_issues?per_page=100`;
+      const cacheKey = makeHttpCacheKey(actorId, subUrl);
+      const cached = force ? undefined : await db.httpCache.get(cacheKey);
 
-      const now = new Date().toISOString();
-      const mappedChildren: GitHubIssue[] = [];
-      for (const raw of rawChildren) {
-        // Resolve child's repoFullName (supports cross-repo sub-issues too!)
-        let childRepo = issue.repoFullName;
-        if (typeof raw.repository_url === 'string') {
-          const m = raw.repository_url.match(/\/repos\/([^/]+\/[^/]+)$/);
-          if (m) childRepo = m[1];
-        }
-        const childKey = `${childRepo}#${raw.number}`;
-        const existing = await db.issues.get(childKey);
-        if (pendingKeys.has(childKey)) continue;
-        const mapped = mapRawIssue(raw, childRepo, existing);
-        mapped.parentIssueKey = issue.id;
-        mapped.parentIssueNumber = issue.number;
-        mappedChildren.push(mapped);
-      }
-
-      await db.transaction('rw', db.issues, async () => {
-        if (mappedChildren.length > 0) {
-          await db.issues.bulkPut(mappedChildren);
-        }
-        await db.issues.update(issueId, { subIssuesLoadedAt: now });
+      const res = await githubApi.listSubIssuesConditional(repo.owner, repo.name, issue.number, token, {
+        etag: cached?.etag,
+        maxPages: 5,
       });
 
-      await this.adjustParentSummaryLocal(issueId, { exactFromCache: true });
+      const now = Date.now();
+      if (res.notModified) {
+        if (cached) await db.httpCache.update(cacheKey, { checkedAt: now });
+        await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+        return;
+      }
+
+      const rec = await reconcileSubIssuesTransactional({
+        parentIssueKey: issue.id,
+        parentIssueNumber: issue.number,
+        parentRepoFullName: issue.repoFullName,
+        rawChildren: res.items,
+        complete: res.complete,
+        actorId,
+        cacheEntry: res.complete
+          ? {
+              key: cacheKey,
+              scope: 'sub_issues',
+              repoFullName: repo.fullName,
+              url: subUrl,
+              etag: res.etag,
+              checkedAt: now,
+              changedAt: now,
+            }
+          : null,
+      });
+      if (rec.changed) {
+        this.emitRemoteUpdate([issue.id]);
+      }
     } catch {
       // Silent prefetch failure — user still sees cached sub-issues
     } finally {
@@ -2350,23 +3137,7 @@ class SyncEngine {
     }
   }
 
-  /** Background pre-warming of comments & timeline so issue navigation is instant */
-  async prewarmRepoIssues(fullName: string, limit = 6): Promise<void> {
-    const repo = await db.repos.get(fullName);
-    if (!repo || repo.isDemo) return;
-    const recent = await db.issues
-      .where('repoFullName')
-      .equals(fullName)
-      .filter((i) => i.number > 0 && (!i.commentsLoadedAt || i.commentsLoadedAt < i.updated_at))
-      .limit(limit)
-      .toArray();
-
-    for (const issue of recent) {
-      await this.prefetchIssueDetails(issue.id);
-    }
-  }
-
-  /** Hover / focus / open prefetch: loads comments & timeline into IndexedDB silently */
+  /** Hover / focus / open prefetch: conditionally loads timeline (with comments) & sub-issues */
   async prefetchIssueDetails(issueId: string, force = false): Promise<void> {
     if (this.prefetchedInFlight.has(issueId)) return;
     const settings = await getSettings();
@@ -2385,25 +3156,59 @@ class SyncEngine {
     this.prefetchedInFlight.add(issueId);
     try {
       const token = await ensureFreshToken(settings.githubToken);
-      const [rawComments, rawTimeline] = await Promise.all([
-        githubApi.listComments(repo.owner, repo.name, issue.number, token),
-        githubApi.listTimeline(repo.owner, repo.name, issue.number, token).catch(() => []),
-      ]);
+      const actorId = settings.viewer?.id ?? null;
 
-      const mappedComments = rawComments.map((c) => mapRawComment(c, repo.fullName, issue.number));
-      const mappedTimeline = rawTimeline
-        .map((ev, idx) => mapRawTimelineEvent(ev, repo.fullName, issueId, idx))
-        .filter((e): e is NonNullable<typeof e> => e !== null);
+      const tlBaseUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/${issue.number}/timeline`;
+      const tlCacheKey = makeHttpCacheKey(actorId, tlBaseUrl);
+      const cachedTl = force ? undefined : await db.httpCache.get(tlCacheKey);
 
-      const now = new Date().toISOString();
-      await db.transaction('rw', [db.comments, db.timeline, db.issues], async () => {
-        if (mappedComments.length > 0) await db.comments.bulkPut(mappedComments);
-        if (mappedTimeline.length > 0) await db.timeline.bulkPut(mappedTimeline);
-        await db.issues.update(issueId, {
-          commentsLoadedAt: now,
-          timelineLoadedAt: now,
+      const tlRes = await githubApi
+        .listTimelineConditional(repo.owner, repo.name, issue.number, token, {
+          etag: cachedTl?.etag,
+          page: cachedTl?.lastPage ?? 1,
+          maxPages: 4,
+        })
+        .catch(() => null);
+
+      if (tlRes && !tlRes.notModified) {
+        await reconcileIssueActivityTransactional({
+          repoFullName: repo.fullName,
+          issueKey: issueId,
+          issueNumber: issue.number,
+          actorId,
+          rawTimeline: tlRes.events,
+          cacheEntries: [
+            {
+              key: tlCacheKey,
+              scope: 'timeline',
+              repoFullName: repo.fullName,
+              url: tlBaseUrl,
+              etag: tlRes.etag,
+              lastPage: tlRes.lastPage,
+              checkedAt: Date.now(),
+              changedAt: Date.now(),
+            },
+          ],
         });
-      });
+      } else if (!tlRes) {
+        // Fallback if timeline fails: still load comments cleanly without marking timeline fresh
+        const cRes = await githubApi
+          .listCommentsConditional(repo.owner, repo.name, issue.number, token, {
+            page: 1,
+            maxPages: 5,
+          })
+          .catch(() => null);
+        if (cRes && !cRes.notModified) {
+          await reconcileIssueActivityTransactional({
+            repoFullName: repo.fullName,
+            issueKey: issueId,
+            issueNumber: issue.number,
+            actorId,
+            rawComments: cRes.comments,
+            commentsComplete: cRes.complete,
+          });
+        }
+      }
 
       if ((issue.subIssuesSummary?.total ?? 0) > 0) {
         void this.prefetchSubIssues(issueId, force);
@@ -2415,30 +3220,332 @@ class SyncEngine {
     }
   }
 
+  // ==================== SMART ADAPTIVE SCHEDULER & CROSS-TAB LEADER ====================
+
+  private makeJobDueNow(jobKey: string) {
+    this.jobNextDue.set(jobKey, 0);
+    if (this.bgRunning && this.coordinator?.isLeader()) {
+      this.rescheduleSoon(250);
+    }
+  }
+
+  private rescheduleSoon(delayMs: number) {
+    if (!this.bgRunning) return;
+    if (this.schedulerTimer) clearTimeout(this.schedulerTimer);
+    this.schedulerTimer = setTimeout(() => {
+      this.schedulerTimer = null;
+      void this.runSchedulerTick();
+    }, delayMs);
+  }
+
+  private async runSchedulerTick(): Promise<void> {
+    if (!this.bgRunning) return;
+    const settings = await getSettings();
+    const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+    const merged = this.coordinator?.getMergedInterests() ?? {
+      anyVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+      hotRepos: [],
+      openIssueIds: [],
+      openProjectIds: [],
+      latestInputAt: this.lastUserInputAt,
+    };
+
+    const now = Date.now();
+    const mode = computeSyncMode({
+      online,
+      offlineMode: settings.offlineMode,
+      anyVisible: merged.anyVisible,
+      lastInputAt: Math.max(this.lastUserInputAt, merged.latestInputAt),
+      lastRemoteChangeAt: this.state.lastRemoteChangeAt,
+      lastLocalWriteAt: this.lastLocalWriteAt,
+      burstBudgetExhausted: this.burstCap.isExhausted(now),
+      now,
+    });
+    this.burstCap.onModeObserved(mode, now);
+
+    const pausedCore = requestGovernor.getPausedUntil('core', now);
+    const pausedGql = requestGovernor.getPausedUntil('graphql', now);
+    const pausedUntil = pausedCore || pausedGql ? Math.max(pausedCore ?? 0, pausedGql ?? 0) : null;
+
+    if (mode !== this.state.mode || pausedUntil !== this.state.pausedUntil) {
+      this.emit({ mode, pausedUntil });
+    }
+
+    // Followers do not run polling jobs; they wait passively for leader handoff or Dexie updates
+    if (!this.coordinator?.isLeader()) {
+      this.rescheduleSoon(5_000);
+      return;
+    }
+
+    if (mode === 'offline' || mode === 'hidden') {
+      return; // Re-awakened by visibilitychange / online / interest events
+    }
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) {
+      // Signed-out sessions (60/hr): do not run aggressive background polling
+      this.rescheduleSoon(60_000);
+      return;
+    }
+
+    const repos = await db.repos.filter((r) => !r.isDemo).toArray();
+    if (repos.length === 0) {
+      this.rescheduleSoon(15_000);
+      return;
+    }
+
+    const hotRepoSet = new Set(merged.hotRepos);
+    if (hotRepoSet.size === 0 && repos.length > 0) {
+      hotRepoSet.add(repos[0].fullName);
+    }
+
+    const stretchCore = requestGovernor.getStretchFactor('core', now);
+    const stretchGql = requestGovernor.getStretchFactor('graphql', now);
+    const floorCore = requestGovernor.getPollIntervalFloorMs('core');
+
+    const scheduleJob = (key: string, kind: PollJobKind, resource: 'core' | 'graphql') => {
+      const nextMs = computeNextIntervalMs(kind, mode, {
+        stretchFactor: resource === 'core' ? stretchCore : stretchGql,
+        pollIntervalFloorMs: resource === 'core' ? floorCore : 0,
+      });
+      if (nextMs !== null) {
+        this.jobNextDue.set(key, Date.now() + nextMs);
+      }
+    };
+
+    // Build due jobs in priority order
+    const jobs: { key: string; kind: PollJobKind; resource: 'core' | 'graphql'; run: () => Promise<void> }[] = [];
+
+    for (const issueId of merged.openIssueIds) {
+      const k = `open_issue:${issueId}`;
+      jobs.push({
+        key: k,
+        kind: 'open_issue',
+        resource: 'core',
+        run: async () => {
+          await this.pollOpenIssue(issueId, { signal: this.bgAbortController?.signal });
+        },
+      });
+      const subK = `open_issue_subissues:${issueId}`;
+      jobs.push({
+        key: subK,
+        kind: 'open_issue_subissues',
+        resource: 'core',
+        run: async () => {
+          await this.prefetchSubIssues(issueId, false);
+        },
+      });
+    }
+
+    for (const fullName of hotRepoSet) {
+      const k = `hot_repo:${fullName}`;
+      jobs.push({
+        key: k,
+        kind: 'hot_repo',
+        resource: 'core',
+        run: async () => {
+          await this.pollRepoHead(fullName, {
+            background: true,
+            signal: this.bgAbortController?.signal,
+          });
+        },
+      });
+    }
+
+    for (const projectId of merged.openProjectIds) {
+      const k = `open_project:${projectId}`;
+      jobs.push({
+        key: k,
+        kind: 'open_project',
+        resource: 'graphql',
+        run: async () => {
+          if (requestGovernor.canRunBackgroundPoll('graphql', true)) {
+            await this.syncProjectItems(projectId);
+          }
+        },
+      });
+    }
+
+    if (repos.length > hotRepoSet.size) {
+      jobs.push({
+        key: 'bg_repos_heartbeat',
+        kind: 'bg_repos_heartbeat',
+        resource: 'graphql',
+        run: async () => {
+          await this.pollBackgroundReposHeartbeat(hotRepoSet, this.bgAbortController?.signal);
+        },
+      });
+    }
+
+    for (const r of repos) {
+      jobs.push({
+        key: `labels_milestones:${r.fullName}`,
+        kind: 'labels_milestones',
+        resource: 'core',
+        run: async () => {
+          await this.syncRepoMetadata(r.fullName);
+        },
+      });
+    }
+
+    // Seed initial due times for newly observed jobs (with stagger)
+    for (const job of jobs) {
+      if (!this.jobNextDue.has(job.key)) {
+        const initialDelay =
+          job.kind === 'labels_milestones' || job.kind === 'projects_discovery'
+            ? 300_000
+            : job.kind === 'open_issue_subissues'
+              ? 30_000
+              : 1_500;
+        this.jobNextDue.set(job.key, now + initialDelay);
+      }
+    }
+
+    // Execute up to 2 due jobs per turn so UI & governor stay smooth
+    let executed = 0;
+    for (const job of jobs) {
+      if (executed >= 2 || !this.bgRunning) break;
+      const due = this.jobNextDue.get(job.key) ?? 0;
+      if (due <= Date.now()) {
+        if (!requestGovernor.canRunBackgroundPoll(job.resource, true)) {
+          scheduleJob(job.key, job.kind, job.resource);
+          continue;
+        }
+        scheduleJob(job.key, job.kind, job.resource);
+        executed += 1;
+        await job.run();
+      }
+    }
+
+    // Compute exact delay until the next earliest job
+    const afterNow = Date.now();
+    let earliest = afterNow + 15_000;
+    for (const job of jobs) {
+      const due = this.jobNextDue.get(job.key);
+      if (due !== undefined && due < earliest) earliest = due;
+    }
+    const nextDelay = Math.max(1_000, Math.min(60_000, earliest - afterNow));
+    this.rescheduleSoon(nextDelay);
+  }
+
   startBackgroundSync(): () => void {
-    const onOnline = () => {
-      void this.flushMutations();
-      void this.syncAllRepos();
+    this.bgRunning = true;
+    this.bgAbortController = new AbortController();
+    void requestGovernor.hydrate();
+
+    const unsubPause = requestGovernor.onPause((scope, until) => {
+      this.coordinator?.post({ t: 'pause', scope, until });
+      this.emit({ pausedUntil: until });
+    });
+
+    this.coordinator = new SyncCoordinator({
+      onLeaderChange: (isLeader) => {
+        this.emit({ isLeader });
+        if (isLeader) {
+          this.rescheduleSoon(400);
+        }
+      },
+      onMessage: (msg) => {
+        if (msg.t === 'pause') {
+          requestGovernor.applyExternalPause(msg.scope, msg.until);
+          this.emit({ pausedUntil: msg.until });
+        } else if (msg.t === 'beat') {
+          if (!this.coordinator?.isLeader()) {
+            this.emit({ mode: msg.mode, pausedUntil: msg.pausedUntil });
+          }
+        } else if (msg.t === 'poke' && this.coordinator?.isLeader()) {
+          if (msg.target === 'outbox') {
+            void this.flushMutations();
+          } else if (msg.target === 'issue' && msg.key) {
+            this.makeJobDueNow(`open_issue:${msg.key}`);
+          } else if (msg.target === 'project' && msg.key) {
+            this.makeJobDueNow(`open_project:${msg.key}`);
+          } else {
+            this.rescheduleSoon(300);
+          }
+        } else if (msg.t === 'remap') {
+          if (msg.kind === 'issue') {
+            for (const l of this.remapListeners) l(msg.oldId, msg.newId);
+          } else {
+            for (const l of this.projectRemapListeners) l(msg.oldId, msg.newId);
+          }
+        }
+      },
+      getStatusForBeat: () => ({
+        mode: this.state.mode,
+        pausedUntil: this.state.pausedUntil,
+      }),
+    });
+
+    const stopCoord = this.coordinator.start();
+
+    const triggerDebouncedWake = () => {
+      if (this.focusDebounceTimer) clearTimeout(this.focusDebounceTimer);
+      this.focusDebounceTimer = setTimeout(() => {
+        this.focusDebounceTimer = null;
+        this.lastUserInputAt = Date.now();
+        this.coordinator?.updateLocalInterest({
+          visible: document.visibilityState === 'visible',
+          lastInputAt: this.lastUserInputAt,
+        });
+        if (document.visibilityState === 'visible') {
+          void this.flushMutations();
+          // Make foreground jobs due immediately instead of slamming syncAllRepos()
+          for (const key of this.jobNextDue.keys()) {
+            if (key.startsWith('open_issue:') || key.startsWith('hot_repo:')) {
+              this.jobNextDue.set(key, 0);
+            }
+          }
+          this.rescheduleSoon(200);
+        }
+      }, 1_500);
     };
-    const onFocus = () => {
-      void this.syncAllRepos();
+
+    const onVisibility = () => {
+      const visible = document.visibilityState === 'visible';
+      this.coordinator?.updateLocalInterest({ visible });
+      if (visible) {
+        triggerDebouncedWake();
+      } else {
+        this.rescheduleSoon(200);
+      }
     };
+    const onOnline = () => triggerDebouncedWake();
+    const onFocus = () => triggerDebouncedWake();
+    const onUserInput = () => this.notifyUserActivity();
+
     window.addEventListener('online', onOnline);
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pointerdown', onUserInput, { passive: true });
+    window.addEventListener('keydown', onUserInput, { passive: true });
 
-    this.pollTimer = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void this.syncAllRepos();
-      }
-    }, 30_000);
+    this.rescheduleSoon(1_000);
 
     return () => {
+      this.bgRunning = false;
+      this.bgAbortController?.abort();
+      this.bgAbortController = null;
+      if (this.schedulerTimer) {
+        clearTimeout(this.schedulerTimer);
+        this.schedulerTimer = null;
+      }
+      if (this.focusDebounceTimer) {
+        clearTimeout(this.focusDebounceTimer);
+        this.focusDebounceTimer = null;
+      }
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+      }
+      unsubPause();
+      stopCoord();
+      this.coordinator = null;
       window.removeEventListener('online', onOnline);
       window.removeEventListener('focus', onFocus);
-      if (this.pollTimer) {
-        clearInterval(this.pollTimer);
-        this.pollTimer = null;
-      }
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pointerdown', onUserInput);
+      window.removeEventListener('keydown', onUserInput);
     };
   }
 }
