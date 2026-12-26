@@ -65,6 +65,7 @@ export interface SyncRuntimeState {
   projectsAccessError: 'insufficient_scopes' | 'unauthenticated' | 'error' | null;
   projectsErrorMessage: string | null;
   mode: SyncMode;
+  livePollingEnabled: boolean;
   isLeader: boolean;
   pausedUntil: number | null;
   lastRemoteChangeAt: number;
@@ -86,6 +87,7 @@ class SyncEngine {
     projectsAccessError: null,
     projectsErrorMessage: null,
     mode: 'active',
+    livePollingEnabled: true,
     isLeader: true,
     pausedUntil: null,
     lastRemoteChangeAt: 0,
@@ -193,9 +195,33 @@ class SyncEngine {
     if (now - this.lastUserInputAt < 5_000) return;
     this.lastUserInputAt = now;
     this.coordinator?.updateLocalInterest({ lastInputAt: now });
-    if (this.state.mode === 'idle') {
+    if (this.state.mode === 'idle' && this.state.livePollingEnabled) {
       this.rescheduleSoon(500);
     }
+  }
+
+  /** Toggle background live adaptive polling on or off (persisted in IndexedDB settings) */
+  async setLivePollingEnabled(enabled: boolean): Promise<void> {
+    await updateSettings({ livePollingEnabled: enabled });
+    this.emit({ livePollingEnabled: enabled });
+    if (!enabled) {
+      if (this.schedulerTimer) {
+        clearTimeout(this.schedulerTimer);
+        this.schedulerTimer = null;
+      }
+      this.bgAbortController?.abort();
+      if (this.bgRunning) {
+        this.bgAbortController = new AbortController();
+      }
+    } else {
+      for (const key of this.jobNextDue.keys()) {
+        if (key.startsWith('open_issue:') || key.startsWith('hot_repo:') || key.startsWith('open_project:')) {
+          this.jobNextDue.set(key, 0);
+        }
+      }
+      this.rescheduleSoon(200);
+    }
+    this.coordinator?.post({ t: 'poke', target: 'hot' });
   }
 
   private emit(patch: Partial<SyncRuntimeState>) {
@@ -3241,6 +3267,7 @@ class SyncEngine {
   private async runSchedulerTick(): Promise<void> {
     if (!this.bgRunning) return;
     const settings = await getSettings();
+    const liveEnabled = settings.livePollingEnabled !== false;
     const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
     const merged = this.coordinator?.getMergedInterests() ?? {
       anyVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
@@ -3267,8 +3294,17 @@ class SyncEngine {
     const pausedGql = requestGovernor.getPausedUntil('graphql', now);
     const pausedUntil = pausedCore || pausedGql ? Math.max(pausedCore ?? 0, pausedGql ?? 0) : null;
 
-    if (mode !== this.state.mode || pausedUntil !== this.state.pausedUntil) {
-      this.emit({ mode, pausedUntil });
+    if (
+      mode !== this.state.mode ||
+      pausedUntil !== this.state.pausedUntil ||
+      liveEnabled !== this.state.livePollingEnabled
+    ) {
+      this.emit({ mode, pausedUntil, livePollingEnabled: liveEnabled });
+    }
+
+    // Respect user opt-out: do not run background polling jobs when disabled
+    if (!liveEnabled) {
+      return;
     }
 
     // Followers do not run polling jobs; they wait passively for leader handoff or Dexie updates
@@ -3490,13 +3526,16 @@ class SyncEngine {
         });
         if (document.visibilityState === 'visible') {
           void this.flushMutations();
-          // Make foreground jobs due immediately instead of slamming syncAllRepos()
-          for (const key of this.jobNextDue.keys()) {
-            if (key.startsWith('open_issue:') || key.startsWith('hot_repo:')) {
-              this.jobNextDue.set(key, 0);
+          void getSettings().then((s) => {
+            if (s.livePollingEnabled === false) return;
+            // Make foreground jobs due immediately instead of slamming syncAllRepos()
+            for (const key of this.jobNextDue.keys()) {
+              if (key.startsWith('open_issue:') || key.startsWith('hot_repo:')) {
+                this.jobNextDue.set(key, 0);
+              }
             }
-          }
-          this.rescheduleSoon(200);
+            this.rescheduleSoon(200);
+          });
         }
       }, 1_500);
     };

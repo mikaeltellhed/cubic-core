@@ -39,6 +39,7 @@ import type {
   GitHubUser,
   LockReason,
   PriorityLevel,
+  RateBudgetRecord,
 } from '../types/github';
 import { parseTaskStats, toggleTaskInMarkdown } from '../utils/markdown';
 import {
@@ -62,6 +63,7 @@ import {
   UserAvatar,
 } from './Icons';
 import { AnchoredPopover } from './AnchoredPopover';
+import { LiveSyncIndicator } from './LiveSyncIndicator';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ReactionBar } from './ReactionBar';
 import { SelectMenu } from './SelectMenu';
@@ -78,6 +80,9 @@ interface IssueDetailViewProps {
   onOpenProject?: (projectId: string) => void;
   collaborators: GitHubUser[];
   syncRuntime?: SyncRuntimeState;
+  livePollingEnabled?: boolean;
+  rateBudgets?: RateBudgetRecord[];
+  onOpenSyncSettings?: () => void;
 }
 
 const LOCK_REASONS: { value: LockReason; label: string }[] = [
@@ -99,6 +104,9 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   onOpenProject,
   collaborators,
   syncRuntime,
+  livePollingEnabled = true,
+  rateBudgets = [],
+  onOpenSyncSettings,
 }) => {
   const issue = useLiveQuery(() => db.issues.get(issueId), [issueId]);
   const parentIssue = useLiveQuery(
@@ -564,7 +572,14 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
 
         <div className="flex items-center gap-2 shrink-0">
           {syncRuntime && (
-            <LiveSyncBadge syncRuntime={syncRuntime} pulsing={livePulse} />
+            <LiveSyncIndicator
+              syncRuntime={syncRuntime}
+              livePollingEnabled={livePollingEnabled}
+              rateBudgets={rateBudgets}
+              pulsing={livePulse}
+              onSyncNow={() => void syncEngine.pollOpenIssue(issueId, { force: true })}
+              onOpenSyncSettings={onOpenSyncSettings}
+            />
           )}
           {currentIdx >= 0 && (
             <div className="flex items-center gap-1">
@@ -1823,56 +1838,6 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
         </aside>
       </div>
     </div>
-  );
-};
-
-const LiveSyncBadge: React.FC<{ syncRuntime: SyncRuntimeState; pulsing: boolean }> = ({
-  syncRuntime,
-  pulsing,
-}) => {
-  const isPaused = Boolean(syncRuntime.pausedUntil && syncRuntime.pausedUntil > Date.now());
-  const pauseMin =
-    isPaused && syncRuntime.pausedUntil
-      ? Math.max(1, Math.ceil((syncRuntime.pausedUntil - Date.now()) / 60_000))
-      : null;
-
-  if (syncRuntime.mode === 'offline') {
-    return (
-      <span
-        title="Offline — edits are queued locally"
-        className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
-      >
-        <span className="w-1.5 h-1.5 rounded-full bg-[var(--text-faint)]" />
-        <span>Offline</span>
-      </span>
-    );
-  }
-
-  if (isPaused) {
-    return (
-      <span
-        title={`GitHub rate limit cooldown — resumes in ~${pauseMin}m`}
-        className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] text-[var(--warning-fg)] bg-[var(--warning-soft)]"
-      >
-        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-        <span>Paused{pauseMin ? ` · ${pauseMin}m` : ''}</span>
-      </span>
-    );
-  }
-
-  return (
-    <span
-      title={`Live adaptive sync (${syncRuntime.mode}${syncRuntime.isLeader ? ' · leader' : ' · shared tab'})`}
-      className="inline-flex items-center gap-1.5 h-[22px] px-2 rounded-full text-[11px] text-[var(--text-muted)]"
-    >
-      <span className="relative flex h-1.5 w-1.5">
-        {pulsing && (
-          <span className="motion-reduce:hidden animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-        )}
-        <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500" />
-      </span>
-      <span className="hidden sm:inline">Live</span>
-    </span>
   );
 };
 

@@ -28,6 +28,7 @@ import type {
   GitHubProjectItem,
   GitHubUser,
   ProjectFieldDef,
+  RateBudgetRecord,
   WorkflowStatus,
 } from '../types/github';
 import { getDisplayLabels, getIssueWorkflowStatus, WORKFLOW_STATUS_META, WORKFLOW_STATUS_ORDER } from '../utils/priority';
@@ -45,6 +46,7 @@ import {
   UserAvatar,
 } from './Icons';
 import { IssueRow } from './IssueRow';
+import { LiveSyncIndicator } from './LiveSyncIndicator';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { SelectMenu } from './SelectMenu';
 
@@ -59,6 +61,9 @@ interface ProjectDetailViewProps {
   onBack: () => void;
   onOpenIssue: (issueId: string) => void;
   syncRuntime?: SyncRuntimeState;
+  livePollingEnabled?: boolean;
+  rateBudgets?: RateBudgetRecord[];
+  onOpenSyncSettings?: () => void;
   onCreateIssueInProject: (opts: {
     projectId: string;
     statusOptionId?: string | null;
@@ -135,6 +140,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   onBack,
   onOpenIssue,
   syncRuntime,
+  livePollingEnabled = true,
+  rateBudgets = [],
+  onOpenSyncSettings,
   onCreateIssueInProject,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'issues'>('issues');
@@ -443,38 +451,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {syncRuntime && (() => {
-            const isPaused = Boolean(syncRuntime.pausedUntil && syncRuntime.pausedUntil > Date.now());
-            const pauseMin =
-              isPaused && syncRuntime.pausedUntil
-                ? Math.max(1, Math.ceil((syncRuntime.pausedUntil - Date.now()) / 60_000))
-                : null;
-            if (syncRuntime.mode === 'offline') {
-              return (
-                <span className="inline-flex items-center gap-1.5 h-[22px] px-2 mr-1 rounded-full text-[11px] text-[var(--text-muted)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--text-faint)]" />
-                  <span>Offline</span>
-                </span>
-              );
-            }
-            if (isPaused) {
-              return (
-                <span className="inline-flex items-center gap-1.5 h-[22px] px-2 mr-1 rounded-full text-[11px] text-[var(--warning-fg)] bg-[var(--warning-soft)]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                  <span>Paused{pauseMin ? ` · ${pauseMin}m` : ''}</span>
-                </span>
-              );
-            }
-            return (
-              <span
-                title={`Live adaptive sync (${syncRuntime.mode})`}
-                className="inline-flex items-center gap-1.5 h-[22px] px-2 mr-1 rounded-full text-[11px] text-[var(--text-muted)]"
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                <span className="hidden sm:inline">Live</span>
-              </span>
-            );
-          })()}
+          {syncRuntime && (
+            <LiveSyncIndicator
+              syncRuntime={syncRuntime}
+              livePollingEnabled={livePollingEnabled}
+              rateBudgets={rateBudgets}
+              onSyncNow={() => void syncEngine.syncProjectItems(project.id)}
+              onOpenSyncSettings={onOpenSyncSettings}
+            />
+          )}
           <button
             type="button"
             onClick={() => {

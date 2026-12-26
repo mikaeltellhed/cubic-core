@@ -910,6 +910,9 @@ export function App() {
                 onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
                 syncRuntime={syncRuntime}
+                livePollingEnabled={settings.livePollingEnabled !== false}
+                rateBudgets={rateBudgets}
+                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
               />
             ) : nav.type === 'inbox' ? (
               <InboxView
@@ -940,6 +943,9 @@ export function App() {
                       onBack={() => handleNavigate({ type: 'projects', owner: nav.owner })}
                       onOpenIssue={(id) => setOpenIssueId(id)}
                       syncRuntime={syncRuntime}
+                      livePollingEnabled={settings.livePollingEnabled !== false}
+                      rateBudgets={rateBudgets}
+                      onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
                       onCreateIssueInProject={({
                         projectId,
                         statusOptionId,
@@ -1065,6 +1071,10 @@ export function App() {
                 }}
                 onSyncNow={() => void syncEngine.syncAllRepos({ includeProjects: true })}
                 isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
+                syncRuntime={syncRuntime}
+                livePollingEnabled={settings.livePollingEnabled !== false}
+                rateBudgets={rateBudgets}
+                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
                 searchInputRef={searchInputRef}
                 onSaveView={(name) => void handleSaveView(name)}
                 filterMenuOpen={filterMenuOpen}

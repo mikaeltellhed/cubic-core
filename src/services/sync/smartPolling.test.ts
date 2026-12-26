@@ -706,4 +706,16 @@ describe('Smart Polling — Outbox Rate-Limit Preservation, Split Creation & Par
     // Partial error response must NOT wipe PVTI_existing!
     expect(await db.projectItems.get('PVTI_existing')).toBeDefined();
   });
+
+  it('persists livePollingEnabled toggle and keeps default enabled for signed-in users', async () => {
+    expect(DEFAULT_SETTINGS.livePollingEnabled).toBe(true);
+
+    await syncEngine.setLivePollingEnabled(false);
+    expect(syncEngine.getState().livePollingEnabled).toBe(false);
+    expect((await db.settings.get('singleton'))?.livePollingEnabled).toBe(false);
+
+    await syncEngine.setLivePollingEnabled(true);
+    expect(syncEngine.getState().livePollingEnabled).toBe(true);
+    expect((await db.settings.get('singleton'))?.livePollingEnabled).toBe(true);
+  });
 });

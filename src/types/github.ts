@@ -444,6 +444,7 @@ export interface AppSettings {
   activeRepo: string | 'all';
   theme: 'dark' | 'light' | 'system';
   offlineMode: boolean;
+  livePollingEnabled?: boolean;
   syncIntervalMs: number;
   rateLimitRemaining: number | null;
   rateLimitLimit: number | null;

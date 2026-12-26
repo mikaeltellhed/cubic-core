@@ -134,6 +134,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const pausedMin = isRatePaused && syncRuntime?.pausedUntil
     ? Math.max(1, Math.ceil((syncRuntime.pausedUntil - Date.now()) / 60_000))
     : null;
+  const livePollingEnabled = settings.livePollingEnabled !== false;
   const connectedSet = new Set(repos.map((r) => r.fullName.toLowerCase()));
 
   const handleSaveToken = async (e: React.FormEvent) => {
@@ -638,35 +639,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
-                {/* Live Polling Status Banner */}
-                {syncRuntime && (
-                  <div className="px-4 py-2.5 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 flex items-center justify-between gap-3 flex-wrap text-[12px]">
-                    <div className="flex items-center gap-2">
+                {/* Live Background Polling Toggle + Status */}
+                <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 divide-y divide-[var(--border-subtle)]">
+                  <div className="px-4 py-3 flex items-center justify-between gap-4">
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="text-[13px] font-medium text-[var(--text-primary)]">
+                        Live background polling
+                      </div>
+                      <div className="text-[12px] text-[var(--text-muted)]">
+                        Automatically check GitHub with 0-cost ETag probes so teammate and agent edits appear live without exhausting your quota.
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={livePollingEnabled}
+                      aria-label="Toggle live background polling"
+                      onClick={() => void syncEngine.setLivePollingEnabled(!livePollingEnabled)}
+                      className={`relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        livePollingEnabled ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
+                      }`}
+                    >
                       <span
-                        className={`w-2 h-2 rounded-full ${
-                          syncRuntime.mode === 'offline'
-                            ? 'bg-[var(--text-faint)]'
-                            : isRatePaused
-                              ? 'bg-amber-500'
-                              : 'bg-emerald-500'
+                        className={`inline-block h-[16px] w-[16px] rounded-full bg-white shadow-sm transition-transform ${
+                          livePollingEnabled ? 'translate-x-[18px]' : 'translate-x-[2px]'
                         }`}
                       />
-                      <span className="font-medium text-[var(--text-primary)] capitalize">
-                        {isRatePaused
-                          ? `Rate-limit cooldown (~${pausedMin}m)`
-                          : `Adaptive polling: ${syncRuntime.mode}`}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-3 text-[var(--text-muted)]">
-                      <span>{syncRuntime.isLeader ? 'Leader tab' : 'Follower tab (shared sync)'}</span>
-                      {syncRuntime.lastCheckedAt > 0 && (
-                        <span>
-                          Last check: {formatRelativeDate(new Date(syncRuntime.lastCheckedAt).toISOString())}
-                        </span>
-                      )}
-                    </div>
+                    </button>
                   </div>
-                )}
+
+                  {syncRuntime && (
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-3 flex-wrap text-[12px]">
+                      <div className="flex items-center gap-2">
+                        {syncRuntime.mode === 'offline' ? (
+                          <span className="w-2 h-2 rounded-full bg-[var(--text-faint)]" />
+                        ) : !livePollingEnabled ? (
+                          <span className="w-2 h-2 rounded-full border border-[var(--text-muted)]" />
+                        ) : isRatePaused ? (
+                          <span className="w-2 h-2 rounded-full bg-amber-500" />
+                        ) : (
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                        )}
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {syncRuntime.mode === 'offline'
+                            ? 'Offline — queuing edits locally'
+                            : !livePollingEnabled
+                              ? 'Live polling is off (manual refresh only)'
+                              : isRatePaused
+                                ? `Rate-limit cooldown (~${pausedMin}m)`
+                                : `Adaptive polling: ${syncRuntime.mode}`}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3 text-[var(--text-muted)]">
+                        <span>{syncRuntime.isLeader ? 'Leader tab' : 'Follower tab (shared sync)'}</span>
+                        {syncRuntime.lastCheckedAt > 0 && (
+                          <span>
+                            Last check: {formatRelativeDate(new Date(syncRuntime.lastCheckedAt).toISOString())}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
 
                 {/* Metrics */}
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">

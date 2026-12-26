@@ -121,6 +121,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   activeRepo: 'all',
   theme: 'light',
   offlineMode: false,
+  livePollingEnabled: true,
   syncIntervalMs: 30_000,
   rateLimitRemaining: null,
   rateLimitLimit: null,

@@ -10,7 +10,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
-import { syncEngine } from '../services/syncEngine';
+import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   DisplayOptions,
   GitHubIssue,
@@ -21,6 +21,7 @@ import type {
   GitHubUser,
   IssueFilterState,
   PriorityLevel,
+  RateBudgetRecord,
   RepoRecord,
   WorkflowStatus,
 } from '../types/github';
@@ -39,6 +40,7 @@ import { DisplayOptionsPopover } from './DisplayOptionsPopover';
 import { FilterBar, FilterMenuButton } from './FilterBar';
 import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 import { IssueRow } from './IssueRow';
+import { LiveSyncIndicator } from './LiveSyncIndicator';
 
 export type IssueTab = 'all' | 'active' | 'backlog' | 'triage' | 'closed';
 
@@ -71,6 +73,10 @@ interface IssueListViewProps {
   onCreateIssue: (defaultStatus?: WorkflowStatus) => void;
   onSyncNow: () => void;
   isSyncing: boolean;
+  syncRuntime?: SyncRuntimeState;
+  livePollingEnabled?: boolean;
+  rateBudgets?: RateBudgetRecord[];
+  onOpenSyncSettings?: () => void;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   onSaveView?: (name: string) => void;
   filterMenuOpen?: boolean;
@@ -113,6 +119,10 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   onCreateIssue,
   onSyncNow,
   isSyncing,
+  syncRuntime,
+  livePollingEnabled = true,
+  rateBudgets = [],
+  onOpenSyncSettings,
   searchInputRef,
   onSaveView,
   filterMenuOpen: controlledFilterOpen,
@@ -381,6 +391,16 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
           >
             {display.layout === 'list' ? <Kanban className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}
           </button>
+
+          {syncRuntime && (
+            <LiveSyncIndicator
+              syncRuntime={syncRuntime}
+              livePollingEnabled={livePollingEnabled}
+              rateBudgets={rateBudgets}
+              onSyncNow={onSyncNow}
+              onOpenSyncSettings={onOpenSyncSettings}
+            />
+          )}
 
           <button
             type="button"
