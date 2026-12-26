@@ -20,7 +20,7 @@
 
 <p align="center">
   <a href="https://cubicissues.dev"><img src="https://img.shields.io/badge/Live-cubicissues.dev-5e6ad2?style=flat-square" alt="Live at cubicissues.dev" /></a>
-  <a href="https://github.com/mikaeltellhed/cubic-core/actions/workflows/ci.yml"><img src="https://github.com/mikaeltellhed/cubic-core/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml"><img src="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-5e6ad2?style=flat-square" alt="License: MIT" /></a>
 </p>
 

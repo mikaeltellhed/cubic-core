@@ -58,11 +58,11 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
   const manifestJson = JSON.stringify({
     name: 'Cubic Issues',
     description: 'Local-first, high-speed open-source frontend for GitHub Issues.',
-    url: 'https://github.com/mikaeltellhed/cubic-core',
+    url: 'https://github.com/mikaeltellhed/cubic-issues',
     redirect_url: `${window.location.origin}/?cubic_manifest_cb=1`,
     public: true,
     hook_attributes: {
-      url: 'https://github.com/mikaeltellhed/cubic-core',
+      url: 'https://github.com/mikaeltellhed/cubic-issues',
       active: false,
     },
     default_permissions: {

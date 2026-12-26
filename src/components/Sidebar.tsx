@@ -186,7 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>Connect repository…</span>
               </button>
               <a
-                href="https://github.com/mikaeltellhed/cubic-core"
+                href="https://github.com/mikaeltellhed/cubic-issues"
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => setWorkspaceMenuOpen(false)}
@@ -495,7 +495,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
 
           <a
-            href="https://github.com/mikaeltellhed/cubic-core"
+            href="https://github.com/mikaeltellhed/cubic-issues"
             target="_blank"
             rel="noopener noreferrer"
             title="Open source on GitHub"

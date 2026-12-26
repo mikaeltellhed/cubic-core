@@ -10,7 +10,7 @@ Please **do not** open a public GitHub issue for security vulnerabilities.
 
 Instead, report vulnerabilities privately via GitHub's **Security → Advisories → Report a vulnerability** page:
 
-- https://github.com/mikaeltellhed/cubic-core/security/advisories/new
+- https://github.com/mikaeltellhed/cubic-issues/security/advisories/new
 
 Please include:
 - A clear description of the vulnerability and potential impact
