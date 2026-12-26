@@ -5,8 +5,10 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  ExternalLink,
   Flame,
   FolderGit2,
+  Github,
   Inbox,
   Layers,
   LogOut,
@@ -183,6 +185,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <span>Connect repository…</span>
               </button>
+              <a
+                href="https://github.com/mikaeltellhed/cubic-core"
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setWorkspaceMenuOpen(false)}
+                className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex items-center gap-2">
+                  <Github className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  <span>GitHub repository</span>
+                </span>
+                <ExternalLink className="w-3 h-3 text-[var(--text-faint)]" />
+              </a>
 
               {isAuthenticated && (
                 <>
@@ -478,6 +493,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <span className="truncate">Settings</span>
           </button>
+
+          <a
+            href="https://github.com/mikaeltellhed/cubic-core"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open source on GitHub"
+            aria-label="Open source on GitHub"
+            className="w-[26px] h-[26px] flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+          >
+            <Github className="w-3.5 h-3.5" />
+          </a>
 
           <div
             role="group"

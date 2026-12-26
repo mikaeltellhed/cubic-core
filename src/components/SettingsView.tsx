@@ -7,6 +7,7 @@ import {
   Database,
   ExternalLink,
   FolderGit2,
+  Github,
   KeyRound,
   Keyboard,
   Loader2,
@@ -292,6 +293,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>View shortcuts</span>
                     <kbd className="kbd-key ml-1">?</kbd>
                   </button>
+                </div>
+
+                <div className="border-t border-[var(--border-subtle)] pt-5 flex items-center justify-between gap-4 flex-wrap">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                      Open source
+                    </div>
+                    <div className="text-[12px] text-[var(--text-muted)]">
+                      Cubic is MIT-licensed open-source software built on top of GitHub Issues.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href="https://github.com/mikaeltellhed/cubic-core/issues/new/choose"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                    >
+                      <span>Report an issue</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href="https://github.com/mikaeltellhed/cubic-core"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                    >
+                      <Github className="w-3.5 h-3.5" />
+                      <span>GitHub</span>
+                    </a>
+                  </div>
                 </div>
               </>
             )}

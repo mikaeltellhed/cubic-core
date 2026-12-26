@@ -470,6 +470,19 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
           )}
         </div>
       </main>
+
+      {/* Subtle Open Source Footer */}
+      <footer className="pb-5 flex items-center justify-center">
+        <a
+          href="https://github.com/mikaeltellhed/cubic-core"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <Github className="w-3.5 h-3.5" />
+          <span>Open source on GitHub</span>
+        </a>
+      </footer>
     </div>
   );
 };
