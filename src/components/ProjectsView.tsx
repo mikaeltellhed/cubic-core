@@ -291,12 +291,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           </div>
         )}
 
-        {/* New Project Modal Dialog */}
+        {/* New Project Modal Dialog (aligned with CreateIssueModal) */}
         <ModalDialog
           open={showCreate}
           onClose={() => setShowCreate(false)}
           ariaLabel="Create new project"
-          maxWidthClass="w-[min(92vw,680px)]"
+          maxWidthClass="w-[min(92vw,660px)]"
         >
           <form
             onSubmit={(e) => void handleCreate(e)}
@@ -308,11 +308,35 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
             }}
             className="flex flex-col"
           >
-            {/* Header */}
-            <div className="flex items-center justify-between px-6 pt-4 pb-2">
-              <span className="text-[13px] font-medium text-[var(--text-secondary)]">
-                New project
-              </span>
+            {/* Top Row: Owner / Org pill + Close X */}
+            <div className="flex items-center justify-between px-5 pt-4 pb-1">
+              <div className="flex items-center gap-1.5 text-[12px]">
+                {availableOwners.length > 1 ? (
+                  <SelectMenu
+                    ariaLabel="Project owner"
+                    searchPlaceholder="Select organization or user…"
+                    variant="pill"
+                    menuWidth={230}
+                    value={selectedOwner || availableOwners[0].login}
+                    onChange={setSelectedOwner}
+                    triggerClassName="h-[25px] text-[12px]"
+                    options={availableOwners.map((o) => ({
+                      value: o.login,
+                      label: o.login,
+                      icon:
+                        o.type === 'Organization' ? (
+                          <Building2 className="w-3 h-3 text-[var(--accent-fg)]" />
+                        ) : (
+                          <User className="w-3 h-3 text-[var(--accent-fg)]" />
+                        ),
+                    }))}
+                  />
+                ) : (
+                  <span className="text-[12px] text-[var(--text-muted)] font-mono-tabular">
+                    {selectedOwner || availableOwners[0]?.login || 'Project'}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
@@ -323,16 +347,16 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
               </button>
             </div>
 
-            {/* Title + Short Summary */}
-            <div className="px-6 pt-1 pb-4 space-y-2.5">
+            {/* Title, Short Summary & Description */}
+            <div className="px-5 pt-1 pb-4 space-y-2">
               <input
                 ref={titleInputRef}
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Project name"
-                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[21px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)]"
+                placeholder="Project title"
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
 
               <input
@@ -340,68 +364,31 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                 value={shortDescription}
                 onChange={(e) => setShortDescription(e.target.value)}
                 placeholder="Add a short summary…"
-                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[14px] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[13.5px] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
               />
 
-              {/* Property Pills Row */}
-              {availableOwners.length > 0 && (
-                <div className="pt-1.5 flex items-center flex-wrap gap-1.5">
-                  <SelectMenu
-                    ariaLabel="Project owner"
-                    searchPlaceholder="Select organization or user…"
-                    showChevron={false}
-                    variant="pill"
-                    menuWidth={230}
-                    value={selectedOwner || availableOwners[0].login}
-                    onChange={setSelectedOwner}
-                    options={availableOwners.map((o) => ({
-                      value: o.login,
-                      label: o.login,
-                      icon:
-                        o.type === 'Organization' ? (
-                          <Building2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                        ) : (
-                          <User className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                        ),
-                    }))}
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Description / Project Brief (GitHub Project v2 README) */}
-            <div className="px-6 py-4 border-t border-[var(--border-subtle)]">
               <textarea
                 value={readme}
                 onChange={(e) => setReadme(e.target.value)}
-                placeholder="Write a description, a project brief, or collect ideas…"
-                rows={7}
-                className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[13.5px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
+                placeholder="Add description…"
+                rows={4}
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[14px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
               />
             </div>
 
             {/* Footer */}
-            <div className="px-6 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3">
+            <div className="px-5 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between">
               <span className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5">
                 <kbd className="kbd-key">⌘↵</kbd>
                 <span>to create</span>
               </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreate(false)}
-                  className="h-[32px] px-3.5 rounded-full text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!title.trim()}
-                  className="h-[32px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12.5px] font-medium cursor-pointer transition-colors"
-                >
-                  Create project
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={!title.trim()}
+                className="h-[34px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-medium transition-colors cursor-pointer"
+              >
+                Create project
+              </button>
             </div>
           </form>
         </ModalDialog>

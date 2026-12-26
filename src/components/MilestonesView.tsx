@@ -104,7 +104,7 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
           open={showCreate}
           onClose={() => setShowCreate(false)}
           ariaLabel="Create new milestone"
-          maxWidthClass="w-[min(92vw,640px)]"
+          maxWidthClass="w-[min(92vw,660px)]"
         >
           <form
             onSubmit={(e) => void handleCreate(e)}
@@ -116,11 +116,29 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
             }}
             className="flex flex-col"
           >
-            {/* Header */}
-            <div className="flex items-center justify-between px-6 pt-4 pb-2">
-              <span className="text-[13px] font-medium text-[var(--text-secondary)]">
-                New milestone
-              </span>
+            {/* Top Row: Repo pill + Close X (aligned with CreateIssueModal) */}
+            <div className="flex items-center justify-between px-5 pt-4 pb-1">
+              <div className="flex items-center gap-1.5 text-[12px]">
+                {repos.length > 1 ? (
+                  <SelectMenu
+                    ariaLabel="Select repository"
+                    variant="pill"
+                    menuWidth={240}
+                    value={newRepo}
+                    onChange={setNewRepo}
+                    triggerClassName="h-[25px] text-[12px]"
+                    options={repos.map((r) => ({
+                      value: r.fullName,
+                      label: r.fullName,
+                      icon: <FolderGit2 className="w-3 h-3 text-[var(--accent-fg)]" />,
+                    }))}
+                  />
+                ) : (
+                  <span className="text-[12px] text-[var(--text-muted)] font-mono-tabular">
+                    {newRepo}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
@@ -131,103 +149,67 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
               </button>
             </div>
 
-            {/* Title + Property Pills */}
-            <div className="px-6 pt-1 pb-4 space-y-2.5">
+            {/* Title & Description */}
+            <div className="px-5 pt-1 pb-4 space-y-2">
               <input
                 ref={titleInputRef}
                 type="text"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="Milestone name"
-                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[21px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)]"
+                placeholder="Milestone title"
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
 
-              {/* Capsule Property Pills Row */}
-              <div className="pt-1.5 flex items-center flex-wrap gap-1.5">
-                {repos.length > 1 ? (
-                  <SelectMenu
-                    ariaLabel="Repository"
-                    searchPlaceholder="Select repository…"
-                    showChevron={false}
-                    variant="pill"
-                    menuWidth={240}
-                    value={newRepo}
-                    onChange={setNewRepo}
-                    options={repos.map((r) => ({
-                      value: r.fullName,
-                      label: r.fullName,
-                      icon: <FolderGit2 className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
-                    }))}
-                  />
-                ) : (
-                  newRepo && (
-                    <span className="inline-flex items-center gap-1.5 h-[27px] px-2.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-secondary)]">
-                      <FolderGit2 className="w-3 h-3 text-[var(--accent-fg)]" />
-                      <span>{newRepo}</span>
-                    </span>
-                  )
-                )}
-
-                <label className="inline-flex items-center gap-1.5 h-[27px] px-2.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] text-[12px] text-[var(--text-secondary)] cursor-pointer transition-colors">
-                  <Calendar className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                  <input
-                    type="date"
-                    aria-label="Target date"
-                    value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    className="bg-transparent border-none outline-none text-[12px] text-[var(--text-primary)] cursor-pointer"
-                  />
-                  {dueDate && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        setDueDate('');
-                      }}
-                      aria-label="Clear target date"
-                      className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </label>
-              </div>
-            </div>
-
-            {/* Description */}
-            <div className="px-6 py-4 border-t border-[var(--border-subtle)]">
               <textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Write milestone goals, scope, or release notes…"
-                rows={5}
-                className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[13.5px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
+                placeholder="Add description…"
+                rows={4}
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[14px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
               />
             </div>
 
+            {/* Capsule Property Pills Row */}
+            <div className="px-5 pb-4 flex items-center flex-wrap gap-1.5">
+              <label className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] text-[12.5px] text-[var(--text-secondary)] cursor-pointer transition-colors">
+                <Calendar className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                <input
+                  type="date"
+                  aria-label="Target date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="bg-transparent border-none outline-none text-[12px] text-[var(--text-primary)] cursor-pointer"
+                />
+                {dueDate && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setDueDate('');
+                    }}
+                    aria-label="Clear target date"
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </label>
+            </div>
+
             {/* Footer */}
-            <div className="px-6 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3">
+            <div className="px-5 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between">
               <span className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5">
                 <kbd className="kbd-key">⌘↵</kbd>
                 <span>to create</span>
               </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreate(false)}
-                  className="h-[32px] px-3.5 rounded-full text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!title.trim()}
-                  className="h-[32px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12.5px] font-medium cursor-pointer transition-colors"
-                >
-                  Create milestone
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={!title.trim()}
+                className="h-[34px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-medium transition-colors cursor-pointer"
+              >
+                Create milestone
+              </button>
             </div>
           </form>
         </ModalDialog>

@@ -134,7 +134,7 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
           open={modalOpen}
           onClose={() => setModalOpen(false)}
           ariaLabel={editingId ? 'Edit label' : 'Create new label'}
-          maxWidthClass="w-[min(92vw,540px)]"
+          maxWidthClass="w-[min(92vw,660px)]"
         >
           <form
             onSubmit={(e) => void handleSubmit(e)}
@@ -146,11 +146,29 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
             }}
             className="flex flex-col"
           >
-            {/* Header */}
-            <div className="flex items-center justify-between px-6 pt-4 pb-2">
-              <span className="text-[13px] font-medium text-[var(--text-secondary)]">
-                {editingId ? 'Edit label' : 'New label'}
-              </span>
+            {/* Top Row: Repo pill + Close X (aligned with CreateIssueModal) */}
+            <div className="flex items-center justify-between px-5 pt-4 pb-1">
+              <div className="flex items-center gap-1.5 text-[12px]">
+                {!editingId && repos.length > 1 ? (
+                  <SelectMenu
+                    ariaLabel="Select repository"
+                    variant="pill"
+                    menuWidth={240}
+                    value={labelRepo}
+                    onChange={setLabelRepo}
+                    triggerClassName="h-[25px] text-[12px]"
+                    options={repos.map((r) => ({
+                      value: r.fullName,
+                      label: r.fullName,
+                      icon: <FolderGit2 className="w-3 h-3 text-[var(--accent-fg)]" />,
+                    }))}
+                  />
+                ) : (
+                  <span className="text-[12px] text-[var(--text-muted)] font-mono-tabular">
+                    {labelRepo}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
@@ -161,18 +179,8 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
               </button>
             </div>
 
-            {/* Live Preview Badge + Title + Description */}
-            <div className="px-6 pt-1 pb-4 space-y-2.5">
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-medium text-[var(--text-primary)]">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: `#${labelColor || '5e6ad2'}` }}
-                  />
-                  <span>{labelName.trim() || 'Label preview'}</span>
-                </span>
-              </div>
-
+            {/* Label Name & Description */}
+            <div className="px-5 pt-1 pb-4 space-y-2">
               <input
                 ref={nameInputRef}
                 type="text"
@@ -180,86 +188,69 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
                 value={labelName}
                 onChange={(e) => setLabelName(e.target.value)}
                 placeholder="Label name"
-                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[20px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)]"
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
 
               <input
                 type="text"
                 value={labelDesc}
                 onChange={(e) => setLabelDesc(e.target.value)}
-                placeholder="Add a short description…"
-                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[13.5px] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
+                placeholder="Add description…"
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[14px] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
               />
+            </div>
 
-              {/* Repository & Color Selector Row */}
-              <div className="pt-2 flex items-center justify-between flex-wrap gap-2.5">
-                <div className="flex items-center gap-1.5">
-                  {COLOR_PRESETS.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      aria-label={`Color #${hex}`}
-                      onClick={() => setLabelColor(hex)}
-                      className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
-                        labelColor.toLowerCase() === hex ? 'scale-110 ring-2 ring-[var(--text-primary)]' : ''
-                      }`}
-                      style={{ backgroundColor: `#${hex}` }}
-                    />
-                  ))}
-                  <div className="inline-flex items-center h-[26px] px-2 ml-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[11.5px] font-mono-tabular text-[var(--text-muted)]">
-                    <span>#</span>
-                    <input
-                      type="text"
-                      aria-label="Hex color"
-                      value={labelColor}
-                      onChange={(e) => setLabelColor(e.target.value.replace(/^#/, ''))}
-                      maxLength={6}
-                      className="w-[52px] bg-transparent border-none outline-none text-[var(--text-primary)]"
-                    />
-                  </div>
-                </div>
+            {/* Capsule Property Pills Row: Live preview + Color swatches + Hex */}
+            <div className="px-5 pb-4 flex items-center flex-wrap gap-2">
+              <span className="inline-flex items-center gap-1.5 h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)]">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: `#${labelColor || '5e6ad2'}` }}
+                />
+                <span>{labelName.trim() || 'Preview'}</span>
+              </span>
 
-                {!editingId && repos.length > 1 && (
-                  <SelectMenu
-                    ariaLabel="Repository"
-                    searchPlaceholder="Select repository…"
-                    showChevron={false}
-                    variant="pill"
-                    menuWidth={230}
-                    value={labelRepo}
-                    onChange={setLabelRepo}
-                    options={repos.map((r) => ({
-                      value: r.fullName,
-                      label: r.fullName,
-                      icon: <FolderGit2 className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
-                    }))}
+              <div className="flex items-center gap-1.5">
+                {COLOR_PRESETS.map((hex) => (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`Color #${hex}`}
+                    onClick={() => setLabelColor(hex)}
+                    className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
+                      labelColor.toLowerCase() === hex ? 'scale-115 ring-2 ring-[var(--text-primary)]' : ''
+                    }`}
+                    style={{ backgroundColor: `#${hex}` }}
                   />
-                )}
+                ))}
+              </div>
+
+              <div className="inline-flex items-center h-[26px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-muted)]">
+                <span>#</span>
+                <input
+                  type="text"
+                  aria-label="Hex color"
+                  value={labelColor}
+                  onChange={(e) => setLabelColor(e.target.value.replace(/^#/, ''))}
+                  maxLength={6}
+                  className="w-[52px] bg-transparent border-none outline-none text-[var(--text-primary)]"
+                />
               </div>
             </div>
 
             {/* Footer */}
-            <div className="px-6 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3">
+            <div className="px-5 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between">
               <span className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5">
                 <kbd className="kbd-key">⌘↵</kbd>
                 <span>to save</span>
               </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="h-[32px] px-3.5 rounded-full text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!labelName.trim()}
-                  className="h-[32px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12.5px] font-medium cursor-pointer transition-colors"
-                >
-                  {editingId ? 'Save changes' : 'Create label'}
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={!labelName.trim()}
+                className="h-[34px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[13px] font-medium transition-colors cursor-pointer"
+              >
+                {editingId ? 'Save label' : 'Create label'}
+              </button>
             </div>
           </form>
         </ModalDialog>
