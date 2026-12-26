@@ -36,9 +36,9 @@ export type NavSection =
   | { type: 'inbox' }
   | { type: 'my_issues' }
   | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'triage' | 'closed' }
-  | { type: 'projects'; projectId?: string; owner?: string }
-  | { type: 'milestones' }
-  | { type: 'labels' }
+  | { type: 'projects'; projectId?: string; owner?: string; repo?: string }
+  | { type: 'milestones'; repo?: string | 'all' }
+  | { type: 'labels'; repo?: string | 'all' }
   | { type: 'saved_view'; viewId: string }
   | { type: 'settings'; tab?: SettingsTab };
 
@@ -409,8 +409,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate({ type: 'projects' })}
-                className={navItemClass(nav.type === 'projects' && !nav.owner)}
+                onClick={() => {
+                  onSelectRepo('all');
+                  onNavigate({ type: 'projects' });
+                }}
+                className={navItemClass(nav.type === 'projects' && !nav.repo)}
               >
                 <span className="flex items-center gap-2">
                   <ProjectCubeIcon size={14} className="text-[var(--text-muted)]" />
@@ -419,8 +422,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate({ type: 'milestones' })}
-                className={navItemClass(nav.type === 'milestones')}
+                onClick={() => {
+                  onSelectRepo('all');
+                  onNavigate({ type: 'milestones', repo: 'all' });
+                }}
+                className={navItemClass(
+                  nav.type === 'milestones' && (!nav.repo || nav.repo === 'all')
+                )}
               >
                 <span className="flex items-center gap-2">
                   <Milestone className="w-[14px] h-[14px] text-[var(--text-muted)]" />
@@ -429,8 +437,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onNavigate({ type: 'labels' })}
-                className={navItemClass(nav.type === 'labels')}
+                onClick={() => {
+                  onSelectRepo('all');
+                  onNavigate({ type: 'labels', repo: 'all' });
+                }}
+                className={navItemClass(
+                  nav.type === 'labels' && (!nav.repo || nav.repo === 'all')
+                )}
               >
                 <span className="flex items-center gap-2">
                   <Tag className="w-[14px] h-[14px] text-[var(--text-muted)]" />
@@ -567,11 +580,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           type="button"
                           onClick={() => {
                             onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'projects', owner: repo.owner });
+                            onNavigate({ type: 'milestones', repo: repo.fullName });
                           }}
                           className={navItemClass(
-                            nav.type === 'projects' &&
-                              nav.owner?.toLowerCase() === repo.owner.toLowerCase()
+                            nav.type === 'milestones' && nav.repo === repo.fullName
+                          )}
+                        >
+                          <span className="flex items-center gap-2">
+                            <Milestone className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
+                            <span>Milestones</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectRepo(repo.fullName);
+                            onNavigate({ type: 'projects', owner: repo.owner, repo: repo.fullName });
+                          }}
+                          className={navItemClass(
+                            nav.type === 'projects' && nav.repo === repo.fullName
                           )}
                         >
                           <span className="flex items-center gap-2">

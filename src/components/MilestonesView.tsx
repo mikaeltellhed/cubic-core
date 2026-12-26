@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Calendar, CheckCircle2, Diamond, FolderGit2, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubMilestone, RepoRecord } from '../types/github';
@@ -28,6 +28,10 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
   const [description, setDescription] = useState('');
   const [dueDate, setDueDate] = useState('');
 
+  useEffect(() => {
+    setNewRepo(activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? '');
+  }, [activeRepo, repos]);
+
   const scoped = milestones
     .filter((m) => (activeRepo === 'all' ? true : m.repoFullName === activeRepo))
     .filter((m) => (stateFilter === 'all' ? true : m.state === stateFilter));
@@ -52,7 +56,12 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
     <div className="flex-1 flex flex-col h-full bg-[var(--bg-canvas)] min-w-0">
       {/* Row 1: Minimal Title + "+ New milestone" */}
       <header className="h-[44px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
-        <h1 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-[-0.015em]">Milestones</h1>
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-[-0.015em] truncate">
+            {activeRepo !== 'all' ? `${activeRepo.split('/')[1] ?? activeRepo} · Milestones` : 'Milestones'}
+          </h1>
+          <span className="text-[12px] text-[var(--text-muted)] tabular-nums">{scoped.length}</span>
+        </div>
 
         <button
           type="button"

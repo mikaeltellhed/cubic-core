@@ -469,6 +469,10 @@ export function App() {
       setFilters(DEFAULT_FILTERS);
     } else if (next.type === 'projects' && !next.projectId) {
       void syncEngine.syncProjects({ syncItems: true });
+    } else if (next.type === 'milestones' && (!next.repo || next.repo === 'all')) {
+      void updateSettings({ activeRepo: 'all' });
+    } else if (next.type === 'labels' && (!next.repo || next.repo === 'all')) {
+      void updateSettings({ activeRepo: 'all' });
     }
   }, [savedViews]);
 
@@ -483,6 +487,12 @@ export function App() {
     setSelectedIds([]);
     void updateSettings({ activeOrg: org, activeRepo: 'all' });
     setNav((curr) => {
+      if (curr.type === 'milestones') {
+        return { type: 'milestones', repo: 'all' };
+      }
+      if (curr.type === 'labels') {
+        return { type: 'labels', repo: 'all' };
+      }
       if (curr.type === 'projects') {
         return { type: 'projects' };
       }
@@ -793,29 +803,41 @@ export function App() {
                 );
               })()
             ) : nav.type === 'labels' ? (
-              <LabelsView
-                labels={scopedLabels}
-                issues={scopedIssues}
-                repos={scopedRepos}
-                activeRepo={activeRepo}
-                onFilterByLabel={(labelName) => {
-                  setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
-                  setActiveTab('all');
-                  setFilters({ ...DEFAULT_FILTERS, labels: [labelName] });
-                }}
-              />
+              (() => {
+                const labelRepo = nav.repo ?? 'all';
+                return (
+                  <LabelsView
+                    labels={scopedLabels}
+                    issues={scopedIssues}
+                    repos={scopedRepos}
+                    activeRepo={labelRepo}
+                    onFilterByLabel={(labelName) => {
+                      void updateSettings({ activeRepo: labelRepo });
+                      setNav({ type: 'all_issues', repo: labelRepo, tab: 'all' });
+                      setActiveTab('all');
+                      setFilters({ ...DEFAULT_FILTERS, labels: [labelName] });
+                    }}
+                  />
+                );
+              })()
             ) : nav.type === 'milestones' ? (
-              <MilestonesView
-                milestones={scopedMilestones}
-                issues={scopedIssues}
-                repos={scopedRepos}
-                activeRepo={activeRepo}
-                onFilterByMilestone={(milestoneNumber) => {
-                  setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
-                  setActiveTab('all');
-                  setFilters({ ...DEFAULT_FILTERS, milestones: [milestoneNumber] });
-                }}
-              />
+              (() => {
+                const milestoneRepo = nav.repo ?? 'all';
+                return (
+                  <MilestonesView
+                    milestones={scopedMilestones}
+                    issues={scopedIssues}
+                    repos={scopedRepos}
+                    activeRepo={milestoneRepo}
+                    onFilterByMilestone={(milestoneNumber) => {
+                      void updateSettings({ activeRepo: milestoneRepo });
+                      setNav({ type: 'all_issues', repo: milestoneRepo, tab: 'all' });
+                      setActiveTab('all');
+                      setFilters({ ...DEFAULT_FILTERS, milestones: [milestoneNumber] });
+                    }}
+                  />
+                );
+              })()
             ) : nav.type === 'settings' ? (
               <SettingsView
                 key={nav.tab ?? 'general'}
