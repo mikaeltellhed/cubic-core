@@ -475,6 +475,20 @@ export const githubApi = {
     return { issues: all, notModified: false, etag: first.etag };
   },
 
+  async getIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string
+  ): Promise<Record<string, unknown>> {
+    const { data } = await ghRequest<Record<string, unknown>>(
+      `/repos/${owner}/${repo}/issues/${number}`,
+      token
+    );
+    if (!data) throw new GitHubApiError('Issue not found', 404);
+    return data;
+  },
+
   async createIssue(
     owner: string,
     repo: string,

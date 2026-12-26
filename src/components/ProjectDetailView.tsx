@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleDot,
   Edit3,
   ExternalLink,
   Kanban,
+  Link2,
   List,
   PanelRight,
   Plus,
@@ -31,6 +33,7 @@ import type {
 import { getDisplayLabels, getIssueWorkflowStatus, WORKFLOW_STATUS_META, WORKFLOW_STATUS_ORDER } from '../utils/priority';
 import { buildNestedGroupRows, getEffectiveSubIssueCounts } from '../utils/subIssues';
 import { formatDueDate } from '../utils/time';
+import { buildProjectShareUrl } from '../utils/router';
 import { AnchoredPopover } from './AnchoredPopover';
 import {
   AvatarStack,
@@ -145,6 +148,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const [draggedItemId, setDraggedItemId] = useState<string | null>(null);
   const [dragOverGroupKey, setDragOverGroupKey] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   // Overview editing state
   const [editingOverview, setEditingOverview] = useState(false);
@@ -435,6 +439,23 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              void navigator.clipboard?.writeText(buildProjectShareUrl(project));
+              setCopiedLink(true);
+              setTimeout(() => setCopiedLink(false), 1600);
+            }}
+            title={copiedLink ? 'Copied Cubic link!' : 'Copy Cubic project link'}
+            aria-label="Copy Cubic project link"
+            className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+          >
+            {copiedLink ? (
+              <Check className="w-3.5 h-3.5 text-[var(--success)]" />
+            ) : (
+              <Link2 className="w-3.5 h-3.5" />
+            )}
+          </button>
           <a
             href={project.url}
             target="_blank"

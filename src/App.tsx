@@ -39,6 +39,7 @@ const ShortcutsModal = lazy(() =>
 );
 import { db, DEFAULT_SETTINGS, updateSettings } from './db/database';
 import {
+  consumePostAuthPath,
   hydrateOAuthSession,
   initAuthConfig,
   prepareForAccountSwitch,
@@ -56,15 +57,29 @@ import type {
 } from './types/github';
 import { DEFAULT_DISPLAY, DEFAULT_FILTERS } from './types/github';
 import { getIssuePriority, getIssueWorkflowStatus } from './utils/priority';
+import { buildAppUrl, parseAppUrl, type ProjectSlug } from './utils/router';
 
 export function App() {
-  const [nav, setNav] = useState<NavSection>({ type: 'all_issues', repo: 'all', tab: 'active' });
-  const [openIssueId, setOpenIssueId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<IssueTab>('all');
+  const initialRoute = useMemo(
+    () => parseAppUrl(window.location.pathname, window.location.search),
+    []
+  );
+  const [nav, setNav] = useState<NavSection>(initialRoute.nav);
+  const [openIssueId, setOpenIssueId] = useState<string | null>(initialRoute.openIssueId);
+  const [activeTab, setActiveTab] = useState<IssueTab>(initialRoute.activeTab);
+  const [pendingProjectSlug, setPendingProjectSlug] = useState<ProjectSlug | null>(
+    initialRoute.projectSlug
+  );
+  const [deepLinkLoading, setDeepLinkLoading] = useState<boolean>(
+    Boolean(initialRoute.openIssueId)
+  );
   const [filters, setFilters] = useState<IssueFilterState>(DEFAULT_FILTERS);
   const [display, setDisplay] = useState<DisplayOptions>(DEFAULT_DISPLAY);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+
+  const isHandlingPopStateRef = useRef(false);
+  const urlInitializedRef = useRef(false);
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
@@ -90,7 +105,20 @@ export function App() {
     const authErr = params.get('auth_error');
 
     if (authStatus || authErr) {
-      window.history.replaceState({}, document.title, window.location.pathname);
+      const postAuthPath = authStatus === 'ok' ? consumePostAuthPath() : null;
+      const targetUrl = postAuthPath ?? window.location.pathname;
+      window.history.replaceState({}, document.title, targetUrl);
+      if (postAuthPath) {
+        const parsed = parseAppUrl(
+          new URL(postAuthPath, window.location.origin).pathname,
+          new URL(postAuthPath, window.location.origin).search
+        );
+        setNav(parsed.nav);
+        setActiveTab(parsed.activeTab);
+        setOpenIssueId(parsed.openIssueId);
+        setPendingProjectSlug(parsed.projectSlug);
+        if (parsed.openIssueId) setDeepLinkLoading(true);
+      }
       if (authErr) {
         setAuthError(
           authErr === 'access_denied'
@@ -124,6 +152,13 @@ export function App() {
 
     // Hydrate in-memory OAuth access token from Worker HttpOnly cookie (never persisted to IndexedDB)
     void (async () => {
+      // Apply initial URL org/repo context into persisted settings
+      if (initialRoute.orgParam) {
+        await updateSettings({ activeOrg: initialRoute.orgParam, activeRepo: 'all' });
+      } else if (initialRoute.repoParam && initialRoute.repoParam !== 'all') {
+        await updateSettings({ activeRepo: initialRoute.repoParam });
+      }
+
       const cfg = await initAuthConfig();
       if (cfg.oauthEnabled || authStatus === 'ok') {
         const res = await hydrateOAuthSession();
@@ -139,6 +174,21 @@ export function App() {
           void syncEngine.flushMutations();
           void syncEngine.syncAllRepos();
         }
+      }
+
+      // Resolve any initial issue or project deep link after auth hydration completes
+      const currentRoute = parseAppUrl(window.location.pathname, window.location.search);
+      if (currentRoute.openIssueId) {
+        try {
+          await syncEngine.resolveDeepLinkIssue(currentRoute.openIssueId);
+        } finally {
+          setDeepLinkLoading(false);
+        }
+      } else {
+        setDeepLinkLoading(false);
+      }
+      if (currentRoute.projectSlug) {
+        void syncEngine.syncProjects({ syncItems: true });
       }
     })();
 
@@ -202,6 +252,112 @@ export function App() {
 
   const activeOrg = settings.activeOrg ?? 'all';
   const activeRepo = settings.activeRepo ?? 'all';
+
+  // Resolve `/projects/:owner/:number` deep link once projects are hydrated in IndexedDB
+  useEffect(() => {
+    if (!pendingProjectSlug) return;
+    const match = allProjects.find(
+      (p) =>
+        p.ownerLogin.toLowerCase() === pendingProjectSlug.owner.toLowerCase() &&
+        p.number === pendingProjectSlug.number
+    );
+    if (match) {
+      setNav({ type: 'projects', projectId: match.id, owner: match.ownerLogin });
+      setPendingProjectSlug(null);
+    }
+  }, [pendingProjectSlug, allProjects]);
+
+  // Listen to browser Back / Forward navigation (`popstate`)
+  useEffect(() => {
+    const onPopState = () => {
+      isHandlingPopStateRef.current = true;
+      const parsed = parseAppUrl(window.location.pathname, window.location.search);
+      setNav(parsed.nav);
+      setActiveTab(parsed.activeTab);
+      setOpenIssueId(parsed.openIssueId);
+      setPendingProjectSlug(parsed.projectSlug);
+      setSelectedIds([]);
+      if (parsed.orgParam) {
+        void updateSettings({ activeOrg: parsed.orgParam, activeRepo: 'all' });
+      } else if (parsed.repoParam) {
+        void updateSettings({ activeRepo: parsed.repoParam });
+      }
+      if (parsed.openIssueId) {
+        void syncEngine.resolveDeepLinkIssue(parsed.openIssueId);
+      }
+      if (parsed.projectSlug) {
+        void syncEngine.syncProjects({ syncItems: true });
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Sync application navigation state -> browser History URL & document title
+  useEffect(() => {
+    if (reposQuery === undefined || repos.length === 0) return;
+    if (pendingProjectSlug) return;
+
+    const nextUrl = buildAppUrl({
+      nav,
+      activeTab,
+      openIssueId,
+      activeOrg,
+      activeRepo,
+      projects: allProjects,
+    });
+    const currentUrl = window.location.pathname + window.location.search;
+
+    if (isHandlingPopStateRef.current) {
+      isHandlingPopStateRef.current = false;
+    } else if (nextUrl !== currentUrl) {
+      if (!urlInitializedRef.current) {
+        window.history.replaceState(null, '', nextUrl);
+      } else {
+        window.history.pushState(null, '', nextUrl);
+      }
+    }
+    urlInitializedRef.current = true;
+
+    // Update browser tab title cleanly for History & bookmarks
+    if (openIssueId) {
+      const openIssue = allIssues.find((i) => i.id === openIssueId);
+      if (openIssue) {
+        const repoShort = openIssue.repoFullName.split('/')[1] ?? openIssue.repoFullName;
+        document.title = `#${openIssue.number} ${openIssue.title} · ${repoShort} — Cubic`;
+        return;
+      }
+    }
+    if (nav.type === 'projects' && nav.projectId) {
+      const proj = allProjects.find((p) => p.id === nav.projectId);
+      document.title = proj ? `${proj.title} — Cubic` : 'Projects — Cubic';
+    } else if (nav.type === 'projects') {
+      document.title = 'Projects — Cubic';
+    } else if (nav.type === 'inbox') {
+      document.title = 'Inbox — Cubic';
+    } else if (nav.type === 'my_issues') {
+      document.title = 'My issues — Cubic';
+    } else if (nav.type === 'milestones') {
+      document.title = 'Milestones — Cubic';
+    } else if (nav.type === 'labels') {
+      document.title = 'Labels — Cubic';
+    } else if (nav.type === 'settings') {
+      document.title = 'Settings — Cubic';
+    } else {
+      document.title = 'Cubic — Local-First GitHub Issue Tracker';
+    }
+  }, [
+    reposQuery,
+    repos.length,
+    pendingProjectSlug,
+    nav,
+    activeTab,
+    openIssueId,
+    activeOrg,
+    activeRepo,
+    allProjects,
+    allIssues,
+  ]);
 
   // Build deduplicated list of available Organizations & Personal account for the workspace switcher
   const availableOrgs = useMemo<GitHubAccountOwner[]>(() => {
@@ -687,9 +843,13 @@ export function App() {
           ? 'All issues'
           : activeRepo.split('/')[1] ?? activeRepo;
 
-  // Wait for initial IndexedDB hydration to avoid onboarding flash
-  if (reposQuery === undefined) {
-    return <div className="h-screen w-screen bg-[var(--bg-shell)]" />;
+  // Wait for initial IndexedDB hydration (or cold deep-link fetch) to avoid onboarding flash
+  if (reposQuery === undefined || (repos.length === 0 && deepLinkLoading)) {
+    return (
+      <div className="h-screen w-screen bg-[var(--bg-shell)] flex items-center justify-center text-[13px] text-[var(--text-muted)]">
+        {deepLinkLoading ? 'Loading issue…' : null}
+      </div>
+    );
   }
 
   // Upfront Sign-In & Repository Onboarding when no repos are connected yet

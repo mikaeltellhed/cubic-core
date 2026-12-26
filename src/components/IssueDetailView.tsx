@@ -13,6 +13,7 @@ import {
   ExternalLink,
   GitCommit,
   Link2,
+  Loader2,
   Lock,
   Pencil,
   Plus,
@@ -49,6 +50,7 @@ import {
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { formatDueDate, formatFullDate, formatRelativeDate } from '../utils/time';
+import { buildIssueShareUrl } from '../utils/router';
 import {
   AvatarStack,
   PriorityIcon,
@@ -151,6 +153,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
 
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
+  const [deepLinkState, setDeepLinkState] = useState<{
+    status: 'idle' | 'loading' | 'auth_required' | 'not_found' | 'error';
+    message?: string;
+  }>({ status: 'idle' });
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [priorityMenuOpen, setPriorityMenuOpen] = useState(false);
   const [milestoneMenuOpen, setMilestoneMenuOpen] = useState(false);
@@ -259,17 +265,49 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     return items;
   }, [comments, timelineEvents]);
 
+  // If opened via direct deep link and not in IndexedDB yet, fetch on demand from GitHub
+  useEffect(() => {
+    if (issue) {
+      setDeepLinkState({ status: 'idle' });
+      return;
+    }
+    let cancelled = false;
+    setDeepLinkState({ status: 'loading' });
+    void syncEngine.resolveDeepLinkIssue(issueId).then((res) => {
+      if (cancelled) return;
+      if (res.status === 'found') {
+        setDeepLinkState({ status: 'idle' });
+      } else {
+        setDeepLinkState({ status: res.status, message: res.message });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [issueId, Boolean(issue)]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!issue) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-2">
-        <p>Issue not found in local cache.</p>
-        <button
-          type="button"
-          onClick={onBack}
-          className="px-3 h-[28px] rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] text-[12.5px] cursor-pointer"
-        >
-          Back to issues
-        </button>
+      <div className="flex-1 flex flex-col items-center justify-center text-[var(--text-muted)] gap-3 px-6 text-center">
+        {deepLinkState.status === 'loading' ? (
+          <>
+            <Loader2 className="w-5 h-5 animate-spin text-[var(--accent-fg)]" />
+            <p className="text-[13px]">Loading {issueId} from GitHub…</p>
+          </>
+        ) : (
+          <>
+            <p className="text-[13.5px] font-medium text-[var(--text-primary)]">
+              {deepLinkState.message ?? 'Issue not found in local cache.'}
+            </p>
+            <button
+              type="button"
+              onClick={onBack}
+              className="px-3 h-[28px] rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[var(--text-primary)] text-[12.5px] cursor-pointer"
+            >
+              Back to issues
+            </button>
+          </>
+        )}
       </div>
     );
   }
@@ -391,7 +429,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   };
 
   const handleCopyUrl = () => {
-    void navigator.clipboard?.writeText(issue.html_url);
+    void navigator.clipboard?.writeText(buildIssueShareUrl(issue));
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1600);
   };
@@ -1121,7 +1159,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
             <button
               type="button"
               onClick={handleCopyUrl}
-              title="Copy GitHub issue URL"
+              title={copiedLink ? 'Copied Cubic link!' : 'Copy Cubic issue link'}
               className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               {copiedLink ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Link2 className="w-3.5 h-3.5" />}

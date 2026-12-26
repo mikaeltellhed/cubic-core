@@ -242,9 +242,33 @@ export async function hydrateOAuthSession(
   return run;
 }
 
-/** Starts 1-click GitHub OAuth Web Flow via the Auth Broker Worker */
+export const POST_AUTH_PATH_KEY = 'cubic_post_auth_path';
+
+/** Starts 1-click GitHub OAuth Web Flow via the Auth Broker Worker, preserving deep-link URLs */
 export function startOAuthLogin(): void {
+  try {
+    const current = window.location.pathname + window.location.search;
+    if (current && current !== '/' && !current.startsWith('/?auth')) {
+      sessionStorage.setItem(POST_AUTH_PATH_KEY, current);
+    }
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
   window.location.assign('/api/auth/login');
+}
+
+export function consumePostAuthPath(): string | null {
+  try {
+    const saved = sessionStorage.getItem(POST_AUTH_PATH_KEY);
+    if (saved) sessionStorage.removeItem(POST_AUTH_PATH_KEY);
+    // Only allow same-origin relative paths starting with a single slash
+    if (saved && saved.startsWith('/') && !saved.startsWith('//')) {
+      return saved;
+    }
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+  return null;
 }
 
 /**

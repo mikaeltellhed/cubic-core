@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import type { GitHubProject } from '../types/github';
+import { buildAppUrl, parseAppUrl } from './router';
+
+describe('URL router — parseAppUrl & buildAppUrl', () => {
+  const sampleProjects: GitHubProject[] = [
+    {
+      id: 'PVT_123',
+      number: 4,
+      ownerLogin: 'aftermatter',
+      ownerType: 'Organization',
+      ownerId: 'O_1',
+      title: 'Tool Verification Readiness',
+      shortDescription: '',
+      readme: '',
+      closed: false,
+      url: 'https://github.com/orgs/aftermatter/projects/4',
+      fields: [],
+      totalItemsCount: 10,
+      updatedAt: '2026-01-01T00:00:00Z',
+      syncStatus: 'synced',
+    },
+  ];
+
+  it('parses and builds direct GitHub-style issue deep links', () => {
+    const parsed = parseAppUrl('/mikaeltellhed/cubic-issues/issues/42');
+    expect(parsed.openIssueId).toBe('mikaeltellhed/cubic-issues#42');
+    expect(parsed.repoParam).toBe('mikaeltellhed/cubic-issues');
+    expect(parsed.nav).toEqual({
+      type: 'all_issues',
+      repo: 'mikaeltellhed/cubic-issues',
+      tab: 'all',
+    });
+
+    const url = buildAppUrl({
+      nav: parsed.nav,
+      activeTab: parsed.activeTab,
+      openIssueId: parsed.openIssueId,
+      activeOrg: 'all',
+      activeRepo: 'mikaeltellhed/cubic-issues',
+    });
+    expect(url).toBe('/mikaeltellhed/cubic-issues/issues/42');
+  });
+
+  it('parses and builds repo-scoped issues, milestones, labels, and projects', () => {
+    expect(parseAppUrl('/acme/app/issues/triage')).toMatchObject({
+      nav: { type: 'all_issues', repo: 'acme/app', tab: 'triage' },
+      activeTab: 'triage',
+      openIssueId: null,
+    });
+
+    expect(parseAppUrl('/acme/app/milestones')).toMatchObject({
+      nav: { type: 'milestones', repo: 'acme/app' },
+      repoParam: 'acme/app',
+    });
+
+    expect(parseAppUrl('/acme/app/projects')).toMatchObject({
+      nav: { type: 'projects', owner: 'acme', repo: 'acme/app' },
+    });
+
+    expect(
+      buildAppUrl({
+        nav: { type: 'milestones', repo: 'acme/app' },
+        activeTab: 'all',
+        openIssueId: null,
+        activeOrg: 'all',
+        activeRepo: 'acme/app',
+      })
+    ).toBe('/acme/app/milestones');
+  });
+
+  it('parses and builds human-readable Project v2 deep links (/projects/:owner/:number)', () => {
+    const parsed = parseAppUrl('/projects/aftermatter/4');
+    expect(parsed.projectSlug).toEqual({ owner: 'aftermatter', number: 4 });
+    expect(parsed.nav).toEqual({ type: 'projects', owner: 'aftermatter' });
+
+    const built = buildAppUrl({
+      nav: { type: 'projects', projectId: 'PVT_123' },
+      activeTab: 'all',
+      openIssueId: null,
+      activeOrg: 'all',
+      activeRepo: 'all',
+      projects: sampleProjects,
+    });
+    expect(built).toBe('/projects/aftermatter/4');
+  });
+
+  it('handles workspace-level routes and ?org= query parameter cleanly', () => {
+    expect(parseAppUrl('/inbox', '?org=aftermatter')).toMatchObject({
+      nav: { type: 'inbox' },
+      orgParam: 'aftermatter',
+    });
+    expect(parseAppUrl('/settings/sync')).toMatchObject({
+      nav: { type: 'settings', tab: 'sync' },
+    });
+    // Rejects unsafe org query characters
+    expect(parseAppUrl('/projects', '?org=../evil')).toMatchObject({
+      orgParam: null,
+    });
+
+    expect(
+      buildAppUrl({
+        nav: { type: 'projects' },
+        activeTab: 'all',
+        openIssueId: null,
+        activeOrg: 'aftermatter',
+        activeRepo: 'all',
+      })
+    ).toBe('/projects?org=aftermatter');
+
+    expect(
+      buildAppUrl({
+        nav: { type: 'all_issues', repo: 'all', tab: 'active' },
+        activeTab: 'active',
+        openIssueId: null,
+        activeOrg: 'all',
+        activeRepo: 'all',
+      })
+    ).toBe('/');
+  });
+});

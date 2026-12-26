@@ -1913,6 +1913,77 @@ class SyncEngine {
     return record;
   }
 
+  /**
+   * Resolves a direct deep link (`owner/repo#number`) into IndexedDB.
+   * Connects the repository automatically if accessible, or reports `auth_required` / `not_found`.
+   */
+  async resolveDeepLinkIssue(
+    issueId: string
+  ): Promise<{ status: 'found' | 'auth_required' | 'not_found' | 'error'; message?: string }> {
+    const existing = await db.issues.get(issueId);
+    if (existing) {
+      void this.prefetchIssueDetails(issueId);
+      return { status: 'found' };
+    }
+
+    const hashIdx = issueId.lastIndexOf('#');
+    if (hashIdx <= 0) return { status: 'not_found', message: 'Invalid issue link.' };
+    const repoFullName = issueId.slice(0, hashIdx);
+    const issueNumber = Number(issueId.slice(hashIdx + 1));
+    const [owner, repo] = repoFullName.split('/');
+    if (!owner || !repo || !Number.isFinite(issueNumber) || issueNumber <= 0) {
+      return { status: 'not_found', message: 'Invalid issue link.' };
+    }
+
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { status: 'error', message: 'You are offline and this issue is not cached locally yet.' };
+    }
+
+    const token = await ensureFreshToken(settings.githubToken);
+
+    try {
+      const existingRepo = await db.repos.get(repoFullName);
+      if (!existingRepo) {
+        const repoRecord = await githubApi.getRepo(owner, repo, token);
+        await db.repos.put(repoRecord);
+        void this.syncRepo(repoRecord.fullName, { full: true });
+      }
+
+      const raw = await githubApi.getIssue(owner, repo, issueNumber, token);
+      if ('pull_request' in raw) {
+        return {
+          status: 'not_found',
+          message: `#${issueNumber} is a pull request, not a GitHub issue.`,
+        };
+      }
+      const mapped = mapRawIssue(raw, repoFullName);
+      await db.issues.put(mapped);
+      void this.prefetchIssueDetails(mapped.id);
+      return { status: 'found' };
+    } catch (err) {
+      if (err instanceof GitHubApiError) {
+        if (!token && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          return {
+            status: 'auth_required',
+            message: `Sign in with GitHub to view ${repoFullName}#${issueNumber}.`,
+          };
+        }
+        if (err.status === 404) {
+          return {
+            status: 'not_found',
+            message: `Could not find ${repoFullName}#${issueNumber} (or your account does not have access).`,
+          };
+        }
+        return { status: 'error', message: err.message };
+      }
+      return {
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Failed to load issue from GitHub.',
+      };
+    }
+  }
+
   async removeRepository(fullName: string): Promise<void> {
     await db.transaction(
       'rw',
