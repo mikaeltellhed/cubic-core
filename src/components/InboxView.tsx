@@ -5,6 +5,8 @@ import type {
   GitHubIssue,
   GitHubLabel,
   GitHubMilestone,
+  GitHubProject,
+  GitHubProjectItem,
   GitHubUser,
   ReadStateRecord,
 } from '../types/github';
@@ -18,6 +20,9 @@ interface InboxViewProps {
   readStates: ReadStateRecord[];
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  projects?: GitHubProject[];
+  projectItems?: GitHubProjectItem[];
+  onOpenProject?: (projectId: string) => void;
   collaborators: GitHubUser[];
 }
 
@@ -26,6 +31,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
   readStates,
   labels,
   milestones,
+  projects = [],
+  projectItems = [],
+  onOpenProject,
   collaborators,
 }) => {
   const readMap = useMemo(() => new Map(readStates.map((r) => [r.issueKey, r])), [readStates]);
@@ -162,6 +170,9 @@ export const InboxView: React.FC<InboxViewProps> = ({
             onOpenIssue={(id) => setSelectedId(id)}
             labels={labels}
             milestones={milestones}
+            projects={projects}
+            projectItems={projectItems}
+            onOpenProject={onOpenProject}
             collaborators={collaborators}
           />
         ) : (

@@ -10,11 +10,14 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
+import { syncEngine } from '../services/syncEngine';
 import type {
   DisplayOptions,
   GitHubIssue,
   GitHubLabel,
   GitHubMilestone,
+  GitHubProject,
+  GitHubProjectItem,
   GitHubUser,
   IssueFilterState,
   PriorityLevel,
@@ -29,6 +32,7 @@ import {
   WORKFLOW_STATUS_META,
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
+import { buildNestedGroupRows, getEffectiveSubIssueCounts } from '../utils/subIssues';
 import { BoardView } from './BoardView';
 import { BulkActionBar } from './BulkActionBar';
 import { DisplayOptionsPopover } from './DisplayOptionsPopover';
@@ -45,10 +49,14 @@ interface IssueListViewProps {
   activeTab: IssueTab;
   onSelectTab: (tab: IssueTab) => void;
   issues: GitHubIssue[];
+  allIssues?: GitHubIssue[];
   repos: RepoRecord[];
   showRepoPrefix: boolean;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  projects?: GitHubProject[];
+  projectItems?: GitHubProjectItem[];
+  onOpenProject?: (projectId: string) => void;
   collaborators: GitHubUser[];
   filters: IssueFilterState;
   onChangeFilters: (next: IssueFilterState) => void;
@@ -83,10 +91,14 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   activeTab,
   onSelectTab,
   issues,
+  allIssues,
   repos,
   showRepoPrefix,
   labels,
   milestones,
+  projects = [],
+  projectItems = [],
+  onOpenProject,
   collaborators,
   filters,
   onChangeFilters,
@@ -107,6 +119,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   onFilterMenuOpenChange,
 }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [internalFilterOpen, setInternalFilterOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -129,6 +142,43 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   const labelColorMap = useMemo(() => new Map(labels.map((l) => [l.id, l])), [labels]);
   const milestoneMap = useMemo(() => new Map(milestones.map((m) => [m.id, m])), [milestones]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const issuePool = allIssues ?? issues;
+  const allIssuesMap = useMemo(() => new Map(issuePool.map((i) => [i.id, i])), [issuePool]);
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, GitHubIssue[]>();
+    for (const i of issuePool) {
+      if (i.parentIssueKey) {
+        const list = map.get(i.parentIssueKey) ?? [];
+        list.push(i);
+        map.set(i.parentIssueKey, list);
+      }
+    }
+    return map;
+  }, [issuePool]);
+
+  const primaryProjectByIssueKey = useMemo(() => {
+    const projectMap = new Map(projects.map((p) => [p.id, p]));
+    const map = new Map<string, GitHubProject>();
+    for (const item of projectItems) {
+      if (!map.has(item.issueKey)) {
+        const proj = projectMap.get(item.projectId);
+        if (proj) map.set(item.issueKey, proj);
+      }
+    }
+    return map;
+  }, [projects, projectItems]);
+
+  const handleToggleSubIssues = (parentId: string) => {
+    setExpandedParents((prev) => {
+      const currentlyExpanded = prev[parentId] === true;
+      const next = !currentlyExpanded;
+      if (next) {
+        void syncEngine.prefetchSubIssues(parentId);
+      }
+      return { ...prev, [parentId]: next };
+    });
+  };
 
   const groups = useMemo<IssueGroup[]>(() => {
     if (display.groupBy === 'none') {
@@ -423,19 +473,35 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
                   )}
 
                   {!isCollapsed &&
-                    group.items.map((issue) => {
+                    buildNestedGroupRows({
+                      groupItems: group.items,
+                      allIssuesMap,
+                      childrenByParent,
+                      expandedParentIds: expandedParents,
+                      showSubIssues: display.showSubIssues,
+                      groupKey: group.key,
+                    }).map((row) => {
                       const idx = runningRowIdx++;
+                      const counts = getEffectiveSubIssueCounts(row.issue, childrenByParent);
                       return (
                         <IssueRow
-                          key={issue.id}
-                          issue={issue}
+                          key={row.key}
+                          issue={row.issue}
                           index={idx}
                           display={display}
                           showRepoPrefix={showRepoPrefix}
                           labelColorMap={labelColorMap}
                           milestoneMap={milestoneMap}
-                          selected={selectedSet.has(issue.id)}
-                          focused={focusedId === issue.id}
+                          project={primaryProjectByIssueKey.get(row.issue.id)}
+                          onOpenProject={onOpenProject}
+                          isSubIssue={row.isSubIssue}
+                          isLastSubIssue={row.isLastSubIssue}
+                          isContextParent={row.isContextParent}
+                          subIssueCounts={counts.total > 0 ? counts : undefined}
+                          subIssuesExpanded={expandedParents[row.issue.id] === true}
+                          onToggleSubIssues={counts.total > 0 ? handleToggleSubIssues : undefined}
+                          selected={selectedSet.has(row.issue.id)}
+                          focused={focusedId === row.issue.id}
                           onToggleSelect={onToggleSelect}
                           onOpen={onOpenIssue}
                           onFocus={onFocusId}

@@ -47,7 +47,13 @@ interface SettingsViewProps {
   settings: AppSettings;
   repos: RepoRecord[];
   mutations: MutationRecord[];
-  cachedCounts: { issues: number; comments: number; labels: number; milestones: number };
+  cachedCounts: {
+    issues: number;
+    comments: number;
+    labels: number;
+    milestones: number;
+    projects?: number;
+  };
   isSyncing: boolean;
   onSetTheme: (theme: 'dark' | 'light' | 'system') => void;
   onToggleOffline: () => void;
@@ -623,7 +629,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <MetricCard
                     label="Cached Issues"
                     value={`${cachedCounts.issues}`}
-                    detail={`${cachedCounts.comments} comments · ${cachedCounts.labels} labels`}
+                    detail={`${cachedCounts.comments} comments · ${cachedCounts.labels} labels${cachedCounts.projects ? ` · ${cachedCounts.projects} projects` : ''}`}
                   />
                   <MetricCard
                     label="Pending Edits"

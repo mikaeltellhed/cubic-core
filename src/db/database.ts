@@ -7,6 +7,8 @@ import type {
   GitHubIssue,
   GitHubLabel,
   GitHubMilestone,
+  GitHubProject,
+  GitHubProjectItem,
   GitHubTimelineEvent,
   MutationRecord,
   ReadStateRecord,
@@ -21,6 +23,8 @@ export class CubicDatabase extends Dexie {
   timeline!: EntityTable<GitHubTimelineEvent, 'id'>;
   labels!: EntityTable<GitHubLabel, 'id'>;
   milestones!: EntityTable<GitHubMilestone, 'id'>;
+  projects!: EntityTable<GitHubProject, 'id'>;
+  projectItems!: EntityTable<GitHubProjectItem, 'id'>;
   collaborators!: EntityTable<CollaboratorRecord, 'id'>;
   mutations!: EntityTable<MutationRecord, 'id'>;
   savedViews!: EntityTable<SavedView, 'id'>;
@@ -39,6 +43,24 @@ export class CubicDatabase extends Dexie {
       timeline: 'id, repoFullName, issueKey, created_at',
       labels: 'id, repoFullName, name, syncStatus',
       milestones: 'id, repoFullName, number, state, syncStatus',
+      collaborators: 'id, repoFullName',
+      mutations: 'id, repoFullName, entityKey, status, createdAt',
+      savedViews: 'id, repoFullName, createdAt',
+      readState: 'issueKey, lastReadAt',
+      drafts: 'key, updatedAt',
+      settings: 'id',
+    });
+
+    this.version(2).stores({
+      repos: 'fullName, isDemo, lastSyncedAt',
+      issues:
+        'id, repoFullName, number, state, updated_at, localUpdatedAt, milestoneNumber, parentIssueKey, syncStatus, [repoFullName+state], [repoFullName+number]',
+      comments: 'id, repoFullName, issueKey, issueNumber, created_at, syncStatus',
+      timeline: 'id, repoFullName, issueKey, created_at',
+      labels: 'id, repoFullName, name, syncStatus',
+      milestones: 'id, repoFullName, number, state, syncStatus',
+      projects: 'id, ownerLogin, number, closed, updatedAt',
+      projectItems: 'id, projectId, issueKey, [projectId+issueKey]',
       collaborators: 'id, repoFullName',
       mutations: 'id, repoFullName, entityKey, status, createdAt',
       savedViews: 'id, repoFullName, createdAt',
@@ -79,7 +101,7 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSe
   return next;
 }
 
-/** Wipes all cached repository, issue, comment, draft, and outbox data (used on logout & account switch). */
+/** Wipes all cached repository, issue, project, comment, draft, and outbox data (used on logout & account switch). */
 export async function clearAllWorkspaceData(): Promise<void> {
   await db.transaction(
     'rw',
@@ -90,6 +112,8 @@ export async function clearAllWorkspaceData(): Promise<void> {
       db.timeline,
       db.labels,
       db.milestones,
+      db.projects,
+      db.projectItems,
       db.collaborators,
       db.mutations,
       db.savedViews,
@@ -104,6 +128,8 @@ export async function clearAllWorkspaceData(): Promise<void> {
         db.timeline.clear(),
         db.labels.clear(),
         db.milestones.clear(),
+        db.projects.clear(),
+        db.projectItems.clear(),
         db.collaborators.clear(),
         db.mutations.clear(),
         db.savedViews.clear(),

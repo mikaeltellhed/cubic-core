@@ -25,6 +25,12 @@ const LabelsView = lazy(() =>
 const MilestonesView = lazy(() =>
   import('./components/MilestonesView').then((m) => ({ default: m.MilestonesView }))
 );
+const ProjectsView = lazy(() =>
+  import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView }))
+);
+const ProjectDetailView = lazy(() =>
+  import('./components/ProjectDetailView').then((m) => ({ default: m.ProjectDetailView }))
+);
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -62,6 +68,11 @@ export function App() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createDefaultStatus, setCreateDefaultStatus] = useState<WorkflowStatus>('todo');
+  const [createProjectCtx, setCreateProjectCtx] = useState<{
+    projectId: string | null;
+    statusOptionId?: string | null;
+    statusValue?: string | null;
+  }>({ projectId: null });
   const [connectOpen, setConnectOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -144,10 +155,18 @@ export function App() {
       setFocusedId((curr) => (curr === oldId ? newId : curr));
       setSelectedIds((prev) => prev.map((id) => (id === oldId ? newId : id)));
     });
+    const unsubProjectRemap = syncEngine.onProjectRemapped((oldId, newId) => {
+      setNav((curr) =>
+        curr.type === 'projects' && curr.projectId === oldId
+          ? { ...curr, projectId: newId }
+          : curr
+      );
+    });
     const stopBg = syncEngine.startBackgroundSync();
     return () => {
       unsubSync();
       unsubRemap();
+      unsubProjectRemap();
       stopBg();
     };
   }, []);
@@ -159,6 +178,8 @@ export function App() {
   const allIssues = useLiveQuery(() => db.issues.toArray(), []) ?? [];
   const allLabels = useLiveQuery(() => db.labels.toArray(), []) ?? [];
   const allMilestones = useLiveQuery(() => db.milestones.toArray(), []) ?? [];
+  const allProjects = useLiveQuery(() => db.projects.toArray(), []) ?? [];
+  const allProjectItems = useLiveQuery(() => db.projectItems.toArray(), []) ?? [];
   const allCollaborators = useLiveQuery(() => db.collaborators.toArray(), []) ?? [];
   const mutations = useLiveQuery(() => db.mutations.orderBy('createdAt').toArray(), []) ?? [];
   const savedViews = useLiveQuery(() => db.savedViews.toArray(), []) ?? [];
@@ -345,8 +366,16 @@ export function App() {
       }
     } else if (next.type === 'my_issues') {
       setFilters(DEFAULT_FILTERS);
+    } else if (next.type === 'projects' && !next.projectId) {
+      void syncEngine.syncProjects({ syncItems: true });
     }
   }, [savedViews]);
+
+  const handleOpenProject = useCallback((projectId: string) => {
+    setOpenIssueId(null);
+    setSelectedIds([]);
+    setNav({ type: 'projects', projectId });
+  }, []);
 
   const handleToggleTheme = useCallback(() => {
     const next = settings.theme === 'dark' ? 'light' : 'dark';
@@ -420,6 +449,11 @@ export function App() {
         }
         if (key === 'p') {
           e.preventDefault();
+          handleNavigate({ type: 'projects' });
+          return;
+        }
+        if (key === 'o') {
+          e.preventDefault();
           handleNavigate({ type: 'milestones' });
           return;
         }
@@ -443,6 +477,9 @@ export function App() {
       if (key === 'c' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         setCreateDefaultStatus('todo');
+        setCreateProjectCtx({
+          projectId: nav.type === 'projects' && nav.projectId ? nav.projectId : null,
+        });
         setCreateOpen(true);
         return;
       }
@@ -510,7 +547,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, orderedIssueIds, focusedId, selectedIds.length, handleNavigate]);
+  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, orderedIssueIds, focusedId, selectedIds.length, handleNavigate, nav]);
 
   const pendingMutationsCount = mutations.filter((m) => m.status !== 'error').length;
   const failedMutationsCount = mutations.filter((m) => m.status === 'error').length;
@@ -552,6 +589,7 @@ export function App() {
         onOpenCommandPalette={() => setCommandOpen(true)}
         onOpenNewIssue={() => {
           setCreateDefaultStatus('todo');
+          setCreateProjectCtx({ projectId: null });
           setCreateOpen(true);
         }}
         onOpenConnectRepo={() => setConnectOpen(true)}
@@ -571,6 +609,9 @@ export function App() {
                 onOpenIssue={(id) => setOpenIssueId(id)}
                 labels={allLabels}
                 milestones={allMilestones}
+                projects={allProjects}
+                projectItems={allProjectItems}
+                onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
               />
             ) : nav.type === 'inbox' ? (
@@ -579,8 +620,56 @@ export function App() {
                 readStates={readStates}
                 labels={allLabels}
                 milestones={allMilestones}
+                projects={allProjects}
+                projectItems={allProjectItems}
+                onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
               />
+            ) : nav.type === 'projects' ? (
+              (() => {
+                const activeProject = nav.projectId
+                  ? allProjects.find((p) => p.id === nav.projectId)
+                  : undefined;
+                if (activeProject) {
+                  return (
+                    <ProjectDetailView
+                      project={activeProject}
+                      projectItems={allProjectItems.filter((pi) => pi.projectId === activeProject.id)}
+                      allIssues={allIssues}
+                      labels={allLabels}
+                      milestones={allMilestones}
+                      display={display}
+                      onChangeDisplay={setDisplay}
+                      onBack={() => handleNavigate({ type: 'projects', owner: nav.owner })}
+                      onOpenIssue={(id) => setOpenIssueId(id)}
+                      onCreateIssueInProject={({
+                        projectId,
+                        statusOptionId,
+                        statusValue,
+                        workflowStatus,
+                      }) => {
+                        setCreateDefaultStatus(workflowStatus ?? 'todo');
+                        setCreateProjectCtx({ projectId, statusOptionId, statusValue });
+                        setCreateOpen(true);
+                      }}
+                    />
+                  );
+                }
+                return (
+                  <ProjectsView
+                    projects={allProjects}
+                    projectItems={allProjectItems}
+                    issues={allIssues}
+                    repos={repos}
+                    settings={settings}
+                    syncRuntime={syncRuntime}
+                    ownerFilter={nav.owner ?? null}
+                    onOpenProject={(projectId) =>
+                      setNav({ type: 'projects', projectId, owner: nav.owner })
+                    }
+                  />
+                );
+              })()
             ) : nav.type === 'labels' ? (
               <LabelsView
                 labels={allLabels}
@@ -617,6 +706,7 @@ export function App() {
                   comments: commentsCount,
                   labels: allLabels.length,
                   milestones: allMilestones.length,
+                  projects: allProjects.length,
                 }}
                 isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
                 onSetTheme={handleSetTheme}
@@ -632,10 +722,14 @@ export function App() {
                 activeTab={activeTab}
                 onSelectTab={(tab) => setActiveTab(tab)}
                 issues={filteredIssues}
+                allIssues={allIssues}
                 repos={repos}
                 showRepoPrefix={activeRepo === 'all' && repos.length > 1}
                 labels={allLabels}
                 milestones={allMilestones}
+                projects={allProjects}
+                projectItems={allProjectItems}
+                onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
                 filters={filters}
                 onChangeFilters={setFilters}
@@ -651,6 +745,7 @@ export function App() {
                 onOpenIssue={(id) => setOpenIssueId(id)}
                 onCreateIssue={(status) => {
                   setCreateDefaultStatus(status ?? 'todo');
+                  setCreateProjectCtx({ projectId: null });
                   setCreateOpen(true);
                 }}
                 onSyncNow={() => void syncEngine.syncAllRepos()}
@@ -672,10 +767,13 @@ export function App() {
             open={commandOpen}
             onClose={() => setCommandOpen(false)}
             issues={allIssues}
+            projects={allProjects}
             settings={settings}
             onOpenIssue={(id) => setOpenIssueId(id)}
+            onOpenProject={handleOpenProject}
             onNewIssue={() => {
               setCreateDefaultStatus('todo');
+              setCreateProjectCtx({ projectId: null });
               setCreateOpen(true);
             }}
             onNavigate={(target) => {
@@ -699,12 +797,19 @@ export function App() {
         {createOpen && (
           <CreateIssueModal
             open={createOpen}
-            onClose={() => setCreateOpen(false)}
+            onClose={() => {
+              setCreateOpen(false);
+              setCreateProjectCtx({ projectId: null });
+            }}
             repos={repos}
             defaultRepo={activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? ''}
             defaultStatus={createDefaultStatus}
+            defaultProjectId={createProjectCtx.projectId}
+            defaultProjectStatusOptionId={createProjectCtx.statusOptionId}
+            defaultProjectStatusValue={createProjectCtx.statusValue}
             labels={allLabels}
             milestones={allMilestones}
+            projects={allProjects}
             collaborators={uniqueCollaborators}
             onCreated={(id) => setOpenIssueId(id)}
           />

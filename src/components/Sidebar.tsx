@@ -27,13 +27,14 @@ import {
 } from 'lucide-react';
 import { getEffectiveToken, useAuthSession } from '../services/authSession';
 import type { AppSettings, RepoRecord, SavedView } from '../types/github';
-import { CubicLogo } from './Icons';
+import { CubicLogo, ProjectCubeIcon } from './Icons';
 import type { SettingsTab } from './SettingsView';
 
 export type NavSection =
   | { type: 'inbox' }
   | { type: 'my_issues' }
   | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'triage' | 'closed' }
+  | { type: 'projects'; projectId?: string; owner?: string }
   | { type: 'milestones' }
   | { type: 'labels' }
   | { type: 'saved_view'; viewId: string }
@@ -302,6 +303,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => onNavigate({ type: 'projects' })}
+                className={navItemClass(nav.type === 'projects' && !nav.owner)}
+              >
+                <span className="flex items-center gap-2">
+                  <ProjectCubeIcon size={14} className="text-[var(--text-muted)]" />
+                  <span>Projects</span>
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => onNavigate({ type: 'milestones' })}
                 className={navItemClass(nav.type === 'milestones')}
               >
@@ -444,6 +455,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <span className="flex items-center gap-2">
                             <CircleDot className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
                             <span>Issues</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectRepo(repo.fullName);
+                            onNavigate({ type: 'projects', owner: repo.owner });
+                          }}
+                          className={navItemClass(
+                            nav.type === 'projects' &&
+                              nav.owner?.toLowerCase() === repo.owner.toLowerCase()
+                          )}
+                        >
+                          <span className="flex items-center gap-2">
+                            <ProjectCubeIcon size={13.5} className="text-[var(--text-muted)]" />
+                            <span>Projects</span>
                           </span>
                         </button>
                       </div>

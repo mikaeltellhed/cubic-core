@@ -4,6 +4,14 @@ All notable changes to **Cubic** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Native GitHub Sub-issues**: Full local-first support for GitHub's REST Sub-issues API (`sub_issues_summary`, `parent_issue_url`, listing, creating, attaching, and detaching sub-issues) with temp-to-canonical ID remapping and instant 0ms parent progress recalculation.
+- **Nested Issue Tree & Detail Sub-issues**: Curved `└` sub-issue branch connectors in Issue List and Project Detail, softly dimmed context parent rows across status groups, interactive `◐ done/total` progress pills, `Show sub-issues` display toggle, clickable parent breadcrumbs, and a collapsible Sub-issues section in Issue Detail with inline creation and existing-issue linking.
+- **GitHub Projects v2 (Direct GraphQL)**: Direct browser-to-`api.github.com/graphql` client with strict origin validation and graceful scope/permission guidance, Dexie v2 `projects` and `projectItems` caching (fully wiped on sign-out and account switch), and `actorId`-bound optimistic project mutations.
+- **Projects UI**: Sidebar `Projects` navigation (`G` then `P`), Projects table view (`Name`, `Status`, `Target date`, `Issues`, `Progress` ring + `%`, `+ New project`), Project Detail view (`Overview` & `Issues` tabs, grouping & drag-and-drop by Project Status, nested sub-issues, collapsible `Properties` & `Progress` panel with `Scope`/`Completed` breakdown by `Assignees` and `Labels`), clickable project pills on issue rows, and Project assignment in Issue Detail and Create Issue modal.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

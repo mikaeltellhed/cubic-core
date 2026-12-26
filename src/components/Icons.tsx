@@ -181,6 +181,109 @@ export const ProgressRing: React.FC<{
   );
 };
 
+export const SubIssueProgressPill: React.FC<{
+  completed: number;
+  total: number;
+  variant?: 'pill' | 'inline';
+  expanded?: boolean;
+  onClick?: (e: React.MouseEvent) => void;
+  className?: string;
+}> = ({ completed, total, variant = 'pill', expanded, onClick, className = '' }) => {
+  const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
+  const label = `${completed} of ${total} sub-issues completed`;
+
+  if (variant === 'inline') {
+    return (
+      <span
+        title={label}
+        className={`inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] tabular-nums ${className}`}
+      >
+        <ProgressRing percent={percent} size={13} color="var(--accent)" />
+        <span>
+          {completed}/{total}
+        </span>
+      </span>
+    );
+  }
+
+  const Tag = onClick ? 'button' : 'span';
+  return (
+    <Tag
+      {...(onClick ? { type: 'button' as const, onClick, 'aria-expanded': expanded } : {})}
+      title={onClick ? `${label} — click to ${expanded ? 'collapse' : 'expand'} sub-issues` : label}
+      className={`inline-flex items-center gap-1.5 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] tabular-nums transition-colors ${
+        onClick ? 'hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer' : ''
+      } ${className}`}
+    >
+      <ProgressRing percent={percent} size={13} color="var(--accent)" />
+      <span>
+        {completed}/{total}
+      </span>
+    </Tag>
+  );
+};
+
+const PROJECT_ACCENT_COLORS = [
+  '#5e6ad2',
+  '#d97706',
+  '#e11d48',
+  '#0891b2',
+  '#16a34a',
+  '#9333ea',
+];
+
+export function getProjectAccentColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  return PROJECT_ACCENT_COLORS[Math.abs(hash) % PROJECT_ACCENT_COLORS.length];
+}
+
+export const ProjectCubeIcon: React.FC<{
+  size?: number;
+  color?: string;
+  className?: string;
+}> = ({ size = 14, color = 'currentColor', className = '' }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 16 16"
+    fill="none"
+    className={`shrink-0 ${className}`}
+    aria-hidden="true"
+  >
+    <path
+      d="M8 1.9L13.4 4.95V11.05L8 14.1L2.6 11.05V4.95L8 1.9Z"
+      stroke={color}
+      strokeWidth="1.35"
+      strokeLinejoin="round"
+    />
+    <path d="M8 8.05L13.2 5.1" stroke={color} strokeWidth="1.25" strokeLinecap="round" />
+    <path d="M8 8.05L2.8 5.1" stroke={color} strokeWidth="1.25" strokeLinecap="round" />
+    <path d="M8 8.05V13.9" stroke={color} strokeWidth="1.25" strokeLinecap="round" />
+  </svg>
+);
+
+export const SubIssueBranchLine: React.FC<{ isLast?: boolean }> = ({ isLast = true }) => (
+  <svg
+    width="18"
+    height="42"
+    viewBox="0 0 18 42"
+    fill="none"
+    className="shrink-0 -ml-1 mr-0.5 text-[var(--border-default)]"
+    aria-hidden="true"
+  >
+    {/* Vertical line from top to bend (or full height if siblings follow) */}
+    <path
+      d={isLast ? 'M7 0V17.5C7 20 8.5 21.5 11 21.5H16' : 'M7 0V42M7 17.5C7 20 8.5 21.5 11 21.5H16'}
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinecap="round"
+    />
+  </svg>
+);
+
 export const AvatarStack: React.FC<{ users: GitHubUser[]; size?: number; max?: number }> = ({
   users,
   size = 18,

@@ -166,10 +166,55 @@ function mapReactions(raw: any, existing?: ReactionSummary): ReactionSummary {
   };
 }
 
+export function parseParentIssueUrl(
+  rawUrl: unknown
+): { parentIssueKey: string; parentIssueNumber: number } | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.origin !== API_BASE) return null;
+    const match = parsed.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
+    if (!match) return null;
+    const parentIssueNumber = Number(match[3]);
+    if (!Number.isFinite(parentIssueNumber) || parentIssueNumber <= 0) return null;
+    return {
+      parentIssueKey: `${match[1]}/${match[2]}#${parentIssueNumber}`,
+      parentIssueNumber,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIssue): GitHubIssue {
+  const hasParentField = raw && typeof raw === 'object' && 'parent_issue_url' in raw;
+  const parsedParent = hasParentField ? parseParentIssueUrl(raw.parent_issue_url) : null;
+  const parentIssueKey = hasParentField
+    ? (parsedParent?.parentIssueKey ?? null)
+    : (existing?.parentIssueKey ?? null);
+  const parentIssueNumber = hasParentField
+    ? (parsedParent?.parentIssueNumber ?? null)
+    : (existing?.parentIssueNumber ?? null);
+
+  const rawSummary = raw?.sub_issues_summary;
+  const subIssuesSummary =
+    rawSummary && typeof rawSummary === 'object' && typeof rawSummary.total === 'number'
+      ? {
+          total: Number(rawSummary.total) || 0,
+          completed: Number(rawSummary.completed) || 0,
+          percentCompleted:
+            typeof rawSummary.percent_completed === 'number'
+              ? rawSummary.percent_completed
+              : rawSummary.total > 0
+                ? Math.round((Number(rawSummary.completed || 0) / Number(rawSummary.total)) * 100)
+                : 0,
+        }
+      : existing?.subIssuesSummary;
+
   return {
     id: `${repoFullName}#${raw.number}`,
     githubId: raw.id,
+    nodeId: typeof raw.node_id === 'string' ? raw.node_id : existing?.nodeId,
     repoFullName,
     number: raw.number,
     title: raw.title ?? '',
@@ -184,6 +229,10 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
       ? raw.labels.map((l: any) => (typeof l === 'string' ? l : l.name))
       : [],
     milestoneNumber: raw.milestone ? raw.milestone.number : null,
+    parentIssueKey,
+    parentIssueNumber,
+    subIssuesSummary,
+    subIssuesLoadedAt: existing?.subIssuesLoadedAt,
     commentsCount: raw.comments ?? 0,
     reactions: mapReactions(raw.reactions, existing?.reactions),
     created_at: raw.created_at,
@@ -677,5 +726,67 @@ export const githubApi = {
       token
     );
     return (data ?? []).map(mapUser);
+  },
+
+  async listSubIssues(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string
+  ): Promise<Record<string, unknown>[]> {
+    const { data } = await ghRequest<Record<string, unknown>[]>(
+      `/repos/${owner}/${repo}/issues/${number}/sub_issues?per_page=100`,
+      token
+    );
+    return data ?? [];
+  },
+
+  async getParentIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      const { data } = await ghRequest<Record<string, unknown>>(
+        `/repos/${owner}/${repo}/issues/${number}/parent`,
+        token
+      );
+      return data ?? null;
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  async addSubIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    subIssueId: number,
+    token: string
+  ): Promise<Record<string, unknown> | null> {
+    const { data } = await ghRequest<Record<string, unknown>>(
+      `/repos/${owner}/${repo}/issues/${number}/sub_issues`,
+      token,
+      {
+        method: 'POST',
+        body: { sub_issue_id: subIssueId },
+      }
+    );
+    return data;
+  },
+
+  async removeSubIssue(
+    owner: string,
+    repo: string,
+    number: number,
+    subIssueId: number,
+    token: string
+  ): Promise<void> {
+    await ghRequest(`/repos/${owner}/${repo}/issues/${number}/sub_issue`, token, {
+      method: 'DELETE',
+      body: { sub_issue_id: subIssueId },
+    });
   },
 };

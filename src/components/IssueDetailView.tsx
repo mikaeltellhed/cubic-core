@@ -5,6 +5,7 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   Diamond,
@@ -14,11 +15,15 @@ import {
   Link2,
   Lock,
   Pencil,
+  Plus,
   Quote,
+  Search,
   Tag,
   Trash2,
+  Unlink,
   Unlock,
   UserCircle2,
+  X,
 } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine } from '../services/syncEngine';
@@ -26,6 +31,8 @@ import type {
   GitHubComment,
   GitHubLabel,
   GitHubMilestone,
+  GitHubProject,
+  GitHubProjectItem,
   GitHubTimelineEvent,
   GitHubUser,
   LockReason,
@@ -42,7 +49,15 @@ import {
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { formatDueDate, formatFullDate, formatRelativeDate } from '../utils/time';
-import { PriorityIcon, ProgressRing, StatusIcon, UserAvatar } from './Icons';
+import {
+  AvatarStack,
+  PriorityIcon,
+  ProgressRing,
+  ProjectCubeIcon,
+  StatusIcon,
+  SubIssueProgressPill,
+  UserAvatar,
+} from './Icons';
 import { AnchoredPopover } from './AnchoredPopover';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ReactionBar } from './ReactionBar';
@@ -55,6 +70,9 @@ interface IssueDetailViewProps {
   onOpenIssue: (issueId: string) => void;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  projects?: GitHubProject[];
+  projectItems?: GitHubProjectItem[];
+  onOpenProject?: (projectId: string) => void;
   collaborators: GitHubUser[];
 }
 
@@ -72,9 +90,24 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   onOpenIssue,
   labels,
   milestones,
+  projects = [],
+  projectItems = [],
+  onOpenProject,
   collaborators,
 }) => {
   const issue = useLiveQuery(() => db.issues.get(issueId), [issueId]);
+  const parentIssue = useLiveQuery(
+    () => (issue?.parentIssueKey ? db.issues.get(issue.parentIssueKey) : undefined),
+    [issue?.parentIssueKey]
+  );
+  const subIssues = useLiveQuery(
+    () => db.issues.where('parentIssueKey').equals(issueId).sortBy('number'),
+    [issueId]
+  );
+  const repoIssuesForPicker = useLiveQuery(
+    () => (issue ? db.issues.where('repoFullName').equals(issue.repoFullName).toArray() : []),
+    [issue?.repoFullName]
+  );
   const comments = useLiveQuery(
     () => db.comments.where('issueKey').equals(issueId).sortBy('created_at'),
     [issueId]
@@ -101,6 +134,15 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const [bodyDraft, setBodyDraft] = useState('');
   const [bodyTab, setBodyTab] = useState<'write' | 'preview'>('write');
 
+  const [subIssuesOpen, setSubIssuesOpen] = useState(true);
+  const [subComposerOpen, setSubComposerOpen] = useState(false);
+  const [subComposerMode, setSubComposerMode] = useState<'create' | 'link'>('create');
+  const [newSubTitle, setNewSubTitle] = useState('');
+  const [linkSubQuery, setLinkSubQuery] = useState('');
+
+  const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+  const [projectSearch, setProjectSearch] = useState('');
+
   const [commentBody, setCommentBody] = useState('');
   const [commentTab, setCommentTab] = useState<'write' | 'preview'>('write');
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
@@ -120,6 +162,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
 
   const assigneeBtnRef = useRef<HTMLButtonElement>(null);
   const labelBtnRef = useRef<HTMLButtonElement>(null);
+  const projectBtnRef = useRef<HTMLButtonElement>(null);
   const lockBtnRef = useRef<HTMLButtonElement>(null);
 
   // Quick property shortcuts inside Issue Detail (S, P, A, L, M)
@@ -163,6 +206,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   // Prefetch details silently when opening an issue + mark as read in inbox
   useEffect(() => {
     void syncEngine.prefetchIssueDetails(issueId);
+    void syncEngine.prefetchSubIssues(issueId);
     void db.readState.put({ issueKey: issueId, lastReadAt: new Date().toISOString() });
     setEditingTitle(false);
     setEditingBody(false);
@@ -171,6 +215,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     setLockMenuOpen(false);
     setLabelPickerOpen(false);
     setAssigneePickerOpen(false);
+    setProjectPickerOpen(false);
+    setSubComposerOpen(false);
+    setNewSubTitle('');
+    setLinkSubQuery('');
 
     // Load saved comment draft from IndexedDB
     void db.drafts.get(`comment::${issueId}`).then((d) => {
@@ -244,6 +292,46 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   );
   const repoMilestones = milestones.filter((m) => m.repoFullName === issue.repoFullName);
   const activeMilestone = repoMilestones.find((m) => m.number === issue.milestoneNumber);
+
+  const cachedSubList = subIssues ?? [];
+  const subTotal = Math.max(issue.subIssuesSummary?.total ?? 0, cachedSubList.length);
+  const subCompleted =
+    issue.subIssuesLoadedAt || cachedSubList.length >= subTotal
+      ? cachedSubList.filter((s) => s.state === 'closed').length
+      : Math.max(
+          issue.subIssuesSummary?.completed ?? 0,
+          cachedSubList.filter((s) => s.state === 'closed').length
+        );
+
+  const candidateSubIssues = (repoIssuesForPicker ?? [])
+    .filter(
+      (candidate) =>
+        candidate.id !== issue.id &&
+        candidate.id !== issue.parentIssueKey &&
+        candidate.parentIssueKey !== issue.id &&
+        (!linkSubQuery.trim() ||
+          candidate.title.toLowerCase().includes(linkSubQuery.trim().toLowerCase()) ||
+          `#${candidate.number}`.includes(linkSubQuery.trim()))
+    )
+    .slice(0, 12);
+
+  const issueProjectItems = projectItems.filter((pi) => pi.issueKey === issue.id);
+  const projectById = new Map(projects.map((p) => [p.id, p]));
+  const assignedProjectIds = new Set(issueProjectItems.map((pi) => pi.projectId));
+  const filteredProjects = projects.filter(
+    (p) =>
+      !projectSearch.trim() ||
+      p.title.toLowerCase().includes(projectSearch.trim().toLowerCase()) ||
+      p.ownerLogin.toLowerCase().includes(projectSearch.trim().toLowerCase())
+  );
+
+  const handleCreateSubIssue = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newSubTitle.trim()) return;
+    await syncEngine.createSubIssueLocal(issue.id, { title: newSubTitle.trim() });
+    setNewSubTitle('');
+    setSubIssuesOpen(true);
+  };
 
   const handleSaveTitle = () => {
     setEditingTitle(false);
@@ -328,12 +416,37 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
             <ArrowLeft className="w-4 h-4" />
           </button>
 
-          <div className="flex items-center gap-2 text-[13px] min-w-0">
+          <nav aria-label="Issue breadcrumb" className="flex items-center gap-1.5 text-[13px] min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer shrink-0 hidden sm:inline"
+            >
+              Issues
+            </button>
+            <ChevronRight className="w-3 h-3 text-[var(--text-faint)] shrink-0 hidden sm:inline" />
+            {parentIssue && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenIssue(parentIssue.id)}
+                  className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] truncate max-w-[200px] cursor-pointer"
+                  title={`Parent issue: #${parentIssue.number} ${parentIssue.title}`}
+                >
+                  <span className="font-mono-tabular text-[var(--text-muted)] shrink-0">
+                    #{parentIssue.number}
+                  </span>
+                  <span className="truncate">{parentIssue.title}</span>
+                </button>
+                <ChevronRight className="w-3 h-3 text-[var(--text-faint)] shrink-0" />
+              </>
+            )}
             <span className="font-mono-tabular text-[var(--text-muted)] shrink-0">
-              {repoShort} {issue.number > 0 ? `#${issue.number}` : 'NEW'}
+              {!parentIssue && `${repoShort} `}
+              {issue.number > 0 ? `#${issue.number}` : 'NEW'}
             </span>
             <span className="text-[var(--text-primary)] font-medium truncate">{issue.title}</span>
-          </div>
+          </nav>
 
           {issue.syncStatus === 'error' && (
             <span
@@ -544,6 +657,208 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                 onToggle={(content) => void syncEngine.toggleIssueReactionLocal(issue.id, content)}
               />
             </div>
+
+            {/* Native GitHub Sub-issues Section (matches Screenshot 2) */}
+            <section className="space-y-2 pb-2 border-b border-[var(--border-subtle)]">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  aria-expanded={subIssuesOpen}
+                  onClick={() => setSubIssuesOpen((v) => !v)}
+                  className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)] hover:text-[var(--text-primary)] cursor-pointer select-none"
+                >
+                  {subIssuesOpen ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  )}
+                  <span>Sub-issues</span>
+                  {subTotal > 0 && (
+                    <SubIssueProgressPill
+                      completed={subCompleted}
+                      total={subTotal}
+                      variant="inline"
+                    />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSubIssuesOpen(true);
+                    setSubComposerOpen((v) => !v);
+                    setSubComposerMode('create');
+                  }}
+                  title="Add sub-issue"
+                  aria-label="Add sub-issue"
+                  className="h-[26px] px-2 rounded-[6px] inline-flex items-center gap-1 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {subTotal === 0 && <span>Add sub-issues</span>}
+                </button>
+              </div>
+
+              {subIssuesOpen && (
+                <div className="space-y-1">
+                  {cachedSubList.map((child) => {
+                    const childStatus = getIssueWorkflowStatus(child);
+                    return (
+                      <div
+                        key={child.id}
+                        onClick={() => onOpenIssue(child.id)}
+                        className="group flex items-center justify-between gap-2.5 h-[36px] px-2 -mx-2 rounded-[7px] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <button
+                            type="button"
+                            title={child.state === 'open' ? 'Mark sub-issue done' : 'Reopen sub-issue'}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void syncEngine.updateIssueLocal(child.id, {
+                                workflowStatus: child.state === 'open' ? 'done' : 'todo',
+                              });
+                            }}
+                            className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer shrink-0"
+                          >
+                            <StatusIcon status={childStatus} size={14} />
+                          </button>
+                          <span className="font-mono-tabular text-[12px] text-[var(--text-muted)] shrink-0">
+                            {child.number > 0 ? `#${child.number}` : 'NEW'}
+                          </span>
+                          <span
+                            className={`text-[13px] truncate ${
+                              child.state === 'closed'
+                                ? 'text-[var(--text-muted)]'
+                                : 'text-[var(--text-primary)] font-medium'
+                            }`}
+                          >
+                            {child.title}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {child.assignees.length > 0 && (
+                            <AvatarStack users={child.assignees} size={18} max={2} />
+                          )}
+                          <button
+                            type="button"
+                            title="Remove from sub-issues"
+                            aria-label={`Unlink #${child.number}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void syncEngine.detachSubIssueLocal(issue.id, child.id);
+                            }}
+                            className="opacity-0 group-hover:opacity-100 w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] transition-opacity cursor-pointer"
+                          >
+                            <Unlink className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {subComposerOpen && (
+                    <div className="mt-1.5 rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-surface)]/80 p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setSubComposerMode('create')}
+                            className={`h-[24px] px-2 rounded-[5px] text-[11.5px] font-medium cursor-pointer ${
+                              subComposerMode === 'create'
+                                ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            Create new
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSubComposerMode('link')}
+                            className={`h-[24px] px-2 rounded-[5px] text-[11.5px] font-medium cursor-pointer ${
+                              subComposerMode === 'link'
+                                ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            Add existing
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSubComposerOpen(false)}
+                          aria-label="Close sub-issue composer"
+                          className="w-5 h-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {subComposerMode === 'create' ? (
+                        <form onSubmit={(e) => void handleCreateSubIssue(e)} className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={newSubTitle}
+                            onChange={(e) => setNewSubTitle(e.target.value)}
+                            placeholder="Sub-issue title…"
+                            className="flex-1 min-w-0 h-[30px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!newSubTitle.trim()}
+                            className="h-[30px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-white text-[12px] font-medium cursor-pointer"
+                          >
+                            Create
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="relative flex items-center">
+                            <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none" />
+                            <input
+                              type="text"
+                              autoFocus
+                              value={linkSubQuery}
+                              onChange={(e) => setLinkSubQuery(e.target.value)}
+                              placeholder="Search existing issues by #number or title…"
+                              className="w-full h-[30px] pl-8 pr-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none"
+                            />
+                          </div>
+                          <div className="max-h-[180px] overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-[6px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+                            {candidateSubIssues.length === 0 ? (
+                              <div className="px-3 py-3 text-center text-[12px] text-[var(--text-muted)]">
+                                No matching issues in this repository.
+                              </div>
+                            ) : (
+                              candidateSubIssues.map((cand) => (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  onClick={() => {
+                                    void syncEngine.attachSubIssueLocal(issue.id, cand.id);
+                                    setLinkSubQuery('');
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 h-[32px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
+                                >
+                                  <StatusIcon status={getIssueWorkflowStatus(cand)} size={13} />
+                                  <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)] shrink-0">
+                                    #{cand.number}
+                                  </span>
+                                  <span className="text-[12.5px] text-[var(--text-primary)] truncate">
+                                    {cand.title}
+                                  </span>
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
 
             {/* Activity & Comments Feed */}
             <section className="space-y-4">
@@ -1077,6 +1392,149 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                 )}
               </div>
             </AnchoredPopover>
+          </div>
+
+          {/* Project Section (GitHub Projects v2 — matches Screenshot 2) */}
+          <div className="space-y-2">
+            <span className="text-[12px] font-medium text-[var(--text-muted)] block">Project</span>
+
+            {issueProjectItems.length > 0 && (
+              <div className="space-y-2">
+                {issueProjectItems.map((pi) => {
+                  const proj = projectById.get(pi.projectId);
+                  if (!proj) return null;
+                  const statusField = proj.fields.find(
+                    (f) => f.dataType === 'SINGLE_SELECT' && f.name.toLowerCase() === 'status'
+                  );
+
+                  return (
+                    <div key={pi.id} className="space-y-1">
+                      <div className="group flex items-center justify-between gap-1 -mx-2.5 px-2.5 h-[30px] rounded-[7px] hover:bg-[var(--bg-hover)] transition-colors">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProject?.(proj.id)}
+                          className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                        >
+                          <ProjectCubeIcon size={14} className="text-[var(--text-secondary)]" />
+                          <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                            {proj.title}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          title={`Remove from ${proj.title}`}
+                          aria-label={`Remove from ${proj.title}`}
+                          onClick={() => void syncEngine.removeIssueFromProjectLocal(proj.id, issue.id)}
+                          className="opacity-0 group-hover:opacity-100 w-5 h-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {statusField && statusField.options && statusField.options.length > 0 && (
+                        <div className="pl-5">
+                          <SelectMenu
+                            ariaLabel={`${proj.title} status`}
+                            searchPlaceholder="Set project status…"
+                            showChevron={true}
+                            variant="pill"
+                            align="right"
+                            menuWidth={210}
+                            value={pi.statusOptionId ?? ''}
+                            onChange={(nextOptId) => {
+                              const opt = statusField.options?.find((o) => o.id === nextOptId);
+                              void syncEngine.updateProjectItemFieldLocal(
+                                proj.id,
+                                pi.id,
+                                statusField,
+                                nextOptId
+                                  ? { singleSelectOptionId: nextOptId, displayValue: opt?.name }
+                                  : null
+                              );
+                            }}
+                            options={[
+                              { value: '', label: 'No status', muted: true },
+                              ...statusField.options.map((o) => ({
+                                value: o.id,
+                                label: o.name,
+                              })),
+                            ]}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div>
+              <button
+                ref={projectBtnRef}
+                type="button"
+                onClick={() => {
+                  setProjectSearch('');
+                  setProjectPickerOpen((v) => !v);
+                }}
+                className={`w-full flex items-center gap-2 h-[30px] px-2.5 -mx-2.5 rounded-[7px] text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer ${
+                  projectPickerOpen ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]' : ''
+                }`}
+              >
+                <ProjectCubeIcon size={14} />
+                <span>{issueProjectItems.length > 0 ? 'Add to another project' : 'Add to project'}</span>
+              </button>
+
+              <AnchoredPopover
+                open={projectPickerOpen}
+                onClose={() => setProjectPickerOpen(false)}
+                anchorRef={projectBtnRef}
+                width={252}
+                placement="left-start"
+              >
+                <div className="flex items-center gap-2 px-3 h-[38px] border-b border-[var(--border-subtle)]">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={projectSearch}
+                    onChange={(e) => setProjectSearch(e.target.value)}
+                    placeholder="Select project…"
+                    className="flex-1 bg-transparent border-none outline-none focus-visible:outline-none text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                  />
+                </div>
+                <div className="p-1.5 max-h-[260px] overflow-y-auto space-y-0.5">
+                  {filteredProjects.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">
+                      No GitHub Projects synced yet
+                    </div>
+                  ) : (
+                    filteredProjects.map((p) => {
+                      const assigned = assignedProjectIds.has(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            if (assigned) {
+                              void syncEngine.removeIssueFromProjectLocal(p.id, issue.id);
+                            } else {
+                              void syncEngine.addIssueToProjectLocal(p.id, issue.id);
+                            }
+                            setProjectPickerOpen(false);
+                          }}
+                          className="w-full flex items-center justify-between px-2.5 h-[32px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <ProjectCubeIcon size={13.5} className="text-[var(--text-muted)]" />
+                            <span className="truncate">{p.title}</span>
+                          </span>
+                          {assigned && <Check className="w-3.5 h-3.5 text-[var(--text-primary)] shrink-0" />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </AnchoredPopover>
+            </div>
           </div>
 
           {/* Milestone Section */}

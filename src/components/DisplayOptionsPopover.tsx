@@ -12,6 +12,7 @@ const PROPERTY_CHIPS: { key: keyof DisplayOptions; label: string }[] = [
   { key: 'showPriority', label: 'Priority' },
   { key: 'showId', label: 'ID' },
   { key: 'showLabels', label: 'Labels' },
+  { key: 'showProject', label: 'Project' },
   { key: 'showMilestone', label: 'Milestone' },
   { key: 'showTasks', label: 'Tasks' },
   { key: 'showComments', label: 'Comments' },
@@ -154,6 +155,25 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
 
           {/* Toggle Switches */}
           <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+            <label className="flex items-center justify-between cursor-pointer">
+              <span className="text-[12.5px] text-[var(--text-secondary)]">Show sub-issues</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={display.showSubIssues}
+                onClick={() => onChange({ ...display, showSubIssues: !display.showSubIssues })}
+                className={`w-7 h-4 rounded-full p-0.5 transition-colors cursor-pointer ${
+                  display.showSubIssues ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`block w-3 h-3 rounded-full bg-white transition-transform ${
+                    display.showSubIssues ? 'translate-x-3' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </label>
+
             <label className="flex items-center justify-between cursor-pointer">
               <span className="text-[12.5px] text-[var(--text-secondary)]">Show closed issues</span>
               <button

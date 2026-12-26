@@ -9,6 +9,11 @@ import {
   signOutAll,
 } from './authSession';
 import { syncEngine } from './syncEngine';
+import {
+  GitHubGraphqlError,
+  graphqlRequest,
+  isTrustedGraphqlEndpoint,
+} from './githubGraphql';
 import { renderMarkdownToHtml } from '../utils/markdown';
 
 beforeEach(async () => {
@@ -47,6 +52,32 @@ describe('Security regressions — logout isolation, account binding & refresh r
       body: 'Private notes',
       updatedAt: new Date().toISOString(),
     });
+    await db.projects.put({
+      id: 'PVT_secret',
+      number: 1,
+      ownerLogin: 'acme',
+      ownerType: 'Organization',
+      ownerId: 'O_1',
+      title: 'Confidential Roadmap',
+      shortDescription: 'Private',
+      readme: '',
+      closed: false,
+      url: 'https://github.com/orgs/acme/projects/1',
+      fields: [],
+      totalItemsCount: 1,
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+    });
+    await db.projectItems.put({
+      id: 'PVTI_secret',
+      projectId: 'PVT_secret',
+      issueKey: 'acme/private-app#1',
+      repoFullName: 'acme/private-app',
+      issueNumber: 1,
+      fieldValues: {},
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+    });
     await updateSettings({
       githubToken: 'ghp_secret_pat',
       viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
@@ -57,6 +88,8 @@ describe('Security regressions — logout isolation, account binding & refresh r
 
     expect(await db.repos.count()).toBe(0);
     expect(await db.issues.count()).toBe(0);
+    expect(await db.projects.count()).toBe(0);
+    expect(await db.projectItems.count()).toBe(0);
     expect(await db.drafts.count()).toBe(0);
     expect(await db.mutations.count()).toBe(0);
     const settings = await db.settings.get('singleton');
@@ -130,9 +163,37 @@ describe('Security regressions — logout isolation, account binding & refresh r
       defaultBranch: 'main',
       addedAt: new Date().toISOString(),
     });
+    await db.projects.put({
+      id: 'PVT_alice',
+      number: 1,
+      ownerLogin: 'alice',
+      ownerType: 'User',
+      ownerId: 'U_101',
+      title: 'Alice Private Project',
+      shortDescription: '',
+      readme: '',
+      closed: false,
+      url: 'https://github.com/users/alice/projects/1',
+      fields: [],
+      totalItemsCount: 1,
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+    });
+    await db.projectItems.put({
+      id: 'PVTI_alice',
+      projectId: 'PVT_alice',
+      issueKey: 'alice/secret#1',
+      repoFullName: 'alice/secret',
+      issueNumber: 1,
+      fieldValues: {},
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+    });
 
     await prepareForAccountSwitch(202);
     expect(await db.repos.count()).toBe(0);
+    expect(await db.projects.count()).toBe(0);
+    expect(await db.projectItems.count()).toBe(0);
     expect((await db.settings.get('singleton'))?.activeRepo).toBe('all');
   });
 
@@ -187,5 +248,80 @@ describe('Security regressions — Markdown UI spoofing prevention', () => {
     expect(html).toContain('&lt;input');
     // Legitimate Markdown task item still renders with index 0
     expect(html).toContain('<li class="md-task-item"><input type="checkbox" class="md-task-checkbox" data-task-index="0"');
+  });
+});
+
+describe('Security regressions — GraphQL origin enforcement, scope handling & project actor binding', () => {
+  it('refuses non-api.github.com GraphQL endpoints without issuing fetch', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    expect(isTrustedGraphqlEndpoint('https://api.github.com/graphql')).toBe(true);
+    expect(isTrustedGraphqlEndpoint('https://evil.example.com/graphql')).toBe(false);
+    expect(isTrustedGraphqlEndpoint('http://api.github.com/graphql')).toBe(false);
+
+    await expect(
+      graphqlRequest('{ viewer { login } }', {}, 'ghp_secret', 'https://evil.example.com/graphql')
+    ).rejects.toThrow(GitHubGraphqlError);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('handles GraphQL INSUFFICIENT_SCOPES cleanly without leaking tokens or crashing', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          errors: [
+            {
+              type: 'INSUFFICIENT_SCOPES',
+              message: 'Your token has not been granted the required scopes (read:project).',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await updateSettings({
+      githubToken: 'ghp_limited_token',
+      viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+      offlineMode: false,
+    });
+
+    await syncEngine.syncProjects({ syncItems: false });
+    const state = syncEngine.getState();
+    expect(state.projectsAccessError).toBe('insufficient_scopes');
+    expect(state.projectsErrorMessage).not.toContain('ghp_limited_token');
+  });
+
+  it('stamps project mutations with actorId and blocks flushing across account boundaries', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    await updateSettings({
+      githubToken: 'ghp_alice',
+      viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+      offlineMode: true,
+    });
+
+    await syncEngine.createProjectLocal({
+      title: 'Alice Roadmap',
+      ownerLogin: 'alice',
+      ownerType: 'User',
+    });
+
+    const muts = await db.mutations.toArray();
+    expect(muts).toHaveLength(1);
+    expect(muts[0].actorId).toBe(101);
+
+    // Switch viewer to Bob (id: 202) without clearing outbox manually
+    await updateSettings({
+      githubToken: 'ghp_bob',
+      viewer: { id: 202, login: 'bob', avatar_url: '', html_url: 'https://github.com/bob' },
+      offlineMode: false,
+    });
+
+    await syncEngine.flushMutations();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const blocked = await db.mutations.get(muts[0].id);
+    expect(blocked?.status).toBe('error');
+    expect(blocked?.lastError).toMatch(/different/i);
   });
 });

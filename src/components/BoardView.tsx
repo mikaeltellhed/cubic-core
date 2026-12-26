@@ -10,7 +10,7 @@ import {
   getIssueWorkflowStatus,
   WORKFLOW_STATUS_META,
 } from '../utils/priority';
-import { AvatarStack, PriorityIcon, StatusIcon } from './Icons';
+import { AvatarStack, PriorityIcon, StatusIcon, SubIssueProgressPill } from './Icons';
 
 interface BoardViewProps {
   issues: GitHubIssue[];
@@ -159,6 +159,14 @@ export const BoardView: React.FC<BoardViewProps> = ({
                           <Diamond className="w-2.5 h-2.5 shrink-0" />
                           <span className="truncate">{milestone.title}</span>
                         </span>
+                      )}
+
+                      {(issue.subIssuesSummary?.total ?? 0) > 0 && (
+                        <SubIssueProgressPill
+                          completed={issue.subIssuesSummary!.completed}
+                          total={issue.subIssuesSummary!.total}
+                          className="!h-[21px] !text-[11px]"
+                        />
                       )}
 
                       {tasks.total > 0 && (

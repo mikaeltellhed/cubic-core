@@ -120,9 +120,79 @@ export interface GitHubMilestone {
   syncStatus: SyncStatus;
 }
 
+export interface SubIssuesSummary {
+  total: number;
+  completed: number;
+  percentCompleted: number;
+}
+
+export type ProjectFieldDataType = 'SINGLE_SELECT' | 'DATE' | 'TEXT' | 'NUMBER' | 'ITERATION' | 'OTHER';
+
+export interface ProjectFieldOption {
+  id: string;
+  name: string;
+  color?: string;
+  description?: string;
+}
+
+export interface ProjectIterationOption {
+  id: string;
+  title: string;
+  startDate: string;
+  duration: number;
+}
+
+export interface ProjectFieldDef {
+  id: string;
+  name: string;
+  dataType: ProjectFieldDataType;
+  options?: ProjectFieldOption[];
+  iterations?: ProjectIterationOption[];
+}
+
+export interface GitHubProject {
+  id: string; // GraphQL node ID (PVT_...) or local temp ID
+  number: number;
+  ownerLogin: string;
+  ownerType: 'Organization' | 'User';
+  ownerId: string;
+  ownerAvatarUrl?: string;
+  title: string;
+  shortDescription: string;
+  readme: string;
+  closed: boolean;
+  url: string;
+  fields: ProjectFieldDef[];
+  totalItemsCount: number;
+  updatedAt: string;
+  lastSyncedAt?: string;
+  syncStatus: SyncStatus;
+}
+
+export interface GitHubProjectItem {
+  id: string; // GraphQL node ID (PVTI_...) or local temp ID
+  projectId: string;
+  issueKey: string; // `${repoFullName}#${issueNumber}`
+  issueNodeId?: string;
+  repoFullName: string;
+  issueNumber: number;
+  statusValue?: string | null;
+  statusOptionId?: string | null;
+  priorityValue?: string | null;
+  priorityOptionId?: string | null;
+  startDate?: string | null;
+  targetDate?: string | null;
+  iterationTitle?: string | null;
+  iterationId?: string | null;
+  fieldValues: Record<string, string>;
+  updatedAt: string;
+  syncStatus: SyncStatus;
+}
+
 export interface GitHubIssue {
   id: string; // `${repoFullName}#${number}` (negative number for local temp issues)
   githubId?: number;
+  nodeId?: string;
   repoFullName: string;
   number: number;
   title: string;
@@ -135,6 +205,10 @@ export interface GitHubIssue {
   assignees: GitHubUser[];
   labels: string[]; // label names
   milestoneNumber: number | null;
+  parentIssueKey?: string | null; // `${repoFullName}#${parentNumber}`
+  parentIssueNumber?: number | null;
+  subIssuesSummary?: SubIssuesSummary;
+  subIssuesLoadedAt?: string;
   commentsCount: number;
   reactions: ReactionSummary;
   created_at: string;
@@ -199,6 +273,8 @@ export type MutationOp =
   | 'update_issue'
   | 'lock_issue'
   | 'unlock_issue'
+  | 'add_sub_issue'
+  | 'remove_sub_issue'
   | 'create_comment'
   | 'update_comment'
   | 'delete_comment'
@@ -209,13 +285,18 @@ export type MutationOp =
   | 'delete_label'
   | 'create_milestone'
   | 'update_milestone'
-  | 'delete_milestone';
+  | 'delete_milestone'
+  | 'create_project'
+  | 'update_project'
+  | 'add_issue_to_project'
+  | 'remove_issue_from_project'
+  | 'update_project_item_field';
 
 export interface MutationRecord {
   id: string;
   actorId?: number; // Verified GitHub user ID that created this mutation
   repoFullName: string;
-  entityType: 'issue' | 'comment' | 'label' | 'milestone' | 'reaction';
+  entityType: 'issue' | 'comment' | 'label' | 'milestone' | 'reaction' | 'sub_issue' | 'project' | 'project_item';
   entityKey: string;
   op: MutationOp;
   payload: Record<string, unknown>;
@@ -268,6 +349,8 @@ export interface DisplayOptions {
   orderBy: OrderByOption;
   orderDir: 'asc' | 'desc';
   showClosed: boolean;
+  showSubIssues: boolean;
+  showProject: boolean;
   showId: boolean;
   showPriority: boolean;
   showLabels: boolean;
@@ -293,6 +376,7 @@ export interface DraftRecord {
   labels?: string[];
   assignees?: string[];
   milestoneNumber?: number | null;
+  projectId?: string | null;
   priority?: PriorityLevel;
   status?: WorkflowStatus;
   updatedAt: string;
@@ -331,6 +415,8 @@ export const DEFAULT_DISPLAY: DisplayOptions = {
   orderBy: 'updated',
   orderDir: 'desc',
   showClosed: true,
+  showSubIssues: true,
+  showProject: true,
   showId: true,
   showPriority: true,
   showLabels: true,

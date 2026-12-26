@@ -14,14 +14,14 @@ import {
   Sun,
   Tag,
 } from 'lucide-react';
-import type { AppSettings, GitHubIssue } from '../types/github';
+import type { AppSettings, GitHubIssue, GitHubProject } from '../types/github';
 import { getIssuePriority, getIssueWorkflowStatus } from '../utils/priority';
-import { PriorityIcon, StatusIcon } from './Icons';
+import { getProjectAccentColor, PriorityIcon, ProjectCubeIcon, StatusIcon } from './Icons';
 import { ModalDialog } from './ModalDialog';
 
 interface CommandItem {
   id: string;
-  group: 'Actions' | 'Navigation' | 'Issues';
+  group: 'Actions' | 'Navigation' | 'Projects' | 'Issues';
   title: string;
   subtitle?: string;
   shortcut?: string;
@@ -33,11 +33,21 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   issues: GitHubIssue[];
+  projects?: GitHubProject[];
   settings: AppSettings;
   onOpenIssue: (issueId: string) => void;
+  onOpenProject?: (projectId: string) => void;
   onNewIssue: () => void;
   onNavigate: (
-    target: 'inbox' | 'my_issues' | 'all_issues' | 'milestones' | 'labels' | 'settings' | 'settings_sync'
+    target:
+      | 'inbox'
+      | 'my_issues'
+      | 'all_issues'
+      | 'projects'
+      | 'milestones'
+      | 'labels'
+      | 'settings'
+      | 'settings_sync'
   ) => void;
   onOpenConnectRepo: () => void;
   onSyncNow: () => void;
@@ -49,8 +59,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onClose,
   issues,
+  projects = [],
   settings,
   onOpenIssue,
+  onOpenProject,
   onNewIssue,
   onNavigate,
   onOpenConnectRepo,
@@ -168,10 +180,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: 'nav-projects',
+        group: 'Navigation',
+        title: 'Go to Projects',
+        shortcut: 'G P',
+        icon: <ProjectCubeIcon size={14} className="text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('projects');
+        },
+      },
+      {
         id: 'nav-milestones',
         group: 'Navigation',
         title: 'Go to Milestones',
-        shortcut: 'G P',
+        shortcut: 'G O',
         icon: <Milestone className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
         onSelect: () => {
           onClose();
@@ -241,6 +264,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       }));
 
+    const matchedProjects: CommandItem[] = projects
+      .filter((p) => {
+        if (!q) return false;
+        return (
+          p.title.toLowerCase().includes(q) ||
+          p.ownerLogin.toLowerCase().includes(q) ||
+          p.shortDescription.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 6)
+      .map((p) => ({
+        id: `proj-${p.id}`,
+        group: 'Projects',
+        title: p.title,
+        subtitle: p.ownerLogin ? `@${p.ownerLogin}` : undefined,
+        icon: <ProjectCubeIcon size={14} color={getProjectAccentColor(p.id || p.title)} />,
+        onSelect: () => {
+          onClose();
+          onOpenProject?.(p.id);
+        },
+      }));
+
     const filterList = (list: CommandItem[]) =>
       !q
         ? list
@@ -249,9 +294,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           );
 
     return q
-      ? [...matchedIssues, ...filterList(actions), ...filterList(navItems)]
+      ? [...matchedProjects, ...matchedIssues, ...filterList(actions), ...filterList(navItems)]
       : [...actions, ...navItems, ...matchedIssues];
-  }, [query, issues, settings.theme, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue]);
+  }, [query, issues, projects, settings.theme, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue, onOpenProject]);
 
   useEffect(() => {
     setActiveIndex(0);

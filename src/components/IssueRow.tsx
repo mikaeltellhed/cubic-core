@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
 import { Diamond, Lock, MessageSquare } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
-import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, PriorityLevel, WorkflowStatus } from '../types/github';
+import type {
+  DisplayOptions,
+  GitHubIssue,
+  GitHubLabel,
+  GitHubMilestone,
+  GitHubProject,
+  PriorityLevel,
+  WorkflowStatus,
+} from '../types/github';
 import { parseTaskStats } from '../utils/markdown';
 import {
   getDisplayLabels,
@@ -13,7 +21,15 @@ import {
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { formatRelativeDate } from '../utils/time';
-import { AvatarStack, PriorityIcon, ProgressRing, StatusIcon } from './Icons';
+import {
+  AvatarStack,
+  PriorityIcon,
+  ProgressRing,
+  ProjectCubeIcon,
+  StatusIcon,
+  SubIssueBranchLine,
+  SubIssueProgressPill,
+} from './Icons';
 
 interface IssueRowProps {
   issue: GitHubIssue;
@@ -22,6 +38,14 @@ interface IssueRowProps {
   showRepoPrefix: boolean;
   labelColorMap: Map<string, GitHubLabel>;
   milestoneMap: Map<string, GitHubMilestone>;
+  project?: GitHubProject;
+  onOpenProject?: (projectId: string) => void;
+  isSubIssue?: boolean;
+  isLastSubIssue?: boolean;
+  isContextParent?: boolean;
+  subIssueCounts?: { total: number; completed: number };
+  subIssuesExpanded?: boolean;
+  onToggleSubIssues?: (issueId: string) => void;
   selected: boolean;
   focused: boolean;
   onToggleSelect: (issueId: string) => void;
@@ -37,6 +61,14 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
     showRepoPrefix,
     labelColorMap,
     milestoneMap,
+    project,
+    onOpenProject,
+    isSubIssue = false,
+    isLastSubIssue = true,
+    isContextParent = false,
+    subIssueCounts,
+    subIssuesExpanded = false,
+    onToggleSubIssues,
     selected,
     focused,
     onToggleSelect,
@@ -54,6 +86,10 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
       : undefined;
     const tasks = display.showTasks ? parseTaskStats(issue.body) : { completed: 0, total: 0 };
     const repoShort = issue.repoFullName.split('/')[1] ?? issue.repoFullName;
+    const effectiveSubCounts = subIssueCounts ?? {
+      total: issue.subIssuesSummary?.total ?? 0,
+      completed: issue.subIssuesSummary?.completed ?? 0,
+    };
 
     const handleMouseEnter = () => {
       onFocus(issue.id);
@@ -121,6 +157,9 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
             )}
           </span>
         </div>
+
+        {/* Sub-issue curved tree branch connector */}
+        {isSubIssue && <SubIssueBranchLine isLast={isLastSubIssue} />}
 
         {/* Priority Icon + Quick Picker */}
         {display.showPriority && (
@@ -207,7 +246,11 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
 
         {/* Title */}
         <span className="flex-1 min-w-0 flex items-center gap-1.5">
-          <span className="truncate text-[13px] font-medium text-[var(--text-primary)] tracking-[-0.005em]">
+          <span
+            className={`truncate text-[13px] font-medium tracking-[-0.005em] ${
+              isContextParent ? 'text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
+            }`}
+          >
             {issue.title}
           </span>
           {issue.locked && (
@@ -218,8 +261,25 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
         </span>
 
         {/* Right Metadata Cluster */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Task list progress ring pill */}
+        <div className={`flex items-center gap-2 shrink-0 ${isContextParent ? 'opacity-75' : ''}`}>
+          {/* Native Sub-issues Progress Pill (clickable to expand/collapse nested children) */}
+          {effectiveSubCounts.total > 0 && (
+            <SubIssueProgressPill
+              completed={effectiveSubCounts.completed}
+              total={effectiveSubCounts.total}
+              expanded={subIssuesExpanded}
+              onClick={
+                onToggleSubIssues
+                  ? (e) => {
+                      e.stopPropagation();
+                      onToggleSubIssues(issue.id);
+                    }
+                  : undefined
+              }
+            />
+          )}
+
+          {/* Task list progress ring pill (shown when no sub-issues summary or alongside) */}
           {display.showTasks && tasks.total > 0 && (
             <span
               title={`${tasks.completed} of ${tasks.total} tasks completed`}
@@ -252,6 +312,22 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                 <span className="text-[11px] text-[var(--text-muted)]">+{visibleLabels.length - 3}</span>
               )}
             </div>
+          )}
+
+          {/* Project Pill (matches Screenshot 1) */}
+          {display.showProject && project && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenProject?.(project.id);
+              }}
+              title={`Open project: ${project.title}`}
+              className="hidden lg:inline-flex items-center gap-1.5 h-[23px] px-2.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] max-w-[180px] transition-colors cursor-pointer"
+            >
+              <ProjectCubeIcon size={12.5} className="text-[var(--text-muted)]" />
+              <span className="truncate">{project.title}</span>
+            </button>
           )}
 
           {/* Milestone Pill */}

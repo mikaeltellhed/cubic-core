@@ -5,6 +5,7 @@ import { syncEngine } from '../services/syncEngine';
 import type {
   GitHubLabel,
   GitHubMilestone,
+  GitHubProject,
   GitHubUser,
   PriorityLevel,
   RepoRecord,
@@ -18,7 +19,7 @@ import {
   WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { AnchoredPopover } from './AnchoredPopover';
-import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
+import { PriorityIcon, ProjectCubeIcon, StatusIcon, UserAvatar } from './Icons';
 import { ModalDialog } from './ModalDialog';
 import { SelectMenu } from './SelectMenu';
 
@@ -28,8 +29,12 @@ interface CreateIssueModalProps {
   repos: RepoRecord[];
   defaultRepo: string;
   defaultStatus?: WorkflowStatus;
+  defaultProjectId?: string | null;
+  defaultProjectStatusOptionId?: string | null;
+  defaultProjectStatusValue?: string | null;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  projects?: GitHubProject[];
   collaborators: GitHubUser[];
   onCreated?: (issueId: string) => void;
 }
@@ -40,8 +45,12 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   repos,
   defaultRepo,
   defaultStatus = 'todo',
+  defaultProjectId = null,
+  defaultProjectStatusOptionId = null,
+  defaultProjectStatusValue = null,
   labels,
   milestones,
+  projects = [],
   collaborators,
   onCreated,
 }) => {
@@ -53,6 +62,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [selectedAssignees, setSelectedAssignees] = useState<string[]>([]);
   const [milestoneNumber, setMilestoneNumber] = useState<number | null>(null);
+  const [projectId, setProjectId] = useState<string | null>(defaultProjectId);
   const [createMore, setCreateMore] = useState(false);
   const [showLabelPicker, setShowLabelPicker] = useState(false);
   const labelBtnRef = useRef<HTMLButtonElement>(null);
@@ -62,6 +72,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
     if (!open) return;
     setRepoFullName(defaultRepo || repos[0]?.fullName || '');
     setStatus(defaultStatus);
+    setProjectId(defaultProjectId);
     void db.drafts.get('new-issue').then((draft) => {
       if (draft) {
         setTitle(draft.title ?? '');
@@ -69,10 +80,11 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
         if (draft.labels) setSelectedLabels(draft.labels);
         if (draft.assignees) setSelectedAssignees(draft.assignees);
         if (draft.priority !== undefined) setPriority(draft.priority);
+        if (!defaultProjectId && draft.projectId) setProjectId(draft.projectId);
       }
     });
     setTimeout(() => titleRef.current?.focus(), 20);
-  }, [open, defaultRepo, defaultStatus, repos]);
+  }, [open, defaultRepo, defaultStatus, defaultProjectId, repos]);
 
   // Persist draft in IndexedDB as user types
   useEffect(() => {
@@ -85,6 +97,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
           body,
           labels: selectedLabels,
           assignees: selectedAssignees,
+          projectId,
           priority,
           status,
           updatedAt: new Date().toISOString(),
@@ -92,7 +105,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
       }
     }, 300);
     return () => clearTimeout(t);
-  }, [open, title, body, selectedLabels, selectedAssignees, priority, status]);
+  }, [open, title, body, selectedLabels, selectedAssignees, projectId, priority, status]);
 
   const repoLabels = labels.filter(
     (l) => l.repoFullName === repoFullName && getDisplayLabels([l.name]).length > 0
@@ -113,6 +126,11 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
       milestoneNumber,
       priority,
       status,
+      projectId,
+      projectStatusOptionId:
+        projectId && projectId === defaultProjectId ? defaultProjectStatusOptionId : null,
+      projectStatusValue:
+        projectId && projectId === defaultProjectId ? defaultProjectStatusValue : null,
     });
 
     await db.drafts.delete('new-issue');
@@ -121,6 +139,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
     setSelectedLabels([]);
     setSelectedAssignees([]);
     setMilestoneNumber(null);
+    setProjectId(defaultProjectId);
     setPriority(0);
 
     if (!createMore) {
@@ -249,6 +268,33 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
               })),
             ]}
           />
+
+          {projects.length > 0 && (
+            <SelectMenu
+              ariaLabel="Project"
+              searchPlaceholder="Set project…"
+              showChevron={false}
+              variant="pill"
+              menuWidth={230}
+              value={projectId ?? ''}
+              onChange={(next) => setProjectId(next || null)}
+              options={[
+                {
+                  value: '',
+                  label: 'Project',
+                  icon: <ProjectCubeIcon size={13.5} className="text-[var(--text-muted)]" />,
+                  muted: true,
+                },
+                ...projects
+                  .filter((p) => !p.closed)
+                  .map((p) => ({
+                    value: p.id,
+                    label: p.title,
+                    icon: <ProjectCubeIcon size={13.5} className="text-[var(--accent-fg)]" />,
+                  })),
+              ]}
+            />
+          )}
 
           <SelectMenu
             ariaLabel="Milestone"

@@ -4,6 +4,8 @@ import type {
   GitHubIssue,
   GitHubLabel,
   GitHubMilestone,
+  GitHubProject,
+  GitHubProjectItem,
   GitHubUser,
   IssueState,
   IssueStateReason,
@@ -11,6 +13,7 @@ import type {
   MutationOp,
   MutationRecord,
   PriorityLevel,
+  ProjectFieldDef,
   ReactionContent,
   RepoRecord,
   WorkflowStatus,
@@ -32,6 +35,7 @@ import {
   mapRawMilestone,
   mapRawTimelineEvent,
 } from './githubApi';
+import { githubGraphql, GitHubGraphqlError } from './githubGraphql';
 
 type SyncListener = (state: SyncRuntimeState) => void;
 type RemapListener = (oldId: string, newId: string) => void;
@@ -39,6 +43,9 @@ type RemapListener = (oldId: string, newId: string) => void;
 export interface SyncRuntimeState {
   isSyncing: boolean;
   isFlushing: boolean;
+  projectsSyncing: boolean;
+  projectsAccessError: 'insufficient_scopes' | 'unauthenticated' | 'error' | null;
+  projectsErrorMessage: string | null;
   lastError: string | null;
   lastActivityAt: number;
 }
@@ -46,15 +53,21 @@ export interface SyncRuntimeState {
 class SyncEngine {
   private listeners = new Set<SyncListener>();
   private remapListeners = new Set<RemapListener>();
+  private projectRemapListeners = new Set<RemapListener>();
   private state: SyncRuntimeState = {
     isSyncing: false,
     isFlushing: false,
+    projectsSyncing: false,
+    projectsAccessError: null,
+    projectsErrorMessage: null,
     lastError: null,
     lastActivityAt: Date.now(),
   };
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private prefetchedInFlight = new Set<string>();
+  private subIssuesInFlight = new Set<string>();
+  private projectItemsInFlight = new Set<string>();
   private tempCounter = -1;
 
   subscribe(listener: SyncListener): () => void {
@@ -68,8 +81,17 @@ class SyncEngine {
     return () => this.remapListeners.delete(listener);
   }
 
+  onProjectRemapped(listener: RemapListener): () => void {
+    this.projectRemapListeners.add(listener);
+    return () => this.projectRemapListeners.delete(listener);
+  }
+
   private emitRemap(oldId: string, newId: string) {
     for (const l of this.remapListeners) l(oldId, newId);
+  }
+
+  private emitProjectRemap(oldId: string, newId: string) {
+    for (const l of this.projectRemapListeners) l(oldId, newId);
   }
 
   private emit(patch: Partial<SyncRuntimeState>) {
@@ -159,6 +181,38 @@ class SyncEngine {
 
   // ==================== LOCAL-FIRST OPTIMISTIC MUTATIONS ====================
 
+  private async adjustParentSummaryLocal(
+    parentIssueKey: string,
+    opts: { deltaTotal?: number; deltaCompleted?: number; exactFromCache?: boolean }
+  ): Promise<void> {
+    const parent = await db.issues.get(parentIssueKey);
+    if (!parent) return;
+
+    const cachedChildren = await db.issues
+      .where('parentIssueKey')
+      .equals(parentIssueKey)
+      .toArray();
+
+    let total: number;
+    let completed: number;
+
+    const prevTotal = parent.subIssuesSummary?.total ?? 0;
+    const prevCompleted = parent.subIssuesSummary?.completed ?? 0;
+
+    if (opts.exactFromCache || parent.subIssuesLoadedAt || cachedChildren.length >= Math.max(prevTotal, 1)) {
+      total = cachedChildren.length;
+      completed = cachedChildren.filter((c) => c.state === 'closed').length;
+    } else {
+      total = Math.max(0, prevTotal + (opts.deltaTotal ?? 0));
+      completed = Math.max(0, Math.min(total, prevCompleted + (opts.deltaCompleted ?? 0)));
+    }
+
+    const percentCompleted = total > 0 ? Math.round((completed / total) * 100) : 0;
+    await db.issues.update(parentIssueKey, {
+      subIssuesSummary: { total, completed, percentCompleted },
+    });
+  }
+
   async createIssueLocal(input: {
     repoFullName: string;
     title: string;
@@ -168,6 +222,10 @@ class SyncEngine {
     milestoneNumber?: number | null;
     priority?: PriorityLevel;
     status?: WorkflowStatus;
+    parentIssueKey?: string | null;
+    projectId?: string | null;
+    projectStatusOptionId?: string | null;
+    projectStatusValue?: string | null;
   }): Promise<GitHubIssue> {
     const actor = await this.getCurrentActor();
     const now = new Date().toISOString();
@@ -186,6 +244,12 @@ class SyncEngine {
       state_reason = mapped.state_reason;
     }
 
+    let parentIssueNumber: number | null = null;
+    if (input.parentIssueKey) {
+      const parent = await db.issues.get(input.parentIssueKey);
+      parentIssueNumber = parent?.number ?? null;
+    }
+
     const issue: GitHubIssue = {
       id: `${input.repoFullName}#${tempNumber}`,
       repoFullName: input.repoFullName,
@@ -200,6 +264,8 @@ class SyncEngine {
       assignees: input.assignees ?? [],
       labels: finalLabels,
       milestoneNumber: input.milestoneNumber ?? null,
+      parentIssueKey: input.parentIssueKey ?? null,
+      parentIssueNumber,
       commentsCount: 0,
       reactions: emptyReactions(),
       created_at: now,
@@ -213,6 +279,14 @@ class SyncEngine {
     };
 
     await db.issues.put(issue);
+
+    if (input.parentIssueKey) {
+      await this.adjustParentSummaryLocal(input.parentIssueKey, {
+        deltaTotal: 1,
+        deltaCompleted: state === 'closed' ? 1 : 0,
+      });
+    }
+
     await this.enqueueMutation({
       repoFullName: input.repoFullName,
       entityType: 'issue',
@@ -227,10 +301,123 @@ class SyncEngine {
         milestone: issue.milestoneNumber,
         state: issue.state,
         state_reason: issue.state_reason,
+        parentIssueKey: input.parentIssueKey ?? null,
       },
-      description: `Create issue "${issue.title.slice(0, 42)}"`,
+      description: input.parentIssueKey
+        ? `Create sub-issue "${issue.title.slice(0, 38)}"`
+        : `Create issue "${issue.title.slice(0, 42)}"`,
     });
+
+    if (input.projectId) {
+      await this.addIssueToProjectLocal(input.projectId, issue.id, {
+        statusOptionId: input.projectStatusOptionId ?? null,
+        statusValue: input.projectStatusValue ?? null,
+      });
+    }
+
     return issue;
+  }
+
+  async createSubIssueLocal(
+    parentIssueId: string,
+    draft: {
+      title: string;
+      body?: string;
+      repoFullName?: string;
+      labels?: string[];
+      assignees?: GitHubUser[];
+      priority?: PriorityLevel;
+      status?: WorkflowStatus;
+    }
+  ): Promise<GitHubIssue | null> {
+    const parent = await db.issues.get(parentIssueId);
+    if (!parent) return null;
+    return this.createIssueLocal({
+      repoFullName: draft.repoFullName ?? parent.repoFullName,
+      title: draft.title,
+      body: draft.body ?? '',
+      labels: draft.labels,
+      assignees: draft.assignees,
+      priority: draft.priority,
+      status: draft.status ?? 'todo',
+      parentIssueKey: parent.id,
+    });
+  }
+
+  async attachSubIssueLocal(parentIssueId: string, childIssueId: string): Promise<void> {
+    if (parentIssueId === childIssueId) return;
+    const [parent, child] = await Promise.all([db.issues.get(parentIssueId), db.issues.get(childIssueId)]);
+    if (!parent || !child) return;
+    if (child.parentIssueKey === parentIssueId) return;
+    // Prevent direct cycle (child is already parent of parent)
+    if (parent.parentIssueKey === childIssueId) return;
+
+    const prevParentKey = child.parentIssueKey;
+    const now = new Date().toISOString();
+
+    await db.issues.update(childIssueId, {
+      parentIssueKey: parent.id,
+      parentIssueNumber: parent.number,
+      localUpdatedAt: now,
+      syncStatus: 'pending',
+    });
+
+    if (prevParentKey) {
+      await this.adjustParentSummaryLocal(prevParentKey, {
+        deltaTotal: -1,
+        deltaCompleted: child.state === 'closed' ? -1 : 0,
+      });
+    }
+    await this.adjustParentSummaryLocal(parent.id, {
+      deltaTotal: 1,
+      deltaCompleted: child.state === 'closed' ? 1 : 0,
+    });
+
+    await this.enqueueMutation({
+      repoFullName: parent.repoFullName,
+      entityType: 'sub_issue',
+      entityKey: `${parent.id}->${child.id}`,
+      op: 'add_sub_issue',
+      payload: {
+        parentIssueKey: parent.id,
+        parentIssueNumber: parent.number,
+        childIssueKey: child.id,
+        childGithubId: child.githubId,
+      },
+      description: `Add #${child.number > 0 ? child.number : 'NEW'} as sub-issue of #${parent.number > 0 ? parent.number : 'NEW'}`,
+    });
+  }
+
+  async detachSubIssueLocal(parentIssueId: string, childIssueId: string): Promise<void> {
+    const [parent, child] = await Promise.all([db.issues.get(parentIssueId), db.issues.get(childIssueId)]);
+    if (!parent || !child) return;
+
+    const now = new Date().toISOString();
+    await db.issues.update(childIssueId, {
+      parentIssueKey: null,
+      parentIssueNumber: null,
+      localUpdatedAt: now,
+      syncStatus: 'pending',
+    });
+
+    await this.adjustParentSummaryLocal(parent.id, {
+      deltaTotal: -1,
+      deltaCompleted: child.state === 'closed' ? -1 : 0,
+    });
+
+    await this.enqueueMutation({
+      repoFullName: parent.repoFullName,
+      entityType: 'sub_issue',
+      entityKey: `${parent.id}-x-${child.id}`,
+      op: 'remove_sub_issue',
+      payload: {
+        parentIssueKey: parent.id,
+        parentIssueNumber: parent.number,
+        childIssueKey: child.id,
+        childGithubId: child.githubId,
+      },
+      description: `Remove #${child.number > 0 ? child.number : 'NEW'} from #${parent.number > 0 ? parent.number : 'NEW'}`,
+    });
   }
 
   async updateIssueLocal(
@@ -282,6 +469,13 @@ class SyncEngine {
     };
 
     await db.issues.put(updated);
+
+    // Immediately recompute parent sub-issue progress if this child toggled between open & closed
+    if (nextState !== current.state && updated.parentIssueKey) {
+      await this.adjustParentSummaryLocal(updated.parentIssueKey, {
+        deltaCompleted: nextState === 'closed' ? 1 : -1,
+      });
+    }
 
     // Record local optimistic timeline event for key state changes
     if (nextState !== current.state) {
@@ -726,6 +920,305 @@ class SyncEngine {
     });
   }
 
+  // ==================== PROJECTS V2 LOCAL-FIRST MUTATIONS ====================
+
+  async createProjectLocal(input: {
+    title: string;
+    shortDescription?: string;
+    ownerLogin?: string;
+    ownerType?: 'Organization' | 'User';
+    ownerId?: string;
+  }): Promise<GitHubProject> {
+    const settings = await getSettings();
+    const now = new Date().toISOString();
+    const tempId = this.makeId('temp-proj');
+    const ownerLogin = input.ownerLogin?.trim() || settings.viewer?.login || 'workspace';
+    const ownerType = input.ownerType ?? 'User';
+
+    const defaultFields: ProjectFieldDef[] = [
+      {
+        id: `${tempId}-status`,
+        name: 'Status',
+        dataType: 'SINGLE_SELECT',
+        options: [
+          { id: `${tempId}-opt-todo`, name: 'Todo', color: 'GREEN' },
+          { id: `${tempId}-opt-progress`, name: 'In Progress', color: 'YELLOW' },
+          { id: `${tempId}-opt-done`, name: 'Done', color: 'PURPLE' },
+        ],
+      },
+    ];
+
+    const project: GitHubProject = {
+      id: tempId,
+      number: 0,
+      ownerLogin,
+      ownerType,
+      ownerId: input.ownerId ?? '',
+      ownerAvatarUrl: settings.viewer?.avatar_url,
+      title: input.title.trim(),
+      shortDescription: input.shortDescription?.trim() ?? '',
+      readme: '',
+      closed: false,
+      url: `https://github.com/${ownerType === 'Organization' ? 'orgs' : 'users'}/${ownerLogin}/projects`,
+      fields: defaultFields,
+      totalItemsCount: 0,
+      updatedAt: now,
+      lastSyncedAt: now,
+      syncStatus: 'pending',
+    };
+
+    await db.projects.put(project);
+    await this.enqueueMutation({
+      repoFullName: '__projects__',
+      entityType: 'project',
+      entityKey: project.id,
+      op: 'create_project',
+      payload: {
+        tempProjectId: project.id,
+        title: project.title,
+        shortDescription: project.shortDescription,
+        ownerLogin: project.ownerLogin,
+        ownerId: project.ownerId,
+      },
+      description: `Create project "${project.title.slice(0, 40)}"`,
+    });
+    return project;
+  }
+
+  async updateProjectLocal(
+    projectId: string,
+    patch: { title?: string; shortDescription?: string; readme?: string; closed?: boolean }
+  ): Promise<GitHubProject | null> {
+    const existing = await db.projects.get(projectId);
+    if (!existing) return null;
+
+    const updated: GitHubProject = {
+      ...existing,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+      syncStatus: 'pending',
+    };
+    await db.projects.put(updated);
+
+    await this.enqueueMutation({
+      repoFullName: '__projects__',
+      entityType: 'project',
+      entityKey: projectId,
+      op: 'update_project',
+      payload: { projectId, ...patch },
+      description: `Update project "${updated.title.slice(0, 40)}"`,
+    });
+    return updated;
+  }
+
+  async addIssueToProjectLocal(
+    projectId: string,
+    issueId: string,
+    options: { statusOptionId?: string | null; statusValue?: string | null } = {}
+  ): Promise<GitHubProjectItem | null> {
+    const [project, issue] = await Promise.all([db.projects.get(projectId), db.issues.get(issueId)]);
+    if (!project || !issue) return null;
+
+    const existing = await db.projectItems
+      .where('[projectId+issueKey]')
+      .equals([projectId, issue.id])
+      .first();
+
+    const statusField = project.fields.find(
+      (f) => f.dataType === 'SINGLE_SELECT' && f.name.toLowerCase() === 'status'
+    );
+
+    if (existing) {
+      if (options.statusOptionId && statusField) {
+        await this.updateProjectItemFieldLocal(projectId, existing.id, statusField, {
+          singleSelectOptionId: options.statusOptionId,
+          displayValue: options.statusValue ?? undefined,
+        });
+      }
+      return existing;
+    }
+
+    const now = new Date().toISOString();
+    const itemId = this.makeId('temp-pvti');
+    const resolvedStatusOption = options.statusOptionId
+      ? statusField?.options?.find((o) => o.id === options.statusOptionId)
+      : undefined;
+    const statusValue = options.statusValue ?? resolvedStatusOption?.name ?? null;
+    const fieldValues: Record<string, string> = {};
+    if (statusValue && statusField) {
+      fieldValues[statusField.name] = statusValue;
+    }
+
+    const item: GitHubProjectItem = {
+      id: itemId,
+      projectId,
+      issueKey: issue.id,
+      issueNodeId: issue.nodeId,
+      repoFullName: issue.repoFullName,
+      issueNumber: issue.number,
+      statusValue,
+      statusOptionId: options.statusOptionId ?? null,
+      fieldValues,
+      updatedAt: now,
+      syncStatus: 'pending',
+    };
+
+    await db.transaction('rw', [db.projectItems, db.projects], async () => {
+      await db.projectItems.put(item);
+      await db.projects.update(projectId, {
+        totalItemsCount: (project.totalItemsCount ?? 0) + 1,
+        updatedAt: now,
+      });
+    });
+
+    await this.enqueueMutation({
+      repoFullName: issue.repoFullName,
+      entityType: 'project_item',
+      entityKey: item.id,
+      op: 'add_issue_to_project',
+      payload: {
+        tempItemId: item.id,
+        projectId,
+        issueKey: issue.id,
+        issueNodeId: issue.nodeId,
+        statusFieldId: statusField?.id ?? null,
+        statusOptionId: options.statusOptionId ?? null,
+      },
+      description: `Add #${issue.number > 0 ? issue.number : 'NEW'} to "${project.title.slice(0, 32)}"`,
+    });
+    return item;
+  }
+
+  async removeIssueFromProjectLocal(projectId: string, issueId: string): Promise<void> {
+    const [project, existing] = await Promise.all([
+      db.projects.get(projectId),
+      db.projectItems.where('[projectId+issueKey]').equals([projectId, issueId]).first(),
+    ]);
+    if (!existing) return;
+
+    await db.transaction('rw', [db.projectItems, db.projects], async () => {
+      await db.projectItems.delete(existing.id);
+      if (project) {
+        await db.projects.update(projectId, {
+          totalItemsCount: Math.max(0, (project.totalItemsCount ?? 1) - 1),
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    });
+
+    if (!existing.id.startsWith('temp-pvti')) {
+      await this.enqueueMutation({
+        repoFullName: existing.repoFullName || '__projects__',
+        entityType: 'project_item',
+        entityKey: existing.id,
+        op: 'remove_issue_from_project',
+        payload: {
+          projectId,
+          itemId: existing.id,
+          issueKey: existing.issueKey,
+        },
+        description: `Remove #${existing.issueNumber} from "${project?.title.slice(0, 32) ?? 'project'}"`,
+      });
+    }
+  }
+
+  async updateProjectItemFieldLocal(
+    projectId: string,
+    itemId: string,
+    field: ProjectFieldDef,
+    value:
+      | { singleSelectOptionId: string; displayValue?: string }
+      | { date: string }
+      | { text: string }
+      | { number: number }
+      | { iterationId: string; displayValue?: string }
+      | null
+  ): Promise<void> {
+    const existing = await db.projectItems.get(itemId);
+    if (!existing) return;
+
+    const now = new Date().toISOString();
+    const nextFieldValues = { ...existing.fieldValues };
+    const patch: Partial<GitHubProjectItem> = {
+      updatedAt: now,
+      syncStatus: 'pending',
+    };
+
+    const lower = field.name.toLowerCase();
+    let apiValue:
+      | { singleSelectOptionId: string }
+      | { date: string }
+      | { text: string }
+      | { number: number }
+      | { iterationId: string }
+      | null = null;
+
+    if (value === null) {
+      delete nextFieldValues[field.name];
+      if (lower === 'status') {
+        patch.statusValue = null;
+        patch.statusOptionId = null;
+      } else if (lower === 'priority') {
+        patch.priorityValue = null;
+        patch.priorityOptionId = null;
+      } else if (field.dataType === 'DATE') {
+        if (lower.includes('start')) patch.startDate = null;
+        else patch.targetDate = null;
+      } else if (field.dataType === 'ITERATION') {
+        patch.iterationTitle = null;
+        patch.iterationId = null;
+      }
+    } else if ('singleSelectOptionId' in value) {
+      const opt = field.options?.find((o) => o.id === value.singleSelectOptionId);
+      const label = value.displayValue ?? opt?.name ?? '';
+      if (label) nextFieldValues[field.name] = label;
+      if (lower === 'status') {
+        patch.statusValue = label || null;
+        patch.statusOptionId = value.singleSelectOptionId;
+      } else if (lower === 'priority') {
+        patch.priorityValue = label || null;
+        patch.priorityOptionId = value.singleSelectOptionId;
+      }
+      apiValue = { singleSelectOptionId: value.singleSelectOptionId };
+    } else if ('date' in value) {
+      nextFieldValues[field.name] = value.date;
+      if (lower.includes('start')) patch.startDate = value.date;
+      else patch.targetDate = value.date;
+      apiValue = { date: value.date };
+    } else if ('iterationId' in value) {
+      const it = field.iterations?.find((x) => x.id === value.iterationId);
+      const label = value.displayValue ?? it?.title ?? '';
+      if (label) nextFieldValues[field.name] = label;
+      patch.iterationTitle = label || null;
+      patch.iterationId = value.iterationId;
+      apiValue = { iterationId: value.iterationId };
+    } else if ('text' in value) {
+      nextFieldValues[field.name] = value.text;
+      apiValue = { text: value.text };
+    } else if ('number' in value) {
+      nextFieldValues[field.name] = String(value.number);
+      apiValue = { number: value.number };
+    }
+
+    patch.fieldValues = nextFieldValues;
+    await db.projectItems.update(itemId, patch);
+
+    await this.enqueueMutation({
+      repoFullName: existing.repoFullName || '__projects__',
+      entityType: 'project_item',
+      entityKey: itemId,
+      op: 'update_project_item_field',
+      payload: {
+        projectId,
+        itemId,
+        fieldId: field.id,
+        fieldName: field.name,
+        value: apiValue,
+      },
+      description: `Update ${field.name} on #${existing.issueNumber > 0 ? existing.issueNumber : 'NEW'}`,
+    });
+  }
+
   // ==================== OUTBOX FLUSH ENGINE ====================
 
   async flushMutations(): Promise<void> {
@@ -753,16 +1246,23 @@ class SyncEngine {
         const mut = await db.mutations.get(queued.id);
         if (!mut) continue;
 
-        const repo = await db.repos.get(mut.repoFullName);
-        if (!repo) {
+        const isProjectMutation = mut.entityType === 'project' || mut.entityType === 'project_item';
+        const repo = mut.repoFullName && mut.repoFullName !== '__projects__'
+          ? await db.repos.get(mut.repoFullName)
+          : undefined;
+        if (!isProjectMutation && !repo) {
           await db.mutations.delete(mut.id);
           continue;
         }
 
+        const isDemoExecution = repo
+          ? repo.isDemo
+          : (await db.repos.toArray()).every((r) => r.isDemo) && !latestSettings.githubToken && !latestSettings.viewer;
+
         await db.mutations.update(mut.id, { status: 'syncing' });
 
         try {
-          if (repo.isDemo) {
+          if (isDemoExecution) {
             await this.executeDemoMutation(mut);
           } else {
             let token = await ensureFreshToken(latestSettings.githubToken);
@@ -779,7 +1279,10 @@ class SyncEngine {
             try {
               await this.executeGitHubMutation(mut, repo, token);
             } catch (firstErr) {
-              if (firstErr instanceof GitHubApiError && firstErr.status === 401 && !latestSettings.githubToken) {
+              const isUnauthorized =
+                (firstErr instanceof GitHubApiError && firstErr.status === 401) ||
+                (firstErr instanceof GitHubGraphqlError && firstErr.code === 'UNAUTHORIZED');
+              if (isUnauthorized && !latestSettings.githubToken) {
                 token = await ensureFreshToken('', { forceRefresh: true });
                 if (token) {
                   await this.executeGitHubMutation(mut, repo, token);
@@ -795,7 +1298,10 @@ class SyncEngine {
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           const nextRetries = mut.retries + 1;
-          const isAuthErr = err instanceof GitHubApiError && (err.status === 401 || err.status === 403 || err.status === 404);
+          const isAuthErr =
+            (err instanceof GitHubApiError && (err.status === 401 || err.status === 403 || err.status === 404)) ||
+            (err instanceof GitHubGraphqlError &&
+              (err.code === 'UNAUTHORIZED' || err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES'));
           await db.mutations.update(mut.id, {
             status: isAuthErr || nextRetries >= 4 ? 'error' : 'pending',
             retries: nextRetries,
@@ -813,9 +1319,90 @@ class SyncEngine {
     }
   }
 
+  private async remapTempIssueRecords(
+    tempId: string,
+    canonical: GitHubIssue,
+    currentMutationId: string
+  ): Promise<void> {
+    await db.transaction(
+      'rw',
+      [db.issues, db.comments, db.mutations, db.drafts, db.timeline, db.projectItems],
+      async () => {
+        await db.issues.delete(tempId);
+        await db.issues.put(canonical);
+
+        const childComments = await db.comments.where('issueKey').equals(tempId).toArray();
+        for (const c of childComments) {
+          await db.comments.update(c.id, { issueKey: canonical.id, issueNumber: canonical.number });
+        }
+
+        const childEvents = await db.timeline.where('issueKey').equals(tempId).toArray();
+        for (const ev of childEvents) {
+          await db.timeline.update(ev.id, { issueKey: canonical.id });
+        }
+
+        const childSubIssues = await db.issues.where('parentIssueKey').equals(tempId).toArray();
+        for (const sub of childSubIssues) {
+          await db.issues.update(sub.id, {
+            parentIssueKey: canonical.id,
+            parentIssueNumber: canonical.number,
+          });
+        }
+
+        const linkedProjectItems = await db.projectItems.where('issueKey').equals(tempId).toArray();
+        for (const pi of linkedProjectItems) {
+          await db.projectItems.update(pi.id, {
+            issueKey: canonical.id,
+            issueNumber: canonical.number,
+            issueNodeId: canonical.nodeId ?? pi.issueNodeId,
+          });
+        }
+
+        const draft = await db.drafts.get(`comment::${tempId}`);
+        if (draft) {
+          await db.drafts.delete(`comment::${tempId}`);
+          await db.drafts.put({ ...draft, key: `comment::${canonical.id}` });
+        }
+
+        const relatedMuts = await db.mutations
+          .filter(
+            (m) =>
+              m.id !== currentMutationId &&
+              (m.entityKey === tempId ||
+                m.payload.issueKey === tempId ||
+                m.payload.parentIssueKey === tempId ||
+                m.payload.childIssueKey === tempId)
+          )
+          .toArray();
+
+        for (const m of relatedMuts) {
+          const nextPayload = { ...m.payload };
+          if (nextPayload.issueKey === tempId) {
+            nextPayload.issueKey = canonical.id;
+            nextPayload.issueNumber = canonical.number;
+            if (canonical.nodeId) nextPayload.issueNodeId = canonical.nodeId;
+          }
+          if (nextPayload.parentIssueKey === tempId) {
+            nextPayload.parentIssueKey = canonical.id;
+            nextPayload.parentIssueNumber = canonical.number;
+          }
+          if (nextPayload.childIssueKey === tempId) {
+            nextPayload.childIssueKey = canonical.id;
+            if (canonical.githubId) nextPayload.childGithubId = canonical.githubId;
+          }
+          await db.mutations.update(m.id, {
+            entityKey: m.entityKey === tempId ? canonical.id : m.entityKey,
+            payload: nextPayload,
+          });
+        }
+      }
+    );
+    this.emitRemap(tempId, canonical.id);
+  }
+
   private async executeDemoMutation(mut: MutationRecord): Promise<void> {
     // Brief realistic background latency so user sees subtle optimistic -> synced transition
-    await new Promise((r) => setTimeout(r, 260));
+    await new Promise((r) => setTimeout(r, 120));
 
     if (mut.op === 'create_issue') {
       const tempId = String(mut.payload.tempId);
@@ -829,45 +1416,70 @@ class SyncEngine {
           ...issue,
           id: realId,
           githubId: 95000 + realNumber,
+          nodeId: `I_demo_${realNumber}`,
           number: realNumber,
           html_url: `https://github.com/${mut.repoFullName}/issues/${realNumber}`,
           syncStatus: 'synced',
           lastSyncError: undefined,
         };
-        await db.transaction('rw', [db.issues, db.comments, db.mutations, db.drafts, db.timeline], async () => {
-          await db.issues.delete(tempId);
-          await db.issues.put(updated);
-          // Remap any child comments, drafts, timeline events, or pending mutations that targeted tempId
-          const childComments = await db.comments.where('issueKey').equals(tempId).toArray();
-          for (const c of childComments) {
-            await db.comments.update(c.id, { issueKey: realId, issueNumber: realNumber });
-          }
-          const childEvents = await db.timeline.where('issueKey').equals(tempId).toArray();
-          for (const ev of childEvents) {
-            await db.timeline.update(ev.id, { issueKey: realId });
-          }
-          const draft = await db.drafts.get(`comment::${tempId}`);
-          if (draft) {
-            await db.drafts.delete(`comment::${tempId}`);
-            await db.drafts.put({ ...draft, key: `comment::${realId}` });
-          }
-          const relatedMuts = await db.mutations
-            .filter((m) => m.id !== mut.id && (m.entityKey === tempId || m.payload.issueKey === tempId))
+        await this.remapTempIssueRecords(tempId, updated, mut.id);
+      }
+      return;
+    }
+
+    if (mut.op === 'create_project') {
+      const tempProjectId = String(mut.payload.tempProjectId);
+      const proj = await db.projects.get(tempProjectId);
+      if (proj) {
+        const realId = `PVT_demo_${Date.now()}`;
+        const updated: GitHubProject = { ...proj, id: realId, number: 1, syncStatus: 'synced' };
+        await db.transaction('rw', [db.projects, db.projectItems, db.mutations], async () => {
+          await db.projects.delete(tempProjectId);
+          await db.projects.put(updated);
+          const items = await db.projectItems.where('projectId').equals(tempProjectId).toArray();
+          for (const it of items) await db.projectItems.update(it.id, { projectId: realId });
+          const muts = await db.mutations
+            .filter((m) => m.id !== mut.id && m.payload.projectId === tempProjectId)
             .toArray();
-          for (const m of relatedMuts) {
+          for (const m of muts) {
             await db.mutations.update(m.id, {
-              entityKey: m.entityKey === tempId ? realId : m.entityKey,
-              payload: { ...m.payload, issueNumber: realNumber, issueKey: realId },
+              entityKey: m.entityKey === tempProjectId ? realId : m.entityKey,
+              payload: { ...m.payload, projectId: realId },
             });
           }
         });
-        this.emitRemap(tempId, realId);
+        this.emitProjectRemap(tempProjectId, realId);
+      }
+      return;
+    }
+
+    if (mut.op === 'add_issue_to_project') {
+      const tempItemId = String(mut.payload.tempItemId);
+      const item = await db.projectItems.get(tempItemId);
+      if (item) {
+        const realId = `PVTI_demo_${Date.now()}`;
+        await db.transaction('rw', [db.projectItems, db.mutations], async () => {
+          await db.projectItems.delete(tempItemId);
+          await db.projectItems.put({ ...item, id: realId, syncStatus: 'synced' });
+          const muts = await db.mutations
+            .filter((m) => m.id !== mut.id && m.payload.itemId === tempItemId)
+            .toArray();
+          for (const m of muts) {
+            await db.mutations.update(m.id, {
+              entityKey: m.entityKey === tempItemId ? realId : m.entityKey,
+              payload: { ...m.payload, itemId: realId },
+            });
+          }
+        });
       }
       return;
     }
 
     if (mut.entityType === 'issue') {
       await db.issues.update(mut.entityKey, { syncStatus: 'synced', lastSyncError: undefined });
+    } else if (mut.entityType === 'sub_issue') {
+      const childKey = String(mut.payload.childIssueKey ?? '');
+      if (childKey) await db.issues.update(childKey, { syncStatus: 'synced', lastSyncError: undefined });
     } else if (mut.entityType === 'comment' && mut.op !== 'delete_comment') {
       await db.comments.update(mut.entityKey, {
         githubId: Math.floor(Math.random() * 900_000) + 10_000,
@@ -877,15 +1489,164 @@ class SyncEngine {
       await db.labels.update(mut.entityKey, { syncStatus: 'synced' });
     } else if (mut.entityType === 'milestone' && mut.op !== 'delete_milestone') {
       await db.milestones.update(mut.entityKey, { syncStatus: 'synced' });
+    } else if (mut.entityType === 'project') {
+      await db.projects.update(mut.entityKey, { syncStatus: 'synced' });
+    } else if (mut.entityType === 'project_item' && mut.op !== 'remove_issue_from_project') {
+      await db.projectItems.update(mut.entityKey, { syncStatus: 'synced' });
     }
   }
 
-  private async executeGitHubMutation(mut: MutationRecord, repo: RepoRecord, token: string): Promise<void> {
+  private async executeGitHubMutation(
+    mut: MutationRecord,
+    repo: RepoRecord | undefined,
+    token: string
+  ): Promise<void> {
+    // Handle GraphQL Projects v2 mutations first (do not require RepoRecord)
+    switch (mut.op) {
+      case 'create_project': {
+        const tempProjectId = String(mut.payload.tempProjectId);
+        let ownerId = String(mut.payload.ownerId ?? '');
+        if (!ownerId) {
+          const ownerLogin = String(mut.payload.ownerLogin ?? '');
+          const resolved = ownerLogin ? await githubGraphql.resolveOwnerNodeId(ownerLogin, token) : null;
+          if (!resolved?.id) {
+            throw new GitHubGraphqlError(
+              `Could not resolve GitHub owner "${ownerLogin}" to create project.`,
+              'GRAPHQL_ERROR'
+            );
+          }
+          ownerId = resolved.id;
+        }
+        let created = await githubGraphql.createProjectV2(
+          { ownerId, title: String(mut.payload.title) },
+          token
+        );
+        const shortDesc = String(mut.payload.shortDescription ?? '').trim();
+        if (shortDesc) {
+          created = await githubGraphql.updateProjectV2(
+            { projectId: created.id, shortDescription: shortDesc },
+            token
+          );
+        }
+        await db.transaction('rw', [db.projects, db.projectItems, db.mutations], async () => {
+          await db.projects.delete(tempProjectId);
+          await db.projects.put(created);
+          const items = await db.projectItems.where('projectId').equals(tempProjectId).toArray();
+          for (const it of items) await db.projectItems.update(it.id, { projectId: created.id });
+          const related = await db.mutations
+            .filter((m) => m.id !== mut.id && m.payload.projectId === tempProjectId)
+            .toArray();
+          for (const m of related) {
+            await db.mutations.update(m.id, {
+              entityKey: m.entityKey === tempProjectId ? created.id : m.entityKey,
+              payload: { ...m.payload, projectId: created.id },
+            });
+          }
+        });
+        this.emitProjectRemap(tempProjectId, created.id);
+        return;
+      }
+
+      case 'update_project': {
+        const projectId = String(mut.payload.projectId);
+        if (projectId.startsWith('temp-proj')) throw new Error('Waiting for project creation to complete');
+        const updated = await githubGraphql.updateProjectV2(
+          {
+            projectId,
+            title: mut.payload.title as string | undefined,
+            shortDescription: mut.payload.shortDescription as string | undefined,
+            readme: mut.payload.readme as string | undefined,
+            closed: mut.payload.closed as boolean | undefined,
+          },
+          token
+        );
+        await db.projects.put(updated);
+        return;
+      }
+
+      case 'add_issue_to_project': {
+        const tempItemId = String(mut.payload.tempItemId);
+        const projectId = String(mut.payload.projectId);
+        const issueKey = String(mut.payload.issueKey);
+        if (projectId.startsWith('temp-proj')) throw new Error('Waiting for project creation to complete');
+        const issue = await db.issues.get(issueKey);
+        const contentId = String(mut.payload.issueNodeId ?? issue?.nodeId ?? '');
+        if (!contentId) {
+          if (issue && issue.number <= 0) throw new Error('Waiting for issue creation to complete');
+          throw new Error('Missing GitHub node ID for issue — refresh the repository to sync it.');
+        }
+        const { itemId } = await githubGraphql.addProjectV2ItemById({ projectId, contentId }, token);
+        const statusFieldId = mut.payload.statusFieldId as string | null | undefined;
+        const statusOptionId = mut.payload.statusOptionId as string | null | undefined;
+        if (statusFieldId && statusOptionId && !statusFieldId.startsWith('temp-proj')) {
+          await githubGraphql.updateProjectV2ItemFieldValue(
+            {
+              projectId,
+              itemId,
+              fieldId: statusFieldId,
+              value: { singleSelectOptionId: statusOptionId },
+            },
+            token
+          );
+        }
+        const existingItem = await db.projectItems.get(tempItemId);
+        await db.transaction('rw', [db.projectItems, db.mutations], async () => {
+          if (existingItem) {
+            await db.projectItems.delete(tempItemId);
+            await db.projectItems.put({ ...existingItem, id: itemId, syncStatus: 'synced' });
+          }
+          const related = await db.mutations
+            .filter((m) => m.id !== mut.id && m.payload.itemId === tempItemId)
+            .toArray();
+          for (const m of related) {
+            await db.mutations.update(m.id, {
+              entityKey: m.entityKey === tempItemId ? itemId : m.entityKey,
+              payload: { ...m.payload, itemId },
+            });
+          }
+        });
+        return;
+      }
+
+      case 'remove_issue_from_project': {
+        const projectId = String(mut.payload.projectId);
+        const itemId = String(mut.payload.itemId);
+        if (!itemId.startsWith('temp-pvti') && !projectId.startsWith('temp-proj')) {
+          await githubGraphql.deleteProjectV2Item({ projectId, itemId }, token);
+        }
+        return;
+      }
+
+      case 'update_project_item_field': {
+        const projectId = String(mut.payload.projectId);
+        const itemId = String(mut.payload.itemId);
+        const fieldId = String(mut.payload.fieldId);
+        if (projectId.startsWith('temp-proj') || itemId.startsWith('temp-pvti')) {
+          throw new Error('Waiting for project item creation to complete');
+        }
+        await githubGraphql.updateProjectV2ItemFieldValue(
+          {
+            projectId,
+            itemId,
+            fieldId,
+            value: mut.payload.value as Parameters<typeof githubGraphql.updateProjectV2ItemFieldValue>[0]['value'],
+          },
+          token
+        );
+        await db.projectItems.update(itemId, { syncStatus: 'synced' });
+        return;
+      }
+    }
+
+    if (!repo) {
+      throw new GitHubApiError(`Repository ${mut.repoFullName} is no longer connected.`, 404);
+    }
     const { owner, name } = repo;
 
     switch (mut.op) {
       case 'create_issue': {
         const tempId = String(mut.payload.tempId);
+        const existingLocal = await db.issues.get(tempId);
         const raw = await githubApi.createIssue(owner, name, token, {
           title: String(mut.payload.title),
           body: String(mut.payload.body ?? ''),
@@ -893,7 +1654,7 @@ class SyncEngine {
           assignees: (mut.payload.assignees as string[]) ?? [],
           milestone: (mut.payload.milestone as number | null) ?? null,
         });
-        const mapped = mapRawIssue(raw, repo.fullName);
+        const mapped = mapRawIssue(raw, repo.fullName, existingLocal);
         if (mut.payload.state === 'closed') {
           await githubApi.updateIssue(owner, name, mapped.number, token, {
             state: 'closed',
@@ -902,33 +1663,47 @@ class SyncEngine {
           mapped.state = 'closed';
           mapped.state_reason = (mut.payload.state_reason as IssueStateReason) ?? 'completed';
         }
-        await db.transaction('rw', [db.issues, db.comments, db.mutations, db.drafts, db.timeline], async () => {
-          await db.issues.delete(tempId);
-          await db.issues.put(mapped);
-          const childComments = await db.comments.where('issueKey').equals(tempId).toArray();
-          for (const c of childComments) {
-            await db.comments.update(c.id, { issueKey: mapped.id, issueNumber: mapped.number });
+        // Attach to parent if this was created as a sub-issue
+        const parentKey = mut.payload.parentIssueKey as string | null | undefined;
+        if (parentKey && mapped.githubId) {
+          const parent = await db.issues.get(parentKey);
+          if (parent && parent.number > 0) {
+            const [pOwner, pRepo] = parent.repoFullName.split('/');
+            await githubApi.addSubIssue(pOwner, pRepo, parent.number, mapped.githubId, token);
+            mapped.parentIssueKey = parent.id;
+            mapped.parentIssueNumber = parent.number;
           }
-          const childEvents = await db.timeline.where('issueKey').equals(tempId).toArray();
-          for (const ev of childEvents) {
-            await db.timeline.update(ev.id, { issueKey: mapped.id });
-          }
-          const draft = await db.drafts.get(`comment::${tempId}`);
-          if (draft) {
-            await db.drafts.delete(`comment::${tempId}`);
-            await db.drafts.put({ ...draft, key: `comment::${mapped.id}` });
-          }
-          const relatedMuts = await db.mutations
-            .filter((m) => m.id !== mut.id && (m.entityKey === tempId || m.payload.issueKey === tempId))
-            .toArray();
-          for (const m of relatedMuts) {
-            await db.mutations.update(m.id, {
-              entityKey: m.entityKey === tempId ? mapped.id : m.entityKey,
-              payload: { ...m.payload, issueNumber: mapped.number, issueKey: mapped.id },
-            });
-          }
-        });
-        this.emitRemap(tempId, mapped.id);
+        }
+        await this.remapTempIssueRecords(tempId, mapped, mut.id);
+        break;
+      }
+
+      case 'add_sub_issue': {
+        const parentKey = String(mut.payload.parentIssueKey);
+        const childKey = String(mut.payload.childIssueKey);
+        const [parent, child] = await Promise.all([db.issues.get(parentKey), db.issues.get(childKey)]);
+        const parentNumber = parent?.number ?? Number(mut.payload.parentIssueNumber);
+        const childGithubId = child?.githubId ?? Number(mut.payload.childGithubId);
+        if (parentNumber <= 0 || !childGithubId) {
+          throw new Error('Waiting for issue creation to complete');
+        }
+        const [pOwner, pRepo] = (parent?.repoFullName ?? repo.fullName).split('/');
+        await githubApi.addSubIssue(pOwner, pRepo, parentNumber, childGithubId, token);
+        if (child) await db.issues.update(child.id, { syncStatus: 'synced' });
+        break;
+      }
+
+      case 'remove_sub_issue': {
+        const parentKey = String(mut.payload.parentIssueKey);
+        const childKey = String(mut.payload.childIssueKey);
+        const [parent, child] = await Promise.all([db.issues.get(parentKey), db.issues.get(childKey)]);
+        const parentNumber = parent?.number ?? Number(mut.payload.parentIssueNumber);
+        const childGithubId = child?.githubId ?? Number(mut.payload.childGithubId);
+        if (parentNumber > 0 && childGithubId) {
+          const [pOwner, pRepo] = (parent?.repoFullName ?? repo.fullName).split('/');
+          await githubApi.removeSubIssue(pOwner, pRepo, parentNumber, childGithubId, token);
+        }
+        if (child) await db.issues.update(child.id, { syncStatus: 'synced' });
         break;
       }
 
@@ -1262,6 +2037,177 @@ class SyncEngine {
     for (const repo of repos) {
       await this.syncRepo(repo.fullName, options);
     }
+    void this.syncProjects({ syncItems: true });
+  }
+
+  /** Sync GitHub Projects v2 for the authenticated user and connected repo orgs */
+  async syncProjects(options: { syncItems?: boolean } = {}): Promise<void> {
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) {
+      this.emit({
+        projectsAccessError: 'unauthenticated',
+        projectsErrorMessage: 'Sign in with GitHub to sync GitHub Projects v2.',
+      });
+      return;
+    }
+
+    this.emit({ projectsSyncing: true });
+    try {
+      const repos = await db.repos.filter((r) => !r.isDemo).toArray();
+      const orgLogins = repos.map((r) => r.owner);
+      const repoFullNames = repos.map((r) => r.fullName);
+
+      const { projects } = await githubGraphql.fetchProjects({ token, orgLogins, repoFullNames });
+
+      const pendingProjectIds = new Set(
+        (await db.mutations.filter((m) => m.entityType === 'project').toArray()).map((m) => m.entityKey)
+      );
+
+      const toPut = projects.filter((p) => !pendingProjectIds.has(p.id));
+      if (toPut.length > 0) {
+        await db.projects.bulkPut(toPut);
+      }
+
+      this.emit({ projectsAccessError: null, projectsErrorMessage: null });
+
+      if (options.syncItems !== false) {
+        const targets = projects.filter((p) => !p.closed).slice(0, 10);
+        for (const p of targets) {
+          await this.syncProjectItems(p.id);
+        }
+      }
+    } catch (err) {
+      if (err instanceof GitHubGraphqlError) {
+        if (err.code === 'INSUFFICIENT_SCOPES' || err.code === 'FORBIDDEN') {
+          this.emit({
+            projectsAccessError: 'insufficient_scopes',
+            projectsErrorMessage: err.message,
+          });
+        } else if (err.code === 'UNAUTHORIZED') {
+          this.emit({
+            projectsAccessError: 'unauthenticated',
+            projectsErrorMessage: err.message,
+          });
+        } else {
+          this.emit({
+            projectsAccessError: 'error',
+            projectsErrorMessage: err.message,
+          });
+        }
+      }
+    } finally {
+      this.emit({ projectsSyncing: false });
+    }
+  }
+
+  /** Fetch all items (and issue stubs for cross-repo items) for a single Project v2 */
+  async syncProjectItems(projectId: string): Promise<void> {
+    if (projectId.startsWith('temp-proj') || this.projectItemsInFlight.has(projectId)) return;
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) return;
+
+    this.projectItemsInFlight.add(projectId);
+    try {
+      const { items, issueStubs } = await githubGraphql.fetchProjectItems(projectId, token);
+      const pendingItemIds = new Set(
+        (await db.mutations.filter((m) => m.entityType === 'project_item').toArray()).map((m) => m.entityKey)
+      );
+
+      await db.transaction('rw', [db.projectItems, db.issues, db.projects], async () => {
+        const existingItems = await db.projectItems.where('projectId').equals(projectId).toArray();
+        const freshIds = new Set(items.map((i) => i.id));
+        for (const old of existingItems) {
+          if (!freshIds.has(old.id) && !old.id.startsWith('temp-pvti') && !pendingItemIds.has(old.id)) {
+            await db.projectItems.delete(old.id);
+          }
+        }
+        const toPutItems = items.filter((i) => !pendingItemIds.has(i.id));
+        if (toPutItems.length > 0) {
+          await db.projectItems.bulkPut(toPutItems);
+        }
+
+        for (const stub of issueStubs) {
+          const existingIssue = await db.issues.get(stub.id);
+          if (!existingIssue) {
+            await db.issues.put(stub);
+          } else if (!existingIssue.nodeId && stub.nodeId) {
+            await db.issues.update(existingIssue.id, { nodeId: stub.nodeId });
+          }
+        }
+
+        await db.projects.update(projectId, {
+          totalItemsCount: items.length,
+          lastSyncedAt: new Date().toISOString(),
+        });
+      });
+    } catch {
+      // Non-fatal; cached project items remain visible
+    } finally {
+      this.projectItemsInFlight.delete(projectId);
+    }
+  }
+
+  /** Lazily fetch native GitHub sub-issues for a parent issue and upsert into IndexedDB */
+  async prefetchSubIssues(issueId: string, force = false): Promise<void> {
+    if (this.subIssuesInFlight.has(issueId)) return;
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+
+    const issue = await db.issues.get(issueId);
+    if (!issue || issue.number <= 0) return;
+
+    const repo = await db.repos.get(issue.repoFullName);
+    if (!repo || repo.isDemo) return;
+
+    if (!force && issue.subIssuesLoadedAt && issue.subIssuesLoadedAt >= issue.updated_at) {
+      return;
+    }
+
+    this.subIssuesInFlight.add(issueId);
+    try {
+      const token = await ensureFreshToken(settings.githubToken);
+      const rawChildren = await githubApi.listSubIssues(repo.owner, repo.name, issue.number, token);
+      const pendingKeys = new Set(
+        (await db.mutations.toArray()).map((m) => m.entityKey)
+      );
+
+      const now = new Date().toISOString();
+      const mappedChildren: GitHubIssue[] = [];
+      for (const raw of rawChildren) {
+        // Resolve child's repoFullName (supports cross-repo sub-issues too!)
+        let childRepo = issue.repoFullName;
+        if (typeof raw.repository_url === 'string') {
+          const m = raw.repository_url.match(/\/repos\/([^/]+\/[^/]+)$/);
+          if (m) childRepo = m[1];
+        }
+        const childKey = `${childRepo}#${raw.number}`;
+        const existing = await db.issues.get(childKey);
+        if (pendingKeys.has(childKey)) continue;
+        const mapped = mapRawIssue(raw, childRepo, existing);
+        mapped.parentIssueKey = issue.id;
+        mapped.parentIssueNumber = issue.number;
+        mappedChildren.push(mapped);
+      }
+
+      await db.transaction('rw', db.issues, async () => {
+        if (mappedChildren.length > 0) {
+          await db.issues.bulkPut(mappedChildren);
+        }
+        await db.issues.update(issueId, { subIssuesLoadedAt: now });
+      });
+
+      await this.adjustParentSummaryLocal(issueId, { exactFromCache: true });
+    } catch {
+      // Silent prefetch failure — user still sees cached sub-issues
+    } finally {
+      this.subIssuesInFlight.delete(issueId);
+    }
   }
 
   /** Background pre-warming of comments & timeline so issue navigation is instant */
@@ -1318,6 +2264,10 @@ class SyncEngine {
           timelineLoadedAt: now,
         });
       });
+
+      if ((issue.subIssuesSummary?.total ?? 0) > 0) {
+        void this.prefetchSubIssues(issueId, force);
+      }
     } catch {
       // Silent prefetch failure — user still sees cached content
     } finally {

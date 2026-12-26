@@ -57,7 +57,7 @@ flowchart LR
   end
 
   subgraph GH["GitHub"]
-    API["api.github.com<br/>(Issues · Comments · Labels · Milestones)"]
+    API["api.github.com<br/>(REST Issues & Sub-issues · GraphQL Projects v2)"]
     OAUTH["github.com/login/oauth"]
   end
 
@@ -69,7 +69,7 @@ flowchart LR
 - **Zero repository data on our servers:** 100% of GitHub Issues API traffic flows directly between your browser and `https://api.github.com`.
 - **Tiny Auth Broker only:** The Cloudflare Worker ([worker/index.ts](worker/index.ts)) handles only the GitHub OAuth handshake (with S256 PKCE + CSRF `state`) and silent token refresh via an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie (`Path=/api/auth`).
 - **In-memory OAuth tokens & logout isolation:** The short-lived access token lives strictly in JavaScript memory (never written to `localStorage` or `IndexedDB`). Signing out wipes all locally cached private repo data and syncs logout across tabs.
-- **Least-privilege GitHub App permissions:** `cubic-issues` requests only **Issues (Read & write)** and **Metadata (Read-only)** on the repositories you explicitly choose, revocable anytime in GitHub settings.
+- **Least-privilege GitHub App permissions:** `cubic-issues` requests only **Issues (Read & write)**, **Organization Projects (Read & write)**, and **Metadata (Read-only)** on the repositories you explicitly choose, revocable anytime in GitHub settings.
 - **Defense in depth:** Served with a strict Content Security Policy ([public/_headers](public/_headers)) locking scripts to `'self'`, images to GitHub hosts, and connections to `'self'` + `https://api.github.com`, plus HTML escaping and sanitization on all rendered GitHub Markdown.
 
 ## Features
@@ -80,6 +80,8 @@ flowchart LR
 - **Complete GitHub Issues Parity**:
   - Open, Closed (`completed`), and Closed (`not_planned`) states + workflow status mapping (`Triage`, `Backlog`, `Todo`, `In Progress`, `In Review`, `Done`, `Canceled`)
   - Multi-repository workspaces & unified views
+  - **Native GitHub Sub-issues**: Nested parent/child issue trees with curved connectors, dimmed context parents across status groups, interactive circular progress pills (`◐ done/total`), collapsible Sub-issues section with 0ms inline creation and existing-issue linking, clickable parent breadcrumbs, and instant live progress recomputation
+  - **GitHub Projects v2**: Direct browser-to-GitHub GraphQL sync for user, org, and repo-linked Projects v2 — dedicated Projects table, Project Detail (`Overview` & `Issues` tabs) grouped by Project Status with drag-and-drop status updates, nested sub-issues, collapsible `Properties` & `Progress` breakdown (`Scope` vs `Completed` by Assignees & Labels), project pills on issue rows, and project assignment in Issue Detail & Create Issue modal
   - List view with collapsible groups & Drag-and-Drop Kanban Board view
   - Segmented filter bar & pinned Custom Views
   - Multi-select bulk actions (`X` key or checkboxes)
@@ -95,7 +97,7 @@ flowchart LR
   - `C` — Create new issue (with IndexedDB draft persistence)
   - `J` / `K` or `↑` / `↓` — Move selection · `Enter` — Open issue · `X` — Select for bulk actions
   - `V` — Switch List / Board layout · `/` — Focus filter · `?` — Keyboard shortcuts
-  - `G` then `I` / `M` / `A` / `P` / `L` / `S` — Quick navigation chords
+  - `G` then `I` / `M` / `A` / `P` / `O` / `L` / `S` — Quick navigation chords (Inbox, My Issues, All Issues, Projects, Milestones, Labels, Settings)
 
 ## Run Locally
 
@@ -114,7 +116,7 @@ During local development (`pnpm dev`), Cubic requires **zero secrets** and suppo
 
 Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/index.ts), and strict CSP headers in [public/_headers](public/_headers). No account IDs or secrets are committed to Git:
 
-1. Create a GitHub App with **Issues (Read & write)** and **Metadata (Read-only)** permissions, keep **User-to-server token expiration** enabled, and add `https://<your-domain>/api/auth/callback` as its Redirect URI.
+1. Create a GitHub App with **Issues (Read & write)**, **Organization Projects (Read & write)**, and **Metadata (Read-only)** permissions, keep **User-to-server token expiration** enabled, and add `https://<your-domain>/api/auth/callback` as its Redirect URI.
 2. Connect your fork in **Cloudflare Dashboard → Workers & Pages → Create → Import a repository** (build command: `pnpm build`, deploy command: `npx wrangler deploy`).
 3. Add two encrypted runtime secrets in **Worker → Settings → Variables and Secrets** (never commit these to Git):
    - `GITHUB_CLIENT_SECRET` — from your GitHub App **Credentials → Client secrets**
