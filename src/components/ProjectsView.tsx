@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
   Calendar,
   CheckCircle2,
   ExternalLink,
@@ -7,6 +8,8 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  User,
+  X,
 } from 'lucide-react';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
@@ -20,6 +23,7 @@ import type {
 } from '../types/github';
 import { formatDueDate } from '../utils/time';
 import { getProjectAccentColor, ProgressRing, ProjectCubeIcon } from './Icons';
+import { ModalDialog } from './ModalDialog';
 import { SelectMenu } from './SelectMenu';
 
 interface ProjectsViewProps {
@@ -50,6 +54,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [showCreate, setShowCreate] = useState(false);
   const [title, setTitle] = useState('');
   const [shortDescription, setShortDescription] = useState('');
+  const [readme, setReadme] = useState('');
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (showCreate) {
+      setTimeout(() => titleInputRef.current?.focus(), 20);
+    }
+  }, [showCreate]);
 
   const availableOwners = useMemo(() => {
     const map = new Map<string, { login: string; type: 'Organization' | 'User'; id: string }>();
@@ -136,8 +148,8 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     [projects]
   );
 
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCreate = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!title.trim()) return;
     const ownerMeta = availableOwners.find(
       (o) => o.login.toLowerCase() === (selectedOwner || availableOwners[0]?.login || '').toLowerCase()
@@ -145,12 +157,14 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     const created = await syncEngine.createProjectLocal({
       title: title.trim(),
       shortDescription: shortDescription.trim(),
+      readme: readme.trim(),
       ownerLogin: ownerMeta?.login ?? settings.viewer?.login ?? 'workspace',
       ownerType: ownerMeta?.type ?? 'User',
       ownerId: ownerMeta?.id ?? '',
     });
     setTitle('');
     setShortDescription('');
+    setReadme('');
     setShowCreate(false);
     onOpenProject(created.id);
   };
@@ -183,7 +197,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowCreate((v) => !v)}
+            onClick={() => setShowCreate(true)}
             className="h-[28px] px-2.5 rounded-[7px] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -277,61 +291,127 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           </div>
         )}
 
-        {/* Inline Create Project Form */}
-        {showCreate && (
+        {/* New Project Modal Dialog */}
+        <ModalDialog
+          open={showCreate}
+          onClose={() => setShowCreate(false)}
+          ariaLabel="Create new project"
+          maxWidthClass="w-[min(92vw,680px)]"
+        >
           <form
             onSubmit={(e) => void handleCreate(e)}
-            className="mx-5 mb-4 p-4 rounded-[10px] bg-[var(--bg-surface)] border border-[var(--border-default)] space-y-3"
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && title.trim()) {
+                e.preventDefault();
+                void handleCreate();
+              }
+            }}
+            className="flex flex-col"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-[1fr_220px] gap-3">
-              <input
-                type="text"
-                autoFocus
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Project name (e.g. Q3 Launch Readiness)"
-                className="h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
-              />
-              {availableOwners.length > 0 && (
-                <SelectMenu
-                  ariaLabel="Project owner"
-                  variant="field"
-                  menuWidth={220}
-                  value={selectedOwner || availableOwners[0].login}
-                  onChange={setSelectedOwner}
-                  options={availableOwners.map((o) => ({
-                    value: o.login,
-                    label: `${o.login} (${o.type === 'Organization' ? 'Org' : 'User'})`,
-                  }))}
-                />
-              )}
-            </div>
-            <input
-              type="text"
-              value={shortDescription}
-              onChange={(e) => setShortDescription(e.target.value)}
-              placeholder="Short description (optional)…"
-              className="w-full h-[32px] px-2.5 rounded-[7px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12.5px] text-[var(--text-primary)] outline-none"
-            />
-            <div className="flex justify-end gap-2">
+            {/* Header */}
+            <div className="flex items-center justify-between px-6 pt-4 pb-2">
+              <span className="text-[13px] font-medium text-[var(--text-secondary)]">
+                New project
+              </span>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
-                className="h-[28px] px-3 rounded-[6px] text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                aria-label="Close"
+                className="w-7 h-7 flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!title.trim()}
-                className="h-[28px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12px] font-medium cursor-pointer"
-              >
-                Create project
+                <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* Icon + Title + Short Summary */}
+            <div className="px-6 pt-1 pb-4 space-y-2.5">
+              <div className="w-8 h-8 rounded-[8px] bg-[var(--accent-soft)] flex items-center justify-center">
+                <ProjectCubeIcon
+                  size={17}
+                  color={getProjectAccentColor(title.trim() || 'new-project')}
+                />
+              </div>
+
+              <input
+                ref={titleInputRef}
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="Project name"
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[21px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] placeholder:text-[var(--text-faint)]"
+              />
+
+              <input
+                type="text"
+                value={shortDescription}
+                onChange={(e) => setShortDescription(e.target.value)}
+                placeholder="Add a short summary…"
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[14px] text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
+              />
+
+              {/* Property Pills Row */}
+              {availableOwners.length > 0 && (
+                <div className="pt-1.5 flex items-center flex-wrap gap-1.5">
+                  <SelectMenu
+                    ariaLabel="Project owner"
+                    searchPlaceholder="Select organization or user…"
+                    showChevron={false}
+                    variant="pill"
+                    menuWidth={230}
+                    value={selectedOwner || availableOwners[0].login}
+                    onChange={setSelectedOwner}
+                    options={availableOwners.map((o) => ({
+                      value: o.login,
+                      label: o.login,
+                      icon:
+                        o.type === 'Organization' ? (
+                          <Building2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                        ) : (
+                          <User className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                        ),
+                    }))}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Description / Project Brief (GitHub Project v2 README) */}
+            <div className="px-6 py-4 border-t border-[var(--border-subtle)]">
+              <textarea
+                value={readme}
+                onChange={(e) => setReadme(e.target.value)}
+                placeholder="Write a description, a project brief, or collect ideas…"
+                rows={7}
+                className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[13.5px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
+              />
+            </div>
+
+            {/* Footer */}
+            <div className="px-6 py-3.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3">
+              <span className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5">
+                <kbd className="kbd-key">⌘↵</kbd>
+                <span>to create</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreate(false)}
+                  className="h-[32px] px-3.5 rounded-full text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!title.trim()}
+                  className="h-[32px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-45 text-white text-[12.5px] font-medium cursor-pointer transition-colors"
+                >
+                  Create project
+                </button>
+              </div>
+            </div>
           </form>
-        )}
+        </ModalDialog>
 
         {/* Projects Table (Semantic <table> with sticky thead per Modern Web Guidance) */}
         {filteredProjects.length === 0 ? (

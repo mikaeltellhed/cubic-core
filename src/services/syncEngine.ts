@@ -1169,6 +1169,7 @@ class SyncEngine {
   async createProjectLocal(input: {
     title: string;
     shortDescription?: string;
+    readme?: string;
     ownerLogin?: string;
     ownerType?: 'Organization' | 'User';
     ownerId?: string;
@@ -1201,7 +1202,7 @@ class SyncEngine {
       ownerAvatarUrl: settings.viewer?.avatar_url,
       title: input.title.trim(),
       shortDescription: input.shortDescription?.trim() ?? '',
-      readme: '',
+      readme: input.readme?.trim() ?? '',
       closed: false,
       url: `https://github.com/${ownerType === 'Organization' ? 'orgs' : 'users'}/${ownerLogin}/projects`,
       fields: defaultFields,
@@ -1221,6 +1222,7 @@ class SyncEngine {
         tempProjectId: project.id,
         title: project.title,
         shortDescription: project.shortDescription,
+        readme: project.readme,
         ownerLogin: project.ownerLogin,
         ownerId: project.ownerId,
       },
@@ -1865,9 +1867,14 @@ class SyncEngine {
           token
         );
         const shortDesc = String(mut.payload.shortDescription ?? '').trim();
-        if (shortDesc) {
+        const readme = String(mut.payload.readme ?? '').trim();
+        if (shortDesc || readme) {
           created = await githubGraphql.updateProjectV2(
-            { projectId: created.id, shortDescription: shortDesc },
+            {
+              projectId: created.id,
+              ...(shortDesc ? { shortDescription: shortDesc } : {}),
+              ...(readme ? { readme } : {}),
+            },
             token
           );
         }
