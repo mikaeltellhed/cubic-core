@@ -1,17 +1,36 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { CommandPalette } from './components/CommandPalette';
-import { ConnectGitHubModal } from './components/ConnectGitHubModal';
-import { CreateIssueModal } from './components/CreateIssueModal';
-import { InboxView } from './components/InboxView';
-import { IssueDetailView } from './components/IssueDetailView';
 import { IssueListView, type IssueTab } from './components/IssueListView';
-import { LabelsView } from './components/LabelsView';
-import { MilestonesView } from './components/MilestonesView';
-import { SettingsView } from './components/SettingsView';
-import { ShortcutsModal } from './components/ShortcutsModal';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { WelcomeScreen } from './components/WelcomeScreen';
+
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ConnectGitHubModal = lazy(() =>
+  import('./components/ConnectGitHubModal').then((m) => ({ default: m.ConnectGitHubModal }))
+);
+const CreateIssueModal = lazy(() =>
+  import('./components/CreateIssueModal').then((m) => ({ default: m.CreateIssueModal }))
+);
+const InboxView = lazy(() =>
+  import('./components/InboxView').then((m) => ({ default: m.InboxView }))
+);
+const IssueDetailView = lazy(() =>
+  import('./components/IssueDetailView').then((m) => ({ default: m.IssueDetailView }))
+);
+const LabelsView = lazy(() =>
+  import('./components/LabelsView').then((m) => ({ default: m.LabelsView }))
+);
+const MilestonesView = lazy(() =>
+  import('./components/MilestonesView').then((m) => ({ default: m.MilestonesView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const ShortcutsModal = lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
 import { db, DEFAULT_SETTINGS, updateSettings } from './db/database';
 import {
   hydrateOAuthSession,
@@ -543,155 +562,167 @@ export function App() {
       {/* Framed Main Workspace Canvas */}
       <div className="flex-1 min-w-0 h-full p-2 pl-0 flex">
         <div className="flex-1 min-w-0 h-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden flex flex-col">
-          {openIssueId ? (
-            <IssueDetailView
-              issueId={openIssueId}
-              orderedIssueIds={orderedIssueIds}
-              onBack={() => setOpenIssueId(null)}
-              onOpenIssue={(id) => setOpenIssueId(id)}
-              labels={allLabels}
-              milestones={allMilestones}
-              collaborators={uniqueCollaborators}
-            />
-          ) : nav.type === 'inbox' ? (
-            <InboxView
-              issues={allIssues}
-              readStates={readStates}
-              labels={allLabels}
-              milestones={allMilestones}
-              collaborators={uniqueCollaborators}
-            />
-          ) : nav.type === 'labels' ? (
-            <LabelsView
-              labels={allLabels}
-              issues={allIssues}
-              repos={repos}
-              activeRepo={activeRepo}
-              onFilterByLabel={(labelName) => {
-                setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
-                setActiveTab('all');
-                setFilters({ ...DEFAULT_FILTERS, labels: [labelName] });
-              }}
-            />
-          ) : nav.type === 'milestones' ? (
-            <MilestonesView
-              milestones={allMilestones}
-              issues={allIssues}
-              repos={repos}
-              activeRepo={activeRepo}
-              onFilterByMilestone={(milestoneNumber) => {
-                setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
-                setActiveTab('all');
-                setFilters({ ...DEFAULT_FILTERS, milestones: [milestoneNumber] });
-              }}
-            />
-          ) : nav.type === 'settings' ? (
-            <SettingsView
-              key={nav.tab ?? 'general'}
-              initialTab={nav.tab ?? 'general'}
-              settings={settings}
-              repos={repos}
-              mutations={mutations}
-              cachedCounts={{
-                issues: allIssues.length,
-                comments: commentsCount,
-                labels: allLabels.length,
-                milestones: allMilestones.length,
-              }}
-              isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
-              onSetTheme={handleSetTheme}
-              onToggleOffline={handleToggleOffline}
-              onSyncAll={(full) => void syncEngine.syncAllRepos({ full })}
-              onOpenShortcuts={() => setShortcutsOpen(true)}
-              onBack={() => handleNavigate({ type: 'all_issues', repo: activeRepo, tab: 'all' })}
-            />
-          ) : (
-            <IssueListView
-              title={listTitle}
-              showTabs={nav.type === 'all_issues'}
-              activeTab={activeTab}
-              onSelectTab={(tab) => setActiveTab(tab)}
-              issues={filteredIssues}
-              repos={repos}
-              showRepoPrefix={activeRepo === 'all' && repos.length > 1}
-              labels={allLabels}
-              milestones={allMilestones}
-              collaborators={uniqueCollaborators}
-              filters={filters}
-              onChangeFilters={setFilters}
-              display={display}
-              onChangeDisplay={setDisplay}
-              selectedIds={selectedIds}
-              onToggleSelect={(id) =>
-                setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-              }
-              onClearSelection={() => setSelectedIds([])}
-              focusedId={focusedId}
-              onFocusId={setFocusedId}
-              onOpenIssue={(id) => setOpenIssueId(id)}
-              onCreateIssue={(status) => {
-                setCreateDefaultStatus(status ?? 'todo');
-                setCreateOpen(true);
-              }}
-              onSyncNow={() => void syncEngine.syncAllRepos()}
-              isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
-              searchInputRef={searchInputRef}
-              onSaveView={(name) => void handleSaveView(name)}
-              filterMenuOpen={filterMenuOpen}
-              onFilterMenuOpenChange={setFilterMenuOpen}
-            />
-          )}
+          <Suspense fallback={null}>
+            {openIssueId ? (
+              <IssueDetailView
+                issueId={openIssueId}
+                orderedIssueIds={orderedIssueIds}
+                onBack={() => setOpenIssueId(null)}
+                onOpenIssue={(id) => setOpenIssueId(id)}
+                labels={allLabels}
+                milestones={allMilestones}
+                collaborators={uniqueCollaborators}
+              />
+            ) : nav.type === 'inbox' ? (
+              <InboxView
+                issues={allIssues}
+                readStates={readStates}
+                labels={allLabels}
+                milestones={allMilestones}
+                collaborators={uniqueCollaborators}
+              />
+            ) : nav.type === 'labels' ? (
+              <LabelsView
+                labels={allLabels}
+                issues={allIssues}
+                repos={repos}
+                activeRepo={activeRepo}
+                onFilterByLabel={(labelName) => {
+                  setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
+                  setActiveTab('all');
+                  setFilters({ ...DEFAULT_FILTERS, labels: [labelName] });
+                }}
+              />
+            ) : nav.type === 'milestones' ? (
+              <MilestonesView
+                milestones={allMilestones}
+                issues={allIssues}
+                repos={repos}
+                activeRepo={activeRepo}
+                onFilterByMilestone={(milestoneNumber) => {
+                  setNav({ type: 'all_issues', repo: activeRepo, tab: 'all' });
+                  setActiveTab('all');
+                  setFilters({ ...DEFAULT_FILTERS, milestones: [milestoneNumber] });
+                }}
+              />
+            ) : nav.type === 'settings' ? (
+              <SettingsView
+                key={nav.tab ?? 'general'}
+                initialTab={nav.tab ?? 'general'}
+                settings={settings}
+                repos={repos}
+                mutations={mutations}
+                cachedCounts={{
+                  issues: allIssues.length,
+                  comments: commentsCount,
+                  labels: allLabels.length,
+                  milestones: allMilestones.length,
+                }}
+                isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
+                onSetTheme={handleSetTheme}
+                onToggleOffline={handleToggleOffline}
+                onSyncAll={(full) => void syncEngine.syncAllRepos({ full })}
+                onOpenShortcuts={() => setShortcutsOpen(true)}
+                onBack={() => handleNavigate({ type: 'all_issues', repo: activeRepo, tab: 'all' })}
+              />
+            ) : (
+              <IssueListView
+                title={listTitle}
+                showTabs={nav.type === 'all_issues'}
+                activeTab={activeTab}
+                onSelectTab={(tab) => setActiveTab(tab)}
+                issues={filteredIssues}
+                repos={repos}
+                showRepoPrefix={activeRepo === 'all' && repos.length > 1}
+                labels={allLabels}
+                milestones={allMilestones}
+                collaborators={uniqueCollaborators}
+                filters={filters}
+                onChangeFilters={setFilters}
+                display={display}
+                onChangeDisplay={setDisplay}
+                selectedIds={selectedIds}
+                onToggleSelect={(id) =>
+                  setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+                }
+                onClearSelection={() => setSelectedIds([])}
+                focusedId={focusedId}
+                onFocusId={setFocusedId}
+                onOpenIssue={(id) => setOpenIssueId(id)}
+                onCreateIssue={(status) => {
+                  setCreateDefaultStatus(status ?? 'todo');
+                  setCreateOpen(true);
+                }}
+                onSyncNow={() => void syncEngine.syncAllRepos()}
+                isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
+                searchInputRef={searchInputRef}
+                onSaveView={(name) => void handleSaveView(name)}
+                filterMenuOpen={filterMenuOpen}
+                onFilterMenuOpenChange={setFilterMenuOpen}
+              />
+            )}
+          </Suspense>
         </div>
       </div>
 
-      {/* Modals */}
-      <CommandPalette
-        open={commandOpen}
-        onClose={() => setCommandOpen(false)}
-        issues={allIssues}
-        settings={settings}
-        onOpenIssue={(id) => setOpenIssueId(id)}
-        onNewIssue={() => {
-          setCreateDefaultStatus('todo');
-          setCreateOpen(true);
-        }}
-        onNavigate={(target) => {
-          if (target === 'all_issues') {
-            handleNavigate({ type: 'all_issues', repo: 'all', tab: 'all' });
-          } else if (target === 'settings_sync') {
-            handleNavigate({ type: 'settings', tab: 'sync' });
-          } else if (target === 'settings') {
-            handleNavigate({ type: 'settings', tab: 'general' });
-          } else {
-            handleNavigate({ type: target });
-          }
-        }}
-        onOpenConnectRepo={() => setConnectOpen(true)}
-        onSyncNow={() => void syncEngine.syncAllRepos()}
-        onToggleTheme={handleToggleTheme}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-      />
+      {/* Modals (lazy-loaded on demand) */}
+      <Suspense fallback={null}>
+        {commandOpen && (
+          <CommandPalette
+            open={commandOpen}
+            onClose={() => setCommandOpen(false)}
+            issues={allIssues}
+            settings={settings}
+            onOpenIssue={(id) => setOpenIssueId(id)}
+            onNewIssue={() => {
+              setCreateDefaultStatus('todo');
+              setCreateOpen(true);
+            }}
+            onNavigate={(target) => {
+              if (target === 'all_issues') {
+                handleNavigate({ type: 'all_issues', repo: 'all', tab: 'all' });
+              } else if (target === 'settings_sync') {
+                handleNavigate({ type: 'settings', tab: 'sync' });
+              } else if (target === 'settings') {
+                handleNavigate({ type: 'settings', tab: 'general' });
+              } else {
+                handleNavigate({ type: target });
+              }
+            }}
+            onOpenConnectRepo={() => setConnectOpen(true)}
+            onSyncNow={() => void syncEngine.syncAllRepos()}
+            onToggleTheme={handleToggleTheme}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        )}
 
-      <CreateIssueModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        repos={repos}
-        defaultRepo={activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? ''}
-        defaultStatus={createDefaultStatus}
-        labels={allLabels}
-        milestones={allMilestones}
-        collaborators={uniqueCollaborators}
-        onCreated={(id) => setOpenIssueId(id)}
-      />
+        {createOpen && (
+          <CreateIssueModal
+            open={createOpen}
+            onClose={() => setCreateOpen(false)}
+            repos={repos}
+            defaultRepo={activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? ''}
+            defaultStatus={createDefaultStatus}
+            labels={allLabels}
+            milestones={allMilestones}
+            collaborators={uniqueCollaborators}
+            onCreated={(id) => setOpenIssueId(id)}
+          />
+        )}
 
-      <ConnectGitHubModal
-        open={connectOpen}
-        onClose={() => setConnectOpen(false)}
-        settings={settings}
-        repos={repos}
-      />
+        {connectOpen && (
+          <ConnectGitHubModal
+            open={connectOpen}
+            onClose={() => setConnectOpen(false)}
+            settings={settings}
+            repos={repos}
+          />
+        )}
 
-      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        {shortcutsOpen && (
+          <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+        )}
+      </Suspense>
     </div>
   );
 }

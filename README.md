@@ -24,20 +24,53 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-5e6ad2?style=flat-square" alt="License: MIT" /></a>
 </p>
 
+<p align="center">
+  <a href="https://cubicissues.dev">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/cubic-dark.png" />
+      <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/cubic-light.png" />
+      <img src="docs/screenshots/cubic-light.png" alt="Cubic interface showing cached GitHub Issues in Light and Dark themes" width="100%" />
+    </picture>
+  </a>
+</p>
+
 ---
 
 Cubic preloads and caches your repositories, issues, comments, labels, milestones, and timeline events inside **IndexedDB**—so opening issues, searching across repos, filtering, toggling Markdown checkboxes, and dragging cards on a Kanban board happen instantaneously, while a persistent background outbox syncs every change directly to GitHub behind the scenes.
 
-## Hosted Instance (`cubicissues.dev`) — Login, Privacy & Security
+## Architecture — Why It's Instant & Private
 
-You can use Cubic immediately at **[https://cubicissues.dev](https://cubicissues.dev)** with zero setup. Because Cubic is open source and connects to your GitHub account, here is exactly how login and data flow work:
+```mermaid
+flowchart LR
+  subgraph Browser["Your Browser (0ms Local-First)"]
+    UI["React UI<br/>(List · Board · Inbox · Detail)"]
+    IDB[("IndexedDB Cache<br/>(Issues · Comments · Labels · Outbox)")]
+    MEM["In-Memory OAuth Token<br/>(Never persisted to disk)"]
+    SYNC["Background Sync Engine<br/>(Coalescing · ETag 304 · Offline Queue)"]
+    UI <-->|"0ms reads & optimistic writes"| IDB
+    IDB <--> SYNC
+    MEM --> SYNC
+  end
 
-- **Your issues never touch our servers:** 100% of GitHub Issues API requests (issues, comments, labels, milestones, edits) go **directly from your browser to `https://api.github.com`**. All local caching lives solely in your browser's IndexedDB.
-- **Minimal Auth Broker only:** The tiny Cloudflare Worker at `cubicissues.dev` ([worker/index.ts](worker/index.ts)) handles **only** the GitHub OAuth sign-in handshake (with S256 PKCE + CSRF state) and silent token refresh—never repository data.
-- **Encrypted `HttpOnly` refresh cookie + in-memory token:** After you click **Continue with GitHub**, the Worker stores your OAuth session inside an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie (`Path=/api/auth`) and hands a short-lived access token to the browser **in JavaScript memory only** (never written to `localStorage` or `IndexedDB`). Logging out wipes all locally cached private repo data and syncs sign-out across tabs.
-- **Least-privilege GitHub App permissions:** The `cubic-issues` GitHub App only requests **Issues (Read & write)** and **Metadata (Read-only)** on the specific repositories you choose, and you can revoke access at any time from your GitHub account settings.
-- **Defense in depth:** Served with a strict Content Security Policy ([public/_headers](public/_headers)) locking scripts to `'self'`, images to GitHub hosts, and API calls to `'self'` + `https://api.github.com`, plus strict HTML sanitization on all rendered GitHub Markdown.
-- **Alternative sign-in modes:** Prefer not to use OAuth? Open any public `owner/repo` read-only without signing in, or use your own fine-grained Personal Access Token.
+  subgraph CF["Cloudflare Worker (Auth Broker Only)"]
+    AUTH["/api/auth/*<br/>(OAuth + PKCE + AES-256-GCM HttpOnly Cookie)"]
+  end
+
+  subgraph GH["GitHub"]
+    API["api.github.com<br/>(Issues · Comments · Labels · Milestones)"]
+    OAUTH["github.com/login/oauth"]
+  end
+
+  MEM <-->|"Login & 8h silent refresh only"| AUTH
+  AUTH <-->|"Code exchange & refresh"| OAUTH
+  SYNC <-->|"100% of issue data goes direct"| API
+```
+
+- **Zero repository data on our servers:** 100% of GitHub Issues API traffic flows directly between your browser and `https://api.github.com`.
+- **Tiny Auth Broker only:** The Cloudflare Worker ([worker/index.ts](worker/index.ts)) handles only the GitHub OAuth handshake (with S256 PKCE + CSRF `state`) and silent token refresh via an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie (`Path=/api/auth`).
+- **In-memory OAuth tokens & logout isolation:** The short-lived access token lives strictly in JavaScript memory (never written to `localStorage` or `IndexedDB`). Signing out wipes all locally cached private repo data and syncs logout across tabs.
+- **Least-privilege GitHub App permissions:** `cubic-issues` requests only **Issues (Read & write)** and **Metadata (Read-only)** on the repositories you explicitly choose, revocable anytime in GitHub settings.
+- **Defense in depth:** Served with a strict Content Security Policy ([public/_headers](public/_headers)) locking scripts to `'self'`, images to GitHub hosts, and connections to `'self'` + `https://api.github.com`, plus HTML escaping and sanitization on all rendered GitHub Markdown.
 
 ## Features
 
@@ -56,7 +89,7 @@ You can use Cubic immediately at **[https://cubicissues.dev](https://cubicissues
   - Conversation Lock / Unlock with GitHub lock reasons (`resolved`, `off-topic`, `too heated`, `spam`)
   - Labels & Milestones management (create, edit, close/reopen, delete, progress bars, due dates)
   - Split-pane Inbox with unread tracking
-  - Light, Dark, and System themes
+  - Light, Dark, and System themes + installable PWA (`manifest.webmanifest`)
 - **Keyboard-First Workflow**:
   - `⌘K` / `Ctrl+K` — Command palette & fuzzy search
   - `C` — Create new issue (with IndexedDB draft persistence)
@@ -94,9 +127,10 @@ Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](w
 - `pnpm build` — Type-check and build production bundle
 - `pnpm test` — Run unit, sync engine, and Worker security tests
 
-## Contributing & Security
+## Contributing, Changelog & Security
 
 - Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+- Release history lives in [CHANGELOG.md](CHANGELOG.md).
 - Found a security issue? Please report it privately per [SECURITY.md](SECURITY.md).
 
 ## License
