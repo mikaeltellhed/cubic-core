@@ -2758,6 +2758,8 @@ class SyncEngine {
     );
     if (bgRepos.length === 0) return;
 
+    const repoByName = new Map(bgRepos.map((r) => [r.fullName, r]));
+
     try {
       const results = await githubGraphql.fetchReposHeartbeat(bgRepos, token, signal);
       for (const r of results) {
@@ -2766,7 +2768,14 @@ class SyncEngine {
           totalCount: r.totalCount,
           latestUpdatedAt: r.latestUpdatedAt,
         });
-        if (!prev) continue;
+        if (!prev) {
+          // On first heartbeat after boot, catch up any repo updated while the tab was closed
+          const localLastSync = repoByName.get(r.fullName)?.lastSyncedAt;
+          if (r.latestUpdatedAt && (!localLastSync || r.latestUpdatedAt > localLastSync)) {
+            await this.pollRepoHead(r.fullName, { background: true, signal });
+          }
+          continue;
+        }
         if (prev.latestUpdatedAt !== r.latestUpdatedAt || prev.totalCount !== r.totalCount) {
           await this.pollRepoHead(r.fullName, { background: true, signal });
         }
@@ -2850,11 +2859,13 @@ class SyncEngine {
         if (mapped.length > 0) await db.milestones.bulkPut(mapped);
       }
 
+      let etagCollaborators = repo.etagCollaborators;
       try {
-        const assignees = await githubApi.listAssignees(repo.owner, repo.name, token);
-        if (assignees.length > 0) {
+        const assigneesRes = await githubApi.listAssigneesConditional(repo.owner, repo.name, token);
+        etagCollaborators = assigneesRes.etag ?? etagCollaborators;
+        if (!assigneesRes.notModified && assigneesRes.users.length > 0) {
           await db.collaborators.bulkPut(
-            assignees.map((user) => ({
+            assigneesRes.users.map((user) => ({
               id: `${fullName}::${user.login.toLowerCase()}`,
               repoFullName: fullName,
               user,
@@ -2868,6 +2879,7 @@ class SyncEngine {
       await db.repos.update(fullName, {
         etagLabels: labelsRes.etag ?? repo.etagLabels,
         etagMilestones: milestonesRes.etag ?? repo.etagMilestones,
+        etagCollaborators,
         lastSyncedAt: highestWatermark ?? now,
         lastFullSyncAt: now,
       });
@@ -2893,14 +2905,17 @@ class SyncEngine {
 
     try {
       const actorId = settings.viewer?.id ?? null;
-      const [labelsRes, milestonesRes] = await Promise.all([
+      const [labelsRes, milestonesRes, assigneesRes] = await Promise.all([
         githubApi.listLabels(repo.owner, repo.name, token, repo.etagLabels),
         githubApi.listMilestones(repo.owner, repo.name, token, repo.etagMilestones),
+        githubApi
+          .listAssigneesConditional(repo.owner, repo.name, token, repo.etagCollaborators)
+          .catch(() => null),
       ]);
 
       await db.transaction(
         'rw',
-        [db.labels, db.milestones, db.mutations, db.repos, db.settings],
+        [db.labels, db.milestones, db.collaborators, db.mutations, db.repos, db.settings],
         async () => {
           const curSettings = await db.settings.get('singleton');
           if (actorId !== null && (curSettings?.viewer?.id ?? null) !== actorId) return;
@@ -2950,9 +2965,28 @@ class SyncEngine {
             if (toPut.length > 0) await db.milestones.bulkPut(toPut);
           }
 
+          if (assigneesRes) {
+            if (assigneesRes.notModified) {
+              hits += 1;
+            } else {
+              const mappedCollabs = assigneesRes.users.map((user) => ({
+                id: `${fullName}::${user.login.toLowerCase()}`,
+                repoFullName: fullName,
+                user,
+              }));
+              const freshIds = new Set(mappedCollabs.map((c) => c.id));
+              const existing = await db.collaborators.where('repoFullName').equals(fullName).toArray();
+              for (const old of existing) {
+                if (!freshIds.has(old.id)) await db.collaborators.delete(old.id);
+              }
+              if (mappedCollabs.length > 0) await db.collaborators.bulkPut(mappedCollabs);
+            }
+          }
+
           await db.repos.update(fullName, {
             etagLabels: labelsRes.etag ?? latestRepo.etagLabels,
             etagMilestones: milestonesRes.etag ?? latestRepo.etagMilestones,
+            etagCollaborators: assigneesRes?.etag ?? latestRepo.etagCollaborators,
             cacheHits304: hits,
           });
         }
@@ -2987,6 +3021,7 @@ class SyncEngine {
 
   /** Sync GitHub Projects v2 for the authenticated user and connected repo orgs */
   async syncProjects(options: { syncItems?: boolean } = {}): Promise<void> {
+    if (this.state.projectsSyncing) return;
     const settings = await getSettings();
     if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
 
@@ -3495,6 +3530,17 @@ class SyncEngine {
         },
       });
     }
+
+    jobs.push({
+      key: 'projects_discovery',
+      kind: 'projects_discovery',
+      resource: 'graphql',
+      run: async () => {
+        if (requestGovernor.canRunBackgroundPoll('graphql', true)) {
+          await this.syncProjects({ syncItems: false });
+        }
+      },
+    });
 
     // Seed initial due times for newly observed jobs (with stagger)
     for (const job of jobs) {

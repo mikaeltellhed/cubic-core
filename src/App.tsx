@@ -924,6 +924,10 @@ export function App() {
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
                 collaborators={uniqueCollaborators}
+                syncRuntime={syncRuntime}
+                livePollingEnabled={settings.livePollingEnabled !== false}
+                rateBudgets={rateBudgets}
+                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
               />
             ) : nav.type === 'projects' ? (
               (() => {

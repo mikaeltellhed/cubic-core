@@ -770,4 +770,69 @@ describe('Smart Polling — Outbox Rate-Limit Preservation, Split Creation & Par
     expect(await db.milestones.get('acme/app::m::1')).toBeDefined();
     expect((await db.repos.get('acme/app'))?.cacheHits304).toBeGreaterThanOrEqual(1);
   });
+
+  it('syncs collaborators conditionally with ETag during delta refresh and catches up background repos on first heartbeat', async () => {
+    await seedRealRepo();
+    await db.repos.update('acme/app', { lastSyncedAt: '2026-06-01T08:00:00Z' });
+
+    let assigneesCall = 0;
+    let polledIssuesFromHeartbeat = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/assignees?')) {
+        assigneesCall += 1;
+        if (assigneesCall === 1) {
+          return new Response(
+            JSON.stringify([
+              { id: 901, login: 'new-teammate', avatar_url: '', html_url: 'https://github.com/new-teammate' },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"collab-etag-1"' } }
+          );
+        }
+        return new Response(null, { status: 304, headers: { ETag: '"collab-etag-1"' } });
+      }
+      if (url.includes('/labels?') || url.includes('/milestones?')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.endsWith('/graphql')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              r0: {
+                issues: {
+                  totalCount: 2,
+                  nodes: [{ updatedAt: '2026-06-01T12:30:00Z' }],
+                },
+              },
+              rateLimit: { limit: 5000, remaining: 4999, resetAt: new Date(Date.now() + 3600_000).toISOString(), cost: 1 },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/issues?')) {
+        polledIssuesFromHeartbeat = true;
+        return new Response(JSON.stringify([makeRawIssue(88, '2026-06-01T12:30:00Z')]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"hb-etag"' },
+        });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    // 1. Metadata sync pulls new collaborator and persists ETag
+    await syncEngine.syncAllMetadata('acme/app');
+    expect(await db.collaborators.get('acme/app::new-teammate')).toBeDefined();
+    expect((await db.repos.get('acme/app'))?.etagCollaborators).toBe('"collab-etag-1"');
+
+    // Second metadata sync gets 304 for assignees without dropping cached collaborator
+    await syncEngine.syncAllMetadata('acme/app');
+    expect(await db.collaborators.get('acme/app::new-teammate')).toBeDefined();
+
+    // 2. First GraphQL heartbeat sees latestUpdatedAt (12:30) > lastSyncedAt (08:00) and catches up immediately!
+    await syncEngine.pollBackgroundReposHeartbeat(new Set());
+    expect(polledIssuesFromHeartbeat).toBe(true);
+    expect(await db.issues.get('acme/app#88')).toBeDefined();
+  });
 });

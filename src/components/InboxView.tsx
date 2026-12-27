@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCheck, Inbox as InboxIcon, Trash2 } from 'lucide-react';
 import { db } from '../db/database';
+import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   GitHubIssue,
   GitHubLabel,
@@ -8,6 +9,7 @@ import type {
   GitHubProject,
   GitHubProjectItem,
   GitHubUser,
+  RateBudgetRecord,
   ReadStateRecord,
 } from '../types/github';
 import { getIssueWorkflowStatus } from '../utils/priority';
@@ -24,6 +26,10 @@ interface InboxViewProps {
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
   collaborators: GitHubUser[];
+  syncRuntime?: SyncRuntimeState;
+  livePollingEnabled?: boolean;
+  rateBudgets?: RateBudgetRecord[];
+  onOpenSyncSettings?: () => void;
 }
 
 export const InboxView: React.FC<InboxViewProps> = ({
@@ -35,7 +41,17 @@ export const InboxView: React.FC<InboxViewProps> = ({
   projectItems = [],
   onOpenProject,
   collaborators,
+  syncRuntime,
+  livePollingEnabled = true,
+  rateBudgets = [],
+  onOpenSyncSettings,
 }) => {
+  // Quietly check all repos via 1-point GraphQL heartbeat when opening Inbox
+  useEffect(() => {
+    if (livePollingEnabled) {
+      void syncEngine.pollBackgroundReposHeartbeat(new Set());
+    }
+  }, [livePollingEnabled]);
   const readMap = useMemo(() => new Map(readStates.map((r) => [r.issueKey, r])), [readStates]);
 
   const inboxItems = useMemo(() => {
@@ -174,6 +190,10 @@ export const InboxView: React.FC<InboxViewProps> = ({
             projectItems={projectItems}
             onOpenProject={onOpenProject}
             collaborators={collaborators}
+            syncRuntime={syncRuntime}
+            livePollingEnabled={livePollingEnabled}
+            rateBudgets={rateBudgets}
+            onOpenSyncSettings={onOpenSyncSettings}
           />
         ) : (
           <div className="flex-1 flex items-center justify-center text-[var(--text-muted)] text-[13px]">

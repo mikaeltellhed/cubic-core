@@ -63,6 +63,11 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
     }
   }, [showCreate]);
 
+  // Refresh GitHub Projects v2 cleanly on mount (covers direct `/projects` reloads too)
+  useEffect(() => {
+    void syncEngine.syncProjects({ syncItems: true });
+  }, []);
+
   const availableOwners = useMemo(() => {
     const map = new Map<string, { login: string; type: 'Organization' | 'User'; id: string }>();
     for (const o of orgs) {

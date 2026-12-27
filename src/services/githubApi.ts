@@ -1173,6 +1173,24 @@ export const githubApi = {
     return (data ?? []).map(mapUser);
   },
 
+  async listAssigneesConditional(
+    owner: string,
+    repo: string,
+    token: string,
+    etag?: string
+  ): Promise<{ users: GitHubUser[]; notModified: boolean; etag?: string }> {
+    const res = await ghRequest<Record<string, unknown>[]>(
+      `/repos/${owner}/${repo}/assignees?per_page=100`,
+      token,
+      { etag }
+    );
+    return {
+      users: (res.data ?? []).map(mapUser),
+      notModified: res.notModified,
+      etag: res.etag,
+    };
+  },
+
   async listSubIssues(
     owner: string,
     repo: string,

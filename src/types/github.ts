@@ -88,6 +88,7 @@ export interface RepoRecord {
   etagIssues?: string;
   etagLabels?: string;
   etagMilestones?: string;
+  etagCollaborators?: string;
   lastSyncedAt?: string;
   lastFullSyncAt?: string;
   cacheHits304: number;
