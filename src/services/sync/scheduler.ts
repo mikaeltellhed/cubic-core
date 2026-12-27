@@ -22,6 +22,7 @@ export interface ModeInputs {
 
 const BURST_WINDOW_MS = 75_000; // Stay in Burst for 75s after remote change / write / issue open
 const ACTIVE_WINDOW_MS = 3 * 60_000; // Stay in Active for 3m after user input
+const SLEEP_WINDOW_MS = 15 * 60_000; // Sleep (0 reqs/hr) after 15m of no input and no remote changes
 
 export function computeSyncMode(inputs: ModeInputs): SyncMode {
   if (inputs.offlineMode || !inputs.online) return 'offline';
@@ -33,6 +34,10 @@ export function computeSyncMode(inputs: ModeInputs): SyncMode {
   }
   if (inputs.now - inputs.lastInputAt <= ACTIVE_WINDOW_MS) {
     return 'active';
+  }
+  const latestActivity = Math.max(inputs.lastInputAt, recentSignal);
+  if (inputs.now - latestActivity > SLEEP_WINDOW_MS) {
+    return 'hidden';
   }
   return 'idle';
 }

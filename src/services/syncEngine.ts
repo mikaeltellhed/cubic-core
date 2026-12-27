@@ -195,7 +195,7 @@ class SyncEngine {
     if (now - this.lastUserInputAt < 5_000) return;
     this.lastUserInputAt = now;
     this.coordinator?.updateLocalInterest({ lastInputAt: now });
-    if (this.state.mode === 'idle' && this.state.livePollingEnabled) {
+    if ((this.state.mode === 'idle' || this.state.mode === 'hidden') && this.state.livePollingEnabled) {
       this.rescheduleSoon(500);
     }
   }
@@ -2589,7 +2589,13 @@ class SyncEngine {
       });
 
       const now = Date.now();
-      this.emit({ lastCheckedAt: now });
+      const pausedCoreAfter = requestGovernor.getPausedUntil('core', now);
+      const pausedGqlAfter = requestGovernor.getPausedUntil('graphql', now);
+      const pausedAfter =
+        pausedCoreAfter || pausedGqlAfter
+          ? Math.max(pausedCoreAfter ?? 0, pausedGqlAfter ?? 0)
+          : null;
+      this.emit({ lastCheckedAt: now, pausedUntil: pausedAfter });
 
       if (res.notModified && !options.force) {
         await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
@@ -3009,6 +3015,9 @@ class SyncEngine {
   }
 
   async syncAllRepos(options: { full?: boolean; includeProjects?: boolean } = {}): Promise<void> {
+    // Explicit user sync clears any stale cooldown so a clean probe can immediately resume live status
+    requestGovernor.clearCooldown();
+    this.emit({ pausedUntil: null });
     await this.flushMutations();
     const repos = await db.repos.toArray();
     for (const repo of repos) {

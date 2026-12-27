@@ -230,6 +230,12 @@ class RequestGovernor {
         ? Number(pollIntervalRaw)
         : prev?.pollIntervalSec;
 
+    const clearedStalePrimaryPause =
+      remaining > 100 &&
+      limit >= 1000 &&
+      prev?.pausedUntil &&
+      (prev.remaining === 0 || prev.limit <= 60);
+
     const next: RateBudgetRecord = {
       resource,
       limit,
@@ -239,10 +245,12 @@ class RequestGovernor {
       pausedUntil:
         remaining === 0 && resetAt > now
           ? Math.max(prev?.pausedUntil ?? 0, resetAt + 5000)
-          : prev?.pausedUntil && prev.pausedUntil > now
-            ? prev.pausedUntil
-            : undefined,
-      penaltyCount: prev?.penaltyCount ?? 0,
+          : clearedStalePrimaryPause
+            ? undefined
+            : prev?.pausedUntil && prev.pausedUntil > now
+              ? prev.pausedUntil
+              : undefined,
+      penaltyCount: clearedStalePrimaryPause ? 0 : (prev?.penaltyCount ?? 0),
       pollIntervalSec,
     };
 
@@ -362,15 +370,36 @@ class RequestGovernor {
     return { pausedUntil: this.globalPausedUntil, kind: 'secondary' };
   }
 
-  /** Decay secondary penalty on clean responses */
+  /** Clear any active cooldown when a clean authenticated response succeeds (e.g. after manual sync) */
   recordSuccess(resource: RateResource): void {
+    const now = Date.now();
     if (this.globalPenaltyCount > 0) {
       this.globalPenaltyCount = Math.max(0, this.globalPenaltyCount - 1);
     }
+    if (this.globalPausedUntil && this.globalPausedUntil > now) {
+      this.globalPausedUntil = null;
+    }
     const cur = this.budgets[resource];
-    if (cur && cur.penaltyCount > 0) {
-      this.budgets[resource] = { ...cur, penaltyCount: Math.max(0, cur.penaltyCount - 1) };
+    if (cur && (cur.penaltyCount > 0 || (cur.pausedUntil && cur.remaining > 0))) {
+      this.budgets[resource] = {
+        ...cur,
+        penaltyCount: Math.max(0, cur.penaltyCount - 1),
+        pausedUntil: cur.remaining > 0 ? undefined : cur.pausedUntil,
+      };
       void db.rateBudgets.put(this.budgets[resource]!).catch(() => {});
+    }
+  }
+
+  /** Explicitly clear cooldowns (e.g. when user clicks manual Sync Now) */
+  clearCooldown(): void {
+    this.globalPausedUntil = null;
+    this.globalPenaltyCount = 0;
+    for (const res of ['core', 'graphql'] as const) {
+      const cur = this.budgets[res];
+      if (cur?.pausedUntil) {
+        this.budgets[res] = { ...cur, pausedUntil: undefined, penaltyCount: 0 };
+        void db.rateBudgets.put(this.budgets[res]!).catch(() => {});
+      }
     }
   }
 

@@ -288,6 +288,32 @@ describe('Smart Polling — Request Governor & Rate-Limit Resilience', () => {
     expect(f2.pausedUntil - now).toBeLessThan(130_000);
     expect(f3.pausedUntil - now).toBeGreaterThanOrEqual(240_000);
     expect(f3.pausedUntil - now).toBeLessThan(250_000);
+
+    // 3. Stale 60/hr primary pause clears immediately when healthy authenticated 5000/hr response arrives
+    requestGovernor.resetForTests();
+    requestGovernor.recordRateLimitHit({
+      resource: 'core',
+      status: 403,
+      headers: new Headers({
+        'X-RateLimit-Limit': '60',
+        'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': String(Math.floor((now + 18 * 60_000) / 1000)),
+      }),
+      message: 'API rate limit exceeded',
+      now,
+    });
+    expect(requestGovernor.getPausedUntil('core', now)).not.toBeNull();
+    requestGovernor.observeHeaders(
+      'core',
+      new Headers({
+        'X-RateLimit-Limit': '5000',
+        'X-RateLimit-Remaining': '4967',
+        'X-RateLimit-Reset': String(Math.floor((now + 18 * 60_000) / 1000)),
+      }),
+      { now: now + 1000 }
+    );
+    requestGovernor.recordSuccess('core');
+    expect(requestGovernor.getPausedUntil('core', now + 1000)).toBeNull();
   });
 
   it('classifies GraphQL HTTP 200 RATE_LIMITED as rate-limit cooldown without triggering scope error', async () => {
@@ -387,6 +413,20 @@ describe('Smart Polling — Adaptive Scheduler & Burst Cap', () => {
         now: t0,
       })
     ).toBe('idle');
+
+    // Deep-idle sleep after 15 minutes with no input and no remote changes
+    expect(
+      computeSyncMode({
+        online: true,
+        offlineMode: false,
+        anyVisible: true,
+        lastInputAt: t0 - 20 * 60_000,
+        lastRemoteChangeAt: t0 - 20 * 60_000,
+        lastLocalWriteAt: 0,
+        burstBudgetExhausted: false,
+        now: t0,
+      })
+    ).toBe('hidden');
   });
 
   it('caps Burst mode to 2 minutes per 5-minute rolling window and honors X-Poll-Interval', () => {
