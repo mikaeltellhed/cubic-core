@@ -150,7 +150,7 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
               <span className="text-[var(--text-muted)]">REST quota</span>
               <span className="text-[var(--text-secondary)] font-mono-tabular">
                 {coreBudget
-                  ? `${coreBudget.remaining.toLocaleString()} / ${coreBudget.limit.toLocaleString()}${
+                  ? `${coreBudget.remaining.toLocaleString()} left${
                       formatReset(coreBudget.resetAt) ? ` · ${formatReset(coreBudget.resetAt)}` : ''
                     }`
                   : '—'}
@@ -161,7 +161,7 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
               <span className="text-[var(--text-muted)]">GraphQL quota</span>
               <span className="text-[var(--text-secondary)] font-mono-tabular">
                 {graphqlBudget
-                  ? `${graphqlBudget.remaining.toLocaleString()} / ${graphqlBudget.limit.toLocaleString()}${
+                  ? `${graphqlBudget.remaining.toLocaleString()} left${
                       formatReset(graphqlBudget.resetAt)
                         ? ` · ${formatReset(graphqlBudget.resetAt)}`
                         : ''

@@ -720,14 +720,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     label="REST Quota"
                     value={
                       coreRemaining !== null
-                        ? `${coreRemaining} / ${coreLimit}`
+                        ? `${coreRemaining.toLocaleString()} left`
                         : '—'
                     }
                     detail={
                       coreBudget?.pausedUntil && coreBudget.pausedUntil > Date.now()
-                        ? 'Cooldown active'
+                        ? `of ${coreLimit.toLocaleString()} · Cooldown active`
                         : coreResetMinutes
-                          ? `Resets in ~${coreResetMinutes}m`
+                          ? `of ${coreLimit.toLocaleString()} · Resets in ~${coreResetMinutes}m`
                           : 'Sign in for 5,000/hr'
                     }
                     accent={
@@ -740,14 +740,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     label="GraphQL Quota"
                     value={
                       graphqlBudget
-                        ? `${graphqlBudget.remaining} / ${graphqlBudget.limit}`
+                        ? `${graphqlBudget.remaining.toLocaleString()} left`
                         : '—'
                     }
                     detail={
                       graphqlBudget?.pausedUntil && graphqlBudget.pausedUntil > Date.now()
-                        ? 'Cooldown active'
-                        : graphqlResetMinutes
-                          ? `Resets in ~${graphqlResetMinutes}m`
+                        ? `of ${graphqlBudget.limit.toLocaleString()} · Cooldown active`
+                        : graphqlBudget && graphqlResetMinutes
+                          ? `of ${graphqlBudget.limit.toLocaleString()} · Resets in ~${graphqlResetMinutes}m`
                           : 'Projects & heartbeats'
                     }
                     accent={
