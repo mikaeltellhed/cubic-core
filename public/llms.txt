@@ -1,0 +1,43 @@
+# Cubic — GitHub Issue Workflow Conventions
+
+> Cubic (https://cubicissues.dev) is an open-source, local-first GitHub Issues client. Full documentation: https://docs.cubicissues.dev
+
+## Workflow Statuses (Issues & Milestones)
+
+GitHub Issues natively have `state` (`open` | `closed`) and `state_reason` (`completed` | `not_planned`). Cubic maps intermediate workflow states onto `status:*` labels. Maintain at most one `status:*` label per issue.
+
+- **Triage**: `state: open`, label `status:triage`
+- **Backlog**: `state: open`, label `status:backlog`
+- **Todo**: `state: open`, no `status:*` label (default for open issues)
+- **In Progress**: `state: open`, label `status:in-progress` (also recognizes `in progress`)
+- **In Review**: `state: open`, label `status:in-review` (also recognizes `in review`)
+- **Done**: `state: closed`, `state_reason: completed` (remove any `status:*` label)
+- **Canceled**: `state: closed`, `state_reason: not_planned` (remove any `status:*` label)
+
+## Priorities
+
+Maintain at most one `priority:*` label per issue (omit for no priority):
+
+- **Urgent**: `priority:urgent` (also recognizes `p0`, `urgent`, `critical`)
+- **High**: `priority:high` (also recognizes `p1`, `high`)
+- **Medium**: `priority:medium` (also recognizes `p2`, `medium`)
+- **Low**: `priority:low` (also recognizes `p3`, `low`)
+
+## GitHub Projects v2
+
+Inside a GitHub Project v2 view, columns map directly to the Project's native `Status` single-select field via GraphQL rather than `status:*` labels.
+
+## Agent Transition Rules (`gh` CLI)
+
+1. Starting work: inspect current labels, add `status:in-progress`, and remove any other `status:*` label present.
+2. Opening a PR / awaiting review: swap `status:in-progress` -> `status:in-review` and link the PR (`#<pr>` in a comment or `Closes #<issue>` in the PR body).
+3. Returning to Todo: remove any `status:*` label while keeping the issue `open`.
+4. Completing work: remove any `status:*` label and run `gh issue close <n> --reason completed`.
+5. Canceling work: remove any `status:*` label and run `gh issue close <n> --reason "not planned"`.
+
+## Documentation Links
+
+- Full Docs: https://docs.cubicissues.dev
+- Workflow & Coding Agents Guide: https://docs.cubicissues.dev/workflow-conventions
+- Security & Privacy: https://docs.cubicissues.dev/security-and-privacy
+- Self-Hosting: https://docs.cubicissues.dev/self-hosting

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -314,6 +315,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>View shortcuts</span>
                     <kbd className="kbd-key ml-1">?</kbd>
                   </button>
+                </div>
+
+                <div className="border-t border-[var(--border-subtle)] pt-5 flex items-center justify-between gap-4 flex-wrap">
+                  <div className="space-y-0.5">
+                    <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                      Documentation
+                    </div>
+                    <div className="text-[12px] text-[var(--text-muted)]">
+                      Guides for workflow statuses, coding agents, live sync, security, and self-hosting.
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href="https://docs.cubicissues.dev/workflow-conventions"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                    >
+                      <span>Workflow &amp; Agents</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href="https://docs.cubicissues.dev"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Docs</span>
+                    </a>
+                  </div>
                 </div>
 
                 <div className="border-t border-[var(--border-subtle)] pt-5 flex items-center justify-between gap-4 flex-wrap">

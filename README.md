@@ -16,10 +16,13 @@
 
 <p align="center">
   <a href="https://cubicissues.dev"><strong>Try it live at cubicissues.dev →</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://docs.cubicissues.dev"><strong>Read the Docs →</strong></a>
 </p>
 
 <p align="center">
   <a href="https://cubicissues.dev"><img src="https://img.shields.io/badge/Live-cubicissues.dev-5e6ad2?style=flat-square" alt="Live at cubicissues.dev" /></a>
+  <a href="https://docs.cubicissues.dev"><img src="https://img.shields.io/badge/Docs-docs.cubicissues.dev-5e6ad2?style=flat-square" alt="Docs at docs.cubicissues.dev" /></a>
   <a href="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml"><img src="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-5e6ad2?style=flat-square" alt="License: MIT" /></a>
 </p>
@@ -103,7 +106,7 @@ flowchart LR
 
 Because Cubic stores zero issue data on its own servers, workflow statuses and priorities map directly onto native GitHub Issue state and lightweight labels (`status:triage`, `status:backlog`, `status:in-progress`, `status:in-review`, `priority:urgent`–`priority:low`), while plain open issues default to **Todo** and closed issues map to **Done** (`completed`) or **Canceled** (`not_planned`). Inside **GitHub Projects v2**, columns map directly to the project's native `Status` field.
 
-Teammates on GitHub.com and AI coding agents using `gh` stay 100% in sync with zero lock-in — see [docs/workflow-conventions.md](docs/workflow-conventions.md) for the full mapping table, `gh` CLI commands, and a ready-to-paste `AGENTS.md` / `CLAUDE.md` snippet.
+Teammates on GitHub.com and AI coding agents using `gh` stay 100% in sync with zero lock-in — see [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions) (or [docs/workflow-conventions.md](docs/workflow-conventions.md)) for the full mapping table, `gh` CLI commands, and a ready-to-paste `AGENTS.md` / `CLAUDE.md` snippet (also published at `https://cubicissues.dev/llms.txt`).
 
 ## Run Locally
 
@@ -133,6 +136,8 @@ Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](w
 
 - `pnpm dev` — Start local development server
 - `pnpm build` — Type-check and build production bundle
+- `pnpm docs:dev` — Start VitePress documentation dev server
+- `pnpm docs:build` — Build static documentation site (`docs/.vitepress/dist`)
 - `pnpm test` — Run unit, sync engine, and Worker security tests
 
 ## Contributing, Changelog & Security

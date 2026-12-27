@@ -27,6 +27,7 @@
       "!/assets/*",
       "!/favicon.svg",
       "!/icon-512.png",
+      "!/llms.txt",
       "!/logo-dark.svg",
       "!/logo-light.svg",
       "!/manifest.webmanifest",

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   Database,
   FolderGit2,
   Inbox,
@@ -141,6 +142,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onSelect: () => {
           onClose();
           onOpenShortcuts();
+        },
+      },
+      {
+        id: 'act-docs',
+        group: 'Actions',
+        title: 'Open documentation',
+        subtitle: 'docs.cubicissues.dev',
+        icon: <BookOpen className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          window.open('https://docs.cubicissues.dev', '_blank', 'noopener,noreferrer');
         },
       },
     ];

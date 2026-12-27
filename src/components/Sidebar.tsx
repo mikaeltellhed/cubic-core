@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
@@ -681,6 +682,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <Settings className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
             <span className="truncate">Settings</span>
           </button>
+
+          <a
+            href="https://docs.cubicissues.dev"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Documentation"
+            aria-label="Documentation"
+            className="w-[26px] h-[26px] flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+          </a>
 
           <a
             href="https://github.com/mikaeltellhed/cubic-issues"

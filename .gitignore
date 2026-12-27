@@ -10,3 +10,5 @@ dist
 .dev.vars.*
 .wrangler
 coverage
+docs/.vitepress/cache
+docs/.vitepress/dist

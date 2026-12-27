@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Copy,
   ExternalLink,
@@ -472,7 +473,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
       </main>
 
       {/* Subtle Open Source Footer */}
-      <footer className="pb-5 flex items-center justify-center">
+      <footer className="pb-5 flex items-center justify-center gap-5">
+        <a
+          href="https://docs.cubicissues.dev"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>Documentation</span>
+        </a>
         <a
           href="https://github.com/mikaeltellhed/cubic-issues"
           target="_blank"
