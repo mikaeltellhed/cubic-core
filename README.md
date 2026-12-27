@@ -99,6 +99,12 @@ flowchart LR
   - `V` — Switch List / Board layout · `/` — Focus filter · `?` — Keyboard shortcuts
   - `G` then `I` / `M` / `A` / `P` / `O` / `L` / `S` — Quick navigation chords (Inbox, My Issues, All Issues, Projects, Milestones, Labels, Settings)
 
+## Workflow Statuses, Priorities & Coding Agents
+
+Because Cubic stores zero issue data on its own servers, workflow statuses and priorities map directly onto native GitHub Issue state and lightweight labels (`status:triage`, `status:backlog`, `status:in-progress`, `status:in-review`, `priority:urgent`–`priority:low`), while plain open issues default to **Todo** and closed issues map to **Done** (`completed`) or **Canceled** (`not_planned`). Inside **GitHub Projects v2**, columns map directly to the project's native `Status` field.
+
+Teammates on GitHub.com and AI coding agents using `gh` stay 100% in sync with zero lock-in — see [docs/workflow-conventions.md](docs/workflow-conventions.md) for the full mapping table, `gh` CLI commands, and a ready-to-paste `AGENTS.md` / `CLAUDE.md` snippet.
+
 ## Run Locally
 
 ```bash
