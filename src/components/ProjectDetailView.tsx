@@ -178,7 +178,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const addExistingBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    const unwatch = syncEngine.watchProject(project.id);
+    const unwatch = syncEngine.watchProject(project.id, activeTab === 'activity');
+    return unwatch;
+  }, [project.id, activeTab]);
+
+  useEffect(() => {
     void syncEngine.syncProjectItems(project.id);
     setAssigneeFilter(null);
     setLabelFilter(null);
@@ -186,7 +190,6 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     setTitleDraft(project.title);
     setShortDescDraft(project.shortDescription);
     setReadmeDraft(project.readme);
-    return unwatch;
   }, [project.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const allIssuesMap = useMemo(() => new Map(allIssues.map((i) => [i.id, i])), [allIssues]);
@@ -233,6 +236,20 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     [resolvedEntries]
   );
 
+  const projectIssueKeySignature = useMemo(
+    () => Array.from(projectIssueKeys).sort().join(','),
+    [projectIssueKeys]
+  );
+
+  // When switching to the Activity tab, poll comments/timeline for the most recently updated issues
+  useEffect(() => {
+    if (activeTab !== 'activity' || resolvedEntries.length === 0) return;
+    const recentIds = [...resolvedEntries]
+      .sort((a, b) => b.issue.updated_at.localeCompare(a.issue.updated_at))
+      .map((e) => e.issue.id);
+    void syncEngine.pollActivityForIssues(recentIds);
+  }, [activeTab, project.id, projectIssueKeySignature]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Activity feed across all issues linked to this project
   const allProjectComments = useLiveQuery(
     async () => {
@@ -240,7 +257,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       const keys = Array.from(projectIssueKeys);
       return db.comments.where('issueKey').anyOf(keys).toArray();
     },
-    [project.id, resolvedEntries.length]
+    [project.id, projectIssueKeySignature]
   );
 
   const allProjectTimeline = useLiveQuery(
@@ -249,7 +266,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       const keys = Array.from(projectIssueKeys);
       return db.timeline.where('issueKey').anyOf(keys).toArray();
     },
-    [project.id, resolvedEntries.length]
+    [project.id, projectIssueKeySignature]
   );
 
   const activityItems = useMemo(() => {

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db, DEFAULT_SETTINGS, updateSettings } from '../../db/database';
 import { emptyReactions, type GitHubIssue, type MutationRecord } from '../../types/github';
+import { getEffectiveSubIssueCounts } from '../../utils/subIssues';
 import { __resetAuthSessionForTests } from '../authSession';
 import { syncEngine } from '../syncEngine';
 import { requestGovernor } from './governor';
@@ -414,7 +415,7 @@ describe('Smart Polling — Adaptive Scheduler & Burst Cap', () => {
       })
     ).toBe('idle');
 
-    // Deep-idle sleep after 15 minutes with no input and no remote changes
+    // Slow low-cost 0-cost polling between 15m and 60m so watching an agent work stays live
     expect(
       computeSyncMode({
         online: true,
@@ -426,7 +427,24 @@ describe('Smart Polling — Adaptive Scheduler & Burst Cap', () => {
         burstBudgetExhausted: false,
         now: t0,
       })
-    ).toBe('hidden');
+    ).toBe('slow');
+    expect(computeNextIntervalMs('open_issue', 'slow', { jitterRandom: () => 0.5 })).toBe(60_000);
+
+    // Full deep-idle sleep (>60m untouched) drops to 0 reqs/hr overnight
+    const tLate = 10_000_000;
+    expect(
+      computeSyncMode({
+        online: true,
+        offlineMode: false,
+        anyVisible: true,
+        lastInputAt: tLate - 65 * 60_000,
+        lastRemoteChangeAt: tLate - 65 * 60_000,
+        lastLocalWriteAt: tLate - 65 * 60_000,
+        burstBudgetExhausted: false,
+        now: tLate,
+      })
+    ).toBe('sleeping');
+    expect(computeNextIntervalMs('open_issue', 'sleeping')).toBeNull();
   });
 
   it('caps Burst mode to 2 minutes per 5-minute rolling window and honors X-Poll-Interval', () => {
@@ -874,5 +892,326 @@ describe('Smart Polling — Outbox Rate-Limit Preservation, Split Creation & Par
     await syncEngine.pollBackgroundReposHeartbeat(new Set());
     expect(polledIssuesFromHeartbeat).toBe(true);
     expect(await db.issues.get('acme/app#88')).toBeDefined();
+  });
+});
+
+describe('Polling Audit Regression Suite (Waves 1–3)', () => {
+  it('catches remote comment edits & new timeline comments even when /issues/{n} returns 304', async () => {
+    await seedRealRepo();
+    await db.issues.put(
+      makeIssue({
+        id: 'acme/app#57',
+        number: 57,
+        commentsCount: 1,
+        updated_at: '2026-06-01T10:00:00Z',
+        serverUpdatedAt: '2026-06-01T10:00:00Z',
+      })
+    );
+    await db.comments.put({
+      id: 'acme/app#c-501',
+      githubId: 501,
+      repoFullName: 'acme/app',
+      issueKey: 'acme/app#57',
+      issueNumber: 57,
+      user: { id: 2, login: 'agent-bot', avatar_url: '', html_url: 'https://github.com/agent-bot' },
+      body: 'Working on it...',
+      reactions: emptyReactions(),
+      created_at: '2026-06-01T10:00:00Z',
+      updated_at: '2026-06-01T10:00:00Z',
+      html_url: 'https://github.com/acme/app/issues/57#issuecomment-501',
+      syncStatus: 'synced',
+    });
+
+    const remoteUpdates: { issueIds: string[]; commentIds: string[] }[] = [];
+    const unsub = syncEngine.onRemoteUpdate((ev) => remoteUpdates.push(ev));
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/issues/57')) {
+        // GitHub returns 304 when a comment is edited in place!
+        return new Response(null, { status: 304, headers: { ETag: '"issue-57-v1"' } });
+      }
+      if (url.includes('/issues/57/timeline')) {
+        return new Response(null, { status: 304, headers: { ETag: '"tl-57-v1"' } });
+      }
+      if (url.includes('/issues/57/comments')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 501,
+              user: { id: 2, login: 'agent-bot', avatar_url: '', html_url: 'https://github.com/agent-bot' },
+              body: 'Finished implementation and tests pass!',
+              reactions: { total_count: 1, '+1': 1 },
+              created_at: '2026-06-01T10:00:00Z',
+              updated_at: '2026-06-01T10:05:00Z',
+              html_url: 'https://github.com/acme/app/issues/57#issuecomment-501',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json', ETag: '"comments-57-v2"' } }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const res = await syncEngine.pollOpenIssue('acme/app#57');
+    unsub();
+
+    expect(res.changed).toBe(true);
+    const updatedComment = await db.comments.get('acme/app#c-501');
+    expect(updatedComment?.body).toBe('Finished implementation and tests pass!');
+    expect(updatedComment?.reactions['+1']).toBe(1);
+    expect(remoteUpdates.length).toBe(1);
+    expect(remoteUpdates[0].commentIds).toContain('acme/app#c-501');
+  });
+
+  it('prunes deleted comments even when pollRepoHead already updated commentsCount', async () => {
+    await seedRealRepo();
+    // Simulate pollRepoHead already updating commentsCount to 0 while db.comments still has 1 synced row
+    await db.issues.put(makeIssue({ id: 'acme/app#57', number: 57, commentsCount: 0 }));
+    await db.comments.put({
+      id: 'acme/app#c-777',
+      githubId: 777,
+      repoFullName: 'acme/app',
+      issueKey: 'acme/app#57',
+      issueNumber: 57,
+      user: { id: 2, login: 'agent-bot', avatar_url: '', html_url: 'https://github.com/agent-bot' },
+      body: 'Deleted remotely',
+      reactions: emptyReactions(),
+      created_at: '2026-06-01T10:00:00Z',
+      updated_at: '2026-06-01T10:00:00Z',
+      html_url: 'https://github.com/acme/app/issues/57#issuecomment-777',
+      syncStatus: 'synced',
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/issues/57')) {
+        return new Response(JSON.stringify(makeRawIssue(57, '2026-06-01T10:05:00Z', { comments: 0 })), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"issue-57-v2"' },
+        });
+      }
+      if (url.includes('/issues/57/timeline')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/issues/57/comments')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    await syncEngine.pollOpenIssue('acme/app#57');
+    expect(await db.comments.get('acme/app#c-777')).toBeUndefined();
+  });
+
+  it('syncs remote issue reaction updates instead of dropping them in issuesSemanticallyEqual', async () => {
+    await seedRealRepo();
+    await db.issues.put(makeIssue({ id: 'acme/app#1', number: 1 }));
+
+    const res = await applyRemoteIssuesTransactional({
+      repoFullName: 'acme/app',
+      rawIssues: [
+        makeRawIssue(1, '2026-06-01T10:00:00Z', {
+          title: 'Base issue',
+          body: 'Initial body',
+          labels: [{ name: 'bug', color: 'e5484d' }],
+          reactions: { total_count: 2, '+1': 1, rocket: 1 },
+        }),
+      ],
+      actorId: 101,
+      startedAt: Date.now(),
+    });
+
+    expect(res.changedCount).toBe(1);
+    const updated = await db.issues.get('acme/app#1');
+    expect(updated?.reactions.total_count).toBe(2);
+    expect(updated?.reactions.rocket).toBe(1);
+  });
+
+  it('recomputes parent subIssuesSummary on remote child state change and avoids Math.max pinning on reopen', async () => {
+    await seedRealRepo();
+    await db.issues.put(
+      makeIssue({
+        id: 'acme/app#10',
+        number: 10,
+        subIssuesSummary: { total: 2, completed: 2, percentCompleted: 100 },
+      })
+    );
+    await db.issues.put(
+      makeIssue({
+        id: 'acme/app#11',
+        number: 11,
+        state: 'closed',
+        parentIssueKey: 'acme/app#10',
+        parentIssueNumber: 10,
+      })
+    );
+    await db.issues.put(
+      makeIssue({
+        id: 'acme/app#12',
+        number: 12,
+        state: 'closed',
+        parentIssueKey: 'acme/app#10',
+        parentIssueNumber: 10,
+      })
+    );
+
+    // Remote agent reopens child #12 without returning parent #10
+    await applyRemoteIssuesTransactional({
+      repoFullName: 'acme/app',
+      rawIssues: [
+        makeRawIssue(12, '2026-06-01T12:00:00Z', {
+          state: 'open',
+          parent_issue_url: 'https://api.github.com/repos/acme/app/issues/10',
+        }),
+      ],
+      actorId: 101,
+      startedAt: Date.now(),
+    });
+
+    const parent = (await db.issues.get('acme/app#10'))!;
+    expect(parent.subIssuesSummary).toEqual({ total: 2, completed: 1, percentCompleted: 50 });
+
+    const children = await db.issues.where('parentIssueKey').equals('acme/app#10').toArray();
+    const counts = getEffectiveSubIssueCounts(parent, new Map([['acme/app#10', children]]));
+    expect(counts).toEqual({ total: 2, completed: 1 });
+  });
+
+  it('does not let terminally failed (error) mutations permanently block remote issue updates', async () => {
+    const server = makeIssue({ title: 'Remote updated title' });
+    const failedMut: MutationRecord = {
+      id: 'mut-err-1',
+      actorId: 101,
+      repoFullName: 'acme/app',
+      entityType: 'issue',
+      entityKey: 'acme/app#1',
+      op: 'update_issue',
+      payload: { issueNumber: 1, title: 'Failed local edit' },
+      description: 'Failed edit',
+      status: 'error',
+      retries: 4,
+      createdAt: '2026-06-01T09:00:00Z',
+    };
+
+    const rebased = overlayPendingMutations(server, [failedMut]);
+    expect(rebased.title).toBe('Remote updated title');
+    expect(rebased.syncStatus).toBe('synced');
+  });
+
+  it('reconciles projectMeta and updates already-cached issues during syncProjectItems', async () => {
+    await seedRealRepo();
+    await db.projects.put({
+      id: 'PVT_1',
+      number: 1,
+      title: 'Old Project Title',
+      shortDescription: 'Old desc',
+      readme: 'Old readme',
+      closed: false,
+      url: 'https://github.com/orgs/acme/projects/1',
+      ownerLogin: 'acme',
+      ownerType: 'Organization',
+      ownerId: 'O_1',
+      fields: [],
+      totalItemsCount: 1,
+      updatedAt: '2026-06-01T08:00:00Z',
+      syncStatus: 'synced',
+    });
+    await db.issues.put(
+      makeIssue({
+        id: 'other/repo#9',
+        repoFullName: 'other/repo',
+        number: 9,
+        title: 'Stale cross-repo title',
+        updated_at: '2026-06-01T08:00:00Z',
+        serverUpdatedAt: '2026-06-01T08:00:00Z',
+      })
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            node: {
+              id: 'PVT_1',
+              number: 1,
+              title: 'Renamed Project Title',
+              shortDescription: 'New desc',
+              readme: 'Updated README',
+              closed: false,
+              url: 'https://github.com/orgs/acme/projects/1',
+              updatedAt: '2026-06-01T12:00:00Z',
+              owner: { __typename: 'Organization', id: 'O_1', login: 'acme', avatarUrl: '' },
+              fields: { nodes: [] },
+              items: {
+                totalCount: 1,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [
+                  {
+                    id: 'PVTI_9',
+                    updatedAt: '2026-06-01T12:00:00Z',
+                    fieldValues: { nodes: [] },
+                    content: {
+                      __typename: 'Issue',
+                      id: 'I_9',
+                      databaseId: 9009,
+                      number: 9,
+                      title: 'Fresh cross-repo title',
+                      body: 'Updated body',
+                      state: 'CLOSED',
+                      stateReason: 'COMPLETED',
+                      locked: false,
+                      url: 'https://github.com/other/repo/issues/9',
+                      createdAt: '2026-06-01T00:00:00Z',
+                      updatedAt: '2026-06-01T12:00:00Z',
+                      closedAt: '2026-06-01T12:00:00Z',
+                      repository: { nameWithOwner: 'other/repo' },
+                      author: { login: 'agent', avatarUrl: '', url: '' },
+                      assignees: { nodes: [] },
+                      labels: { nodes: [] },
+                      milestone: null,
+                      comments: { totalCount: 3 },
+                    },
+                  },
+                ],
+              },
+            },
+            rateLimit: { limit: 5000, remaining: 4999, resetAt: new Date(Date.now() + 3600_000).toISOString(), cost: 1 },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await syncEngine.syncProjectItems('PVT_1');
+
+    const proj = await db.projects.get('PVT_1');
+    expect(proj?.title).toBe('Renamed Project Title');
+    expect(proj?.readme).toBe('Updated README');
+
+    const issue = await db.issues.get('other/repo#9');
+    expect(issue?.title).toBe('Fresh cross-repo title');
+    expect(issue?.state).toBe('closed');
+    expect(issue?.commentsCount).toBe(3);
+  });
+
+  it('preserves watchIssue called BEFORE startBackgroundSync (deep-link child-before-parent effect order)', async () => {
+    await seedRealRepo();
+    await db.issues.put(makeIssue({ id: 'acme/app#57', number: 57 }));
+
+    // Simulate child IssueDetailView calling watchIssue BEFORE parent App calls startBackgroundSync()
+    const unwatch = syncEngine.watchIssue('acme/app#57');
+    const stopBg = syncEngine.startBackgroundSync();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const merged = (syncEngine as any).coordinator.getMergedInterests();
+    expect(merged.openIssueIds).toContain('acme/app#57');
+    expect(merged.hotRepos).toContain('acme/app');
+
+    unwatch();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const afterUnwatch = (syncEngine as any).coordinator.getMergedInterests();
+    expect(afterUnwatch.openIssueIds).not.toContain('acme/app#57');
+
+    stopBg();
   });
 });

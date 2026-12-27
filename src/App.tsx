@@ -125,6 +125,11 @@ export function App() {
         setOpenIssueId(parsed.openIssueId);
         setPendingProjectSlug(parsed.projectSlug);
         if (parsed.openIssueId) setDeepLinkLoading(true);
+        if (parsed.orgParam) {
+          void updateSettings({ activeOrg: parsed.orgParam, activeRepo: 'all' });
+        } else if (parsed.repoParam && parsed.repoParam !== 'all') {
+          void updateSettings({ activeRepo: parsed.repoParam });
+        }
       }
       if (authErr) {
         setAuthError(
@@ -178,6 +183,7 @@ export function App() {
           } catch {
             // Viewer will refresh next time online
           }
+          syncEngine.notifyAuthChanged();
           void syncEngine.flushMutations();
           void syncEngine.syncAllRepos();
         }
@@ -187,7 +193,10 @@ export function App() {
       const currentRoute = parseAppUrl(window.location.pathname, window.location.search);
       if (currentRoute.openIssueId) {
         try {
-          await syncEngine.resolveDeepLinkIssue(currentRoute.openIssueId);
+          const dlRes = await syncEngine.resolveDeepLinkIssue(currentRoute.openIssueId);
+          if (dlRes.canonicalIssueId && dlRes.canonicalIssueId !== currentRoute.openIssueId) {
+            setOpenIssueId(dlRes.canonicalIssueId);
+          }
         } finally {
           setDeepLinkLoading(false);
         }
@@ -261,10 +270,37 @@ export function App() {
   const activeOrg = settings.activeOrg ?? 'all';
   const activeRepo = settings.activeRepo ?? 'all';
 
-  // Publish active repository interest to the smart polling scheduler
+  // Publish active repository, organization, and view interest to the smart polling scheduler
   useEffect(() => {
-    syncEngine.setActiveRepo(activeRepo);
-  }, [activeRepo]);
+    const effectiveRepo =
+      nav.type === 'my_issues' || nav.type === 'saved_view' || nav.type === 'inbox'
+        ? 'all'
+        : nav.type === 'milestones' && nav.repo
+          ? nav.repo
+          : nav.type === 'labels' && nav.repo
+            ? nav.repo
+            : activeRepo;
+    syncEngine.setActiveRepo(effectiveRepo);
+  }, [activeRepo, nav]);
+
+  useEffect(() => {
+    syncEngine.setActiveOrg(activeOrg);
+  }, [activeOrg]);
+
+  useEffect(() => {
+    if (openIssueId) {
+      syncEngine.setActiveView('issue_detail');
+      return;
+    }
+    if (nav.type === 'inbox') syncEngine.setActiveView('inbox');
+    else if (nav.type === 'milestones') {
+      syncEngine.setActiveView(nav.milestoneId ? 'milestone_detail' : 'milestones');
+    } else if (nav.type === 'labels') syncEngine.setActiveView('labels');
+    else if (nav.type === 'projects') {
+      syncEngine.setActiveView(nav.projectId ? 'project_detail' : 'projects');
+    } else if (nav.type === 'settings') syncEngine.setActiveView('settings');
+    else syncEngine.setActiveView('issues');
+  }, [nav, openIssueId]);
 
   // Resolve `/projects/:owner/:number` deep link once projects are hydrated in IndexedDB
   useEffect(() => {
@@ -489,7 +525,7 @@ export function App() {
   const inboxUnreadCount = useMemo(() => {
     return scopedIssues.filter((i) => {
       const rec = readMap.get(i.id);
-      if (rec?.dismissed) return false;
+      if (rec?.dismissed && i.updated_at <= rec.lastReadAt) return false;
       if (!rec) return true;
       return i.updated_at > rec.lastReadAt;
     }).length;
@@ -687,7 +723,7 @@ export function App() {
   const handleToggleOffline = useCallback(() => {
     const next = !settings.offlineMode;
     void updateSettings({ offlineMode: next }).then(() => {
-      if (!next) void syncEngine.flushMutations();
+      syncEngine.notifyOfflineModeChanged(next);
     });
   }, [settings.offlineMode]);
 

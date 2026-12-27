@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CheckSquare, Diamond, MessageSquare, Plus } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, WorkflowStatus } from '../types/github';
@@ -10,6 +10,7 @@ import {
   getIssueWorkflowStatus,
   WORKFLOW_STATUS_META,
 } from '../utils/priority';
+import { getEffectiveSubIssueCounts } from '../utils/subIssues';
 import { AvatarStack, PriorityIcon, StatusIcon, SubIssueProgressPill } from './Icons';
 
 interface BoardViewProps {
@@ -31,6 +32,18 @@ export const BoardView: React.FC<BoardViewProps> = ({
 }) => {
   const [draggedIssueId, setDraggedIssueId] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<WorkflowStatus | null>(null);
+
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, GitHubIssue[]>();
+    for (const issue of issues) {
+      if (issue.parentIssueKey) {
+        const list = map.get(issue.parentIssueKey) ?? [];
+        list.push(issue);
+        map.set(issue.parentIssueKey, list);
+      }
+    }
+    return map;
+  }, [issues]);
 
   const columns = display.showClosed
     ? BOARD_STATUS_ORDER
@@ -161,13 +174,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
                         </span>
                       )}
 
-                      {(issue.subIssuesSummary?.total ?? 0) > 0 && (
-                        <SubIssueProgressPill
-                          completed={issue.subIssuesSummary!.completed}
-                          total={issue.subIssuesSummary!.total}
-                          className="!h-[21px] !text-[11px]"
-                        />
-                      )}
+                      {(() => {
+                        const subCounts = getEffectiveSubIssueCounts(issue, childrenByParent);
+                        return subCounts.total > 0 ? (
+                          <SubIssueProgressPill
+                            completed={subCounts.completed}
+                            total={subCounts.total}
+                            className="!h-[21px] !text-[11px]"
+                          />
+                        ) : null;
+                      })()}
 
                       {tasks.total > 0 && (
                         <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] tabular-nums ml-auto">

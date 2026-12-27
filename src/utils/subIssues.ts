@@ -17,21 +17,32 @@ export function getEffectiveSubIssueCounts(
   childrenByParent: Map<string, GitHubIssue[]>
 ): { total: number; completed: number } {
   const cachedChildren = childrenByParent.get(issue.id) ?? [];
+  const cachedTotal = cachedChildren.length;
+  const cachedCompleted = cachedChildren.filter((c) => c.state === 'closed').length;
   const summaryTotal = issue.subIssuesSummary?.total ?? 0;
   const summaryCompleted = issue.subIssuesSummary?.completed ?? 0;
 
-  if (issue.subIssuesLoadedAt || cachedChildren.length > summaryTotal) {
+  // When we have all (or more, e.g. optimistic local) children cached locally, trust live child states
+  // so reopening or closing a child reflects immediately without being pinned by stale Math.max.
+  if (cachedTotal > 0 && cachedTotal >= summaryTotal) {
     return {
-      total: cachedChildren.length,
-      completed: cachedChildren.filter((c) => c.state === 'closed').length,
+      total: cachedTotal,
+      completed: cachedCompleted,
     };
   }
+
+  // If GitHub reports more sub-issues than are cached locally (e.g. cross-repo or uncached children),
+  // trust GitHub's authoritative summary rather than ignoring it permanently after subIssuesLoadedAt.
+  if (summaryTotal > 0) {
+    return {
+      total: summaryTotal,
+      completed: Math.min(summaryTotal, summaryCompleted),
+    };
+  }
+
   return {
-    total: Math.max(summaryTotal, cachedChildren.length),
-    completed: Math.max(
-      summaryCompleted,
-      cachedChildren.filter((c) => c.state === 'closed').length
-    ),
+    total: cachedTotal,
+    completed: cachedCompleted,
   };
 }
 

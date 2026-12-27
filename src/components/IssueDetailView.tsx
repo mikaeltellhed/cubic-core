@@ -301,6 +301,24 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     });
   }, [issueId]);
 
+  // Keep readState up to date while viewing an issue so live remote comments don't flip an open Inbox item back to unread
+  useEffect(() => {
+    if (!issue?.updated_at) return;
+    const stamp =
+      issue.updated_at > new Date().toISOString() ? issue.updated_at : new Date().toISOString();
+    void db.readState.get(issueId).then((prev) => {
+      if (!prev || prev.lastReadAt < issue.updated_at) {
+        return db.readState.put({
+          ...prev,
+          issueKey: issueId,
+          lastReadAt: stamp,
+          dismissed: false,
+        });
+      }
+      return undefined;
+    });
+  }, [issueId, issue?.updated_at]);
+
   // Persist comment draft
   useEffect(() => {
     const t = setTimeout(() => {
@@ -345,6 +363,9 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     void syncEngine.resolveDeepLinkIssue(issueId).then((res) => {
       if (cancelled) return;
       if (res.status === 'found') {
+        if (res.canonicalIssueId && res.canonicalIssueId !== issueId) {
+          onOpenIssue(res.canonicalIssueId);
+        }
         setDeepLinkState({ status: 'idle' });
       } else {
         setDeepLinkState({ status: res.status, message: res.message });

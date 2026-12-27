@@ -6,6 +6,9 @@ export type PollJobKind =
   | 'hot_repo'
   | 'bg_repos_heartbeat'
   | 'open_project'
+  | 'projects_list'
+  | 'active_metadata'
+  | 'open_milestone_activity'
   | 'labels_milestones'
   | 'projects_discovery';
 
@@ -22,7 +25,8 @@ export interface ModeInputs {
 
 const BURST_WINDOW_MS = 75_000; // Stay in Burst for 75s after remote change / write / issue open
 const ACTIVE_WINDOW_MS = 3 * 60_000; // Stay in Active for 3m after user input
-const SLEEP_WINDOW_MS = 15 * 60_000; // Sleep (0 reqs/hr) after 15m of no input and no remote changes
+const IDLE_WINDOW_MS = 15 * 60_000; // Stay in Idle from 3m to 15m
+const SLEEP_WINDOW_MS = 60 * 60_000; // Stay in low-cost Slow from 15m to 60m, then Sleep (0 reqs/hr overnight)
 
 export function computeSyncMode(inputs: ModeInputs): SyncMode {
   if (inputs.offlineMode || !inputs.online) return 'offline';
@@ -36,10 +40,14 @@ export function computeSyncMode(inputs: ModeInputs): SyncMode {
     return 'active';
   }
   const latestActivity = Math.max(inputs.lastInputAt, recentSignal);
-  if (inputs.now - latestActivity > SLEEP_WINDOW_MS) {
-    return 'hidden';
+  const elapsed = inputs.now - latestActivity;
+  if (elapsed <= IDLE_WINDOW_MS) {
+    return 'idle';
   }
-  return 'idle';
+  if (elapsed <= SLEEP_WINDOW_MS) {
+    return 'slow';
+  }
+  return 'sleeping';
 }
 
 /** Base intervals in ms (before jitter and quota stretch) */
@@ -47,43 +55,81 @@ const BASE_INTERVALS_MS: Record<PollJobKind, Record<Exclude<SyncMode, 'offline'>
   open_issue: {
     burst: 5_000,
     active: 12_000,
-    idle: 35_000,
+    idle: 30_000,
+    slow: 60_000,
+    sleeping: null,
     hidden: null,
   },
   open_issue_subissues: {
     burst: 25_000,
     active: 60_000,
     idle: 120_000,
+    slow: 240_000,
+    sleeping: null,
     hidden: null,
   },
   hot_repo: {
     burst: 6_000,
     active: 15_000,
     idle: 45_000,
+    slow: 90_000,
+    sleeping: null,
     hidden: null,
   },
   bg_repos_heartbeat: {
-    burst: 60_000,
-    active: 60_000,
-    idle: 180_000,
+    burst: 20_000,
+    active: 30_000,
+    idle: 90_000,
+    slow: 180_000,
+    sleeping: null,
     hidden: null,
   },
   open_project: {
     burst: 15_000,
     active: 30_000,
+    idle: 90_000,
+    slow: 180_000,
+    sleeping: null,
+    hidden: null,
+  },
+  projects_list: {
+    burst: 20_000,
+    active: 45_000,
     idle: 120_000,
+    slow: 240_000,
+    sleeping: null,
+    hidden: null,
+  },
+  active_metadata: {
+    burst: 15_000,
+    active: 30_000,
+    idle: 90_000,
+    slow: 180_000,
+    sleeping: null,
+    hidden: null,
+  },
+  open_milestone_activity: {
+    burst: 20_000,
+    active: 45_000,
+    idle: 120_000,
+    slow: 240_000,
+    sleeping: null,
     hidden: null,
   },
   labels_milestones: {
-    burst: 600_000, // 10m
-    active: 600_000,
+    burst: 300_000, // 5m
+    active: 600_000, // 10m
     idle: 1_200_000, // 20m
+    slow: 1_800_000, // 30m
+    sleeping: null,
     hidden: null,
   },
   projects_discovery: {
-    burst: 1_800_000, // 30m
-    active: 1_800_000,
+    burst: 900_000, // 15m
+    active: 1_800_000, // 30m
     idle: 1_800_000,
+    slow: 1_800_000,
+    sleeping: null,
     hidden: null,
   },
 };

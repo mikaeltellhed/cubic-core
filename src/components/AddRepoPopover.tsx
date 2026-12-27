@@ -38,9 +38,11 @@ interface AddRepoPopoverProps {
 
 const OWNER_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
-// Lightweight in-memory cache per viewer so reopening the popout is 0ms
+// Lightweight in-memory cache per viewer with 2-minute TTL so reopening is 0ms without going stale forever
+const REPO_CACHE_TTL_MS = 120_000;
 let cachedViewerId: number | null = null;
 let cachedRepos: RemoteRepo[] = [];
+let cachedAt = 0;
 
 export const AddRepoPopover: React.FC<AddRepoPopoverProps> = ({
   open,
@@ -70,7 +72,12 @@ export const AddRepoPopover: React.FC<AddRepoPopoverProps> = ({
       setRemoteRepos([]);
       return;
     }
-    if (!force && cachedViewerId === viewerId && cachedRepos.length > 0) {
+    if (
+      !force &&
+      cachedViewerId === viewerId &&
+      cachedRepos.length > 0 &&
+      Date.now() - cachedAt < REPO_CACHE_TTL_MS
+    ) {
       setRemoteRepos(cachedRepos);
       return;
     }
@@ -85,6 +92,7 @@ export const AddRepoPopover: React.FC<AddRepoPopoverProps> = ({
       const fetched = await githubApi.listUserRepos(token, 3);
       cachedViewerId = viewerId;
       cachedRepos = fetched;
+      cachedAt = Date.now();
       setRemoteRepos(fetched);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load repositories');

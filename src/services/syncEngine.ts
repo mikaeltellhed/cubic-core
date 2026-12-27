@@ -37,9 +37,15 @@ import {
 } from './githubApi';
 import { githubGraphql, GitHubGraphqlError } from './githubGraphql';
 import { requestGovernor } from './sync/governor';
-import { runWithNamedLock, SyncCoordinator } from './sync/leader';
+import {
+  type ActiveViewKind,
+  runWithNamedLock,
+  SyncCoordinator,
+  type TabInterest,
+} from './sync/leader';
 import {
   applyRemoteIssuesTransactional,
+  issuesSemanticallyEqual,
   makeHttpCacheKey,
   overlayPendingMutations,
   reconcileIssueActivityTransactional,
@@ -88,7 +94,7 @@ class SyncEngine {
     projectsErrorMessage: null,
     mode: 'active',
     livePollingEnabled: true,
-    isLeader: true,
+    isLeader: false,
     pausedUntil: null,
     lastRemoteChangeAt: 0,
     lastCheckedAt: 0,
@@ -103,11 +109,26 @@ class SyncEngine {
   private subIssuesInFlight = new Set<string>();
   private projectItemsInFlight = new Set<string>();
   private repoPollInFlight = new Set<string>();
+  private metadataPollInFlight = new Set<string>();
   private issuePollInFlight = new Set<string>();
+  private lastIssueProjectCheckAt = new Map<string, number>();
+  private lastTimelinePageFull = new Map<string, boolean>();
   private jobNextDue = new Map<string, number>();
   private repoHeartbeatCache = new Map<string, { totalCount: number; latestUpdatedAt: string | null }>();
   private burstCap = new BurstCapTracker();
   private coordinator: SyncCoordinator | null = null;
+  private localInterest: Omit<TabInterest, 'tabId' | 'updatedAt'> = {
+    visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+    activeRepo: 'all',
+    activeOrg: 'all',
+    activeView: 'issues',
+    openIssueId: null,
+    openProjectId: null,
+    openMilestoneId: null,
+    activityTabOpen: false,
+    lastInputAt: Date.now(),
+    lastLocalWriteAt: 0,
+  };
   private lastLocalWriteAt = 0;
   private lastUserInputAt = Date.now();
   private bgRunning = false;
@@ -146,6 +167,9 @@ class SyncEngine {
     const now = Date.now();
     this.emit({ lastRemoteChangeAt: now });
     for (const l of this.remoteUpdateListeners) l({ issueIds, commentIds });
+    if (this.coordinator?.isLeader()) {
+      this.coordinator.post({ t: 'remote_update', issueIds, commentIds, at: now });
+    }
   }
 
   private emitRemap(oldId: string, newId: string) {
@@ -158,45 +182,167 @@ class SyncEngine {
     this.coordinator?.post({ t: 'remap', kind: 'project', oldId, newId });
   }
 
-  /** View interest APIs (called by App, IssueDetailView, ProjectDetailView) */
+  private patchLocalInterest(patch: Partial<Omit<TabInterest, 'tabId' | 'updatedAt'>>) {
+    this.localInterest = { ...this.localInterest, ...patch };
+    this.coordinator?.updateLocalInterest(patch);
+  }
+
+  /** View interest APIs (mirrored locally so calls before startBackgroundSync() are NEVER lost) */
   setActiveRepo(repo: string | 'all') {
-    this.coordinator?.updateLocalInterest({ activeRepo: repo });
+    this.patchLocalInterest({ activeRepo: repo });
     if (repo !== 'all') {
       this.makeJobDueNow(`hot_repo:${repo}`);
+    } else {
+      this.makeJobDueNow('bg_repos_heartbeat');
+    }
+    if (this.coordinator && !this.coordinator.isLeader()) {
+      this.coordinator.post({ t: 'poke', target: 'hot', key: repo });
+    }
+  }
+
+  setActiveOrg(org: string | 'all') {
+    this.patchLocalInterest({ activeOrg: org });
+    this.makeJobDueNow('bg_repos_heartbeat');
+  }
+
+  setActiveView(view: ActiveViewKind) {
+    const prevView = this.localInterest.activeView;
+    const resetActivity = view !== 'milestone_detail' && view !== 'project_detail';
+    this.patchLocalInterest({
+      activeView: view,
+      ...(resetActivity ? { activityTabOpen: false } : {}),
+    });
+    if (view !== prevView) {
+      if (view === 'milestones' || view === 'labels') {
+        this.makeJobDueNow('active_metadata');
+        if (this.coordinator && !this.coordinator.isLeader()) {
+          this.coordinator.post({ t: 'poke', target: 'metadata' });
+        }
+      } else if (view === 'projects') {
+        this.makeJobDueNow('projects_list');
+        if (this.coordinator && !this.coordinator.isLeader()) {
+          this.coordinator.post({ t: 'poke', target: 'projects_list' });
+        }
+      } else if (view === 'inbox') {
+        this.makeJobDueNow('bg_repos_heartbeat');
+        if (this.coordinator && !this.coordinator.isLeader()) {
+          this.coordinator.post({ t: 'poke', target: 'hot' });
+        }
+      }
     }
   }
 
   watchIssue(issueId: string): () => void {
-    this.lastLocalWriteAt = Date.now(); // Enter Burst briefly on opening an issue
-    this.coordinator?.updateLocalInterest({ openIssueId: issueId });
+    const now = Date.now();
+    this.lastLocalWriteAt = now; // Enter Burst briefly on opening an issue
+    this.patchLocalInterest({ openIssueId: issueId, lastLocalWriteAt: now });
     this.makeJobDueNow(`open_issue:${issueId}`);
     this.makeJobDueNow(`open_issue_subissues:${issueId}`);
     if (this.coordinator && !this.coordinator.isLeader()) {
       this.coordinator.post({ t: 'poke', target: 'issue', key: issueId });
     }
     return () => {
-      this.coordinator?.updateLocalInterest({ openIssueId: null });
+      if (this.localInterest.openIssueId === issueId) {
+        this.patchLocalInterest({ openIssueId: null });
+      }
     };
   }
 
-  watchProject(projectId: string): () => void {
-    this.coordinator?.updateLocalInterest({ openProjectId: projectId });
+  watchProject(projectId: string, activityTabOpen = false): () => void {
+    const now = Date.now();
+    this.lastLocalWriteAt = now;
+    this.patchLocalInterest({
+      openProjectId: projectId,
+      activeView: 'project_detail',
+      activityTabOpen,
+      lastLocalWriteAt: now,
+    });
     this.makeJobDueNow(`open_project:${projectId}`);
+    if (activityTabOpen) this.makeJobDueNow(`open_project_activity:${projectId}`);
     if (this.coordinator && !this.coordinator.isLeader()) {
       this.coordinator.post({ t: 'poke', target: 'project', key: projectId });
     }
     return () => {
-      this.coordinator?.updateLocalInterest({ openProjectId: null });
+      if (this.localInterest.openProjectId === projectId) {
+        this.patchLocalInterest({ openProjectId: null, activityTabOpen: false });
+      }
     };
+  }
+
+  watchMilestone(milestoneId: string, activityTabOpen = false): () => void {
+    const now = Date.now();
+    this.lastLocalWriteAt = now;
+    const hashIdx = milestoneId.lastIndexOf('#');
+    const repoFullName = hashIdx > 0 ? milestoneId.slice(0, hashIdx) : null;
+    this.patchLocalInterest({
+      openMilestoneId: milestoneId,
+      activeView: 'milestone_detail',
+      activityTabOpen,
+      lastLocalWriteAt: now,
+    });
+    if (repoFullName) this.makeJobDueNow(`hot_repo:${repoFullName}`);
+    this.makeJobDueNow('active_metadata');
+    if (activityTabOpen) this.makeJobDueNow(`open_milestone_activity:${milestoneId}`);
+    if (this.coordinator && !this.coordinator.isLeader()) {
+      this.coordinator.post({ t: 'poke', target: 'hot', key: repoFullName ?? undefined });
+    }
+    return () => {
+      if (this.localInterest.openMilestoneId === milestoneId) {
+        this.patchLocalInterest({ openMilestoneId: null, activityTabOpen: false });
+      }
+    };
+  }
+
+  /** Call after async OAuth hydration or PAT/Device sign-in so polling resumes immediately */
+  notifyAuthChanged() {
+    requestGovernor.clearUnauthenticatedBudgets();
+    requestGovernor.clearCooldown();
+    this.emit({ pausedUntil: null });
+    for (const key of this.jobNextDue.keys()) {
+      if (
+        key.startsWith('open_issue:') ||
+        key.startsWith('hot_repo:') ||
+        key.startsWith('open_project:') ||
+        key === 'bg_repos_heartbeat' ||
+        key === 'active_metadata' ||
+        key === 'projects_list'
+      ) {
+        this.jobNextDue.set(key, 0);
+      }
+    }
+    this.rescheduleSoon(200);
+    this.coordinator?.post({ t: 'poke', target: 'wake' });
+  }
+
+  /** Call when user toggles offlineMode in Settings so scheduler resumes immediately */
+  notifyOfflineModeChanged(offline: boolean) {
+    if (offline) {
+      this.emit({ mode: 'offline' });
+      return;
+    }
+    this.lastUserInputAt = Date.now();
+    this.patchLocalInterest({ lastInputAt: this.lastUserInputAt });
+    this.rescheduleSoon(200);
+    void this.flushMutations();
+    this.coordinator?.post({ t: 'poke', target: 'wake' });
   }
 
   notifyUserActivity() {
     const now = Date.now();
-    if (now - this.lastUserInputAt < 5_000) return;
+    if (now - this.lastUserInputAt < 3_000) return;
     this.lastUserInputAt = now;
-    this.coordinator?.updateLocalInterest({ lastInputAt: now });
-    if ((this.state.mode === 'idle' || this.state.mode === 'hidden') && this.state.livePollingEnabled) {
-      this.rescheduleSoon(500);
+    this.patchLocalInterest({ lastInputAt: now });
+    if (
+      (this.state.mode === 'idle' ||
+        this.state.mode === 'slow' ||
+        this.state.mode === 'sleeping' ||
+        this.state.mode === 'hidden') &&
+      this.state.livePollingEnabled
+    ) {
+      this.rescheduleSoon(300);
+    }
+    if (this.coordinator && !this.coordinator.isLeader()) {
+      this.coordinator.post({ t: 'poke', target: 'wake' });
     }
   }
 
@@ -205,6 +351,7 @@ class SyncEngine {
     await updateSettings({ livePollingEnabled: enabled });
     this.emit({ livePollingEnabled: enabled });
     if (!enabled) {
+      this.burstCap.onModeObserved('hidden');
       if (this.schedulerTimer) {
         clearTimeout(this.schedulerTimer);
         this.schedulerTimer = null;
@@ -215,7 +362,14 @@ class SyncEngine {
       }
     } else {
       for (const key of this.jobNextDue.keys()) {
-        if (key.startsWith('open_issue:') || key.startsWith('hot_repo:') || key.startsWith('open_project:')) {
+        if (
+          key.startsWith('open_issue:') ||
+          key.startsWith('hot_repo:') ||
+          key.startsWith('open_project:') ||
+          key === 'bg_repos_heartbeat' ||
+          key === 'active_metadata' ||
+          key === 'projects_list'
+        ) {
           this.jobNextDue.set(key, 0);
         }
       }
@@ -254,9 +408,24 @@ class SyncEngine {
     this.subIssuesInFlight.clear();
     this.projectItemsInFlight.clear();
     this.repoPollInFlight.clear();
+    this.metadataPollInFlight.clear();
     this.issuePollInFlight.clear();
+    this.lastIssueProjectCheckAt.clear();
+    this.lastTimelinePageFull.clear();
     this.jobNextDue.clear();
     this.repoHeartbeatCache.clear();
+    this.localInterest = {
+      visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+      activeRepo: 'all',
+      activeOrg: 'all',
+      activeView: 'issues',
+      openIssueId: null,
+      openProjectId: null,
+      openMilestoneId: null,
+      activityTabOpen: false,
+      lastInputAt: Date.now(),
+      lastLocalWriteAt: 0,
+    };
     this.emit({
       isSyncing: false,
       isBackgroundSyncing: false,
@@ -306,7 +475,9 @@ class SyncEngine {
   }): Promise<void> {
     const settings = await getSettings();
     const actorId = settings.viewer?.id;
-    this.lastLocalWriteAt = Date.now();
+    const writeNow = Date.now();
+    this.lastLocalWriteAt = writeNow;
+    this.patchLocalInterest({ lastLocalWriteAt: writeNow });
 
     if (params.coalesce && params.op === 'update_issue') {
       const coalesced = await db.transaction('rw', db.mutations, async () => {
@@ -1658,6 +1829,15 @@ class SyncEngine {
           if (earliestFutureRetry) {
             this.scheduleRetryTimer(earliestFutureRetry);
           }
+          // Check if any new mutations were enqueued while we were flushing so none get stranded
+          const nowAfter = Date.now();
+          const moreReady = await db.mutations
+            .filter((m) => m.status === 'pending' && (!m.nextRetryAt || m.nextRetryAt <= nowAfter))
+            .count()
+            .catch(() => 0);
+          if (moreReady > 0) {
+            this.scheduleFlush(120);
+          }
         }
       },
       { ifAvailable: true }
@@ -1722,8 +1902,8 @@ class SyncEngine {
 
         for (const m of relatedMuts) {
           const nextPayload = { ...m.payload };
-          if (nextPayload.issueKey === tempId) {
-            nextPayload.issueKey = canonical.id;
+          if (m.entityKey === tempId || nextPayload.issueKey === tempId) {
+            if (nextPayload.issueKey === tempId) nextPayload.issueKey = canonical.id;
             nextPayload.issueNumber = canonical.number;
             if (canonical.nodeId) nextPayload.issueNodeId = canonical.nodeId;
           }
@@ -1735,9 +1915,11 @@ class SyncEngine {
             nextPayload.childIssueKey = canonical.id;
             if (canonical.githubId) nextPayload.childGithubId = canonical.githubId;
           }
+          const nextAffected = m.affectedKeys?.map((k) => (k === tempId ? canonical.id : k));
           await db.mutations.update(m.id, {
             entityKey: m.entityKey === tempId ? canonical.id : m.entityKey,
             payload: nextPayload,
+            ...(nextAffected ? { affectedKeys: nextAffected } : {}),
           });
         }
       }
@@ -2280,8 +2462,28 @@ class SyncEngine {
     const mut = await db.mutations.get(mutationId);
     if (!mut) return;
     await db.mutations.delete(mutationId);
+
+    // Clear syncStatus and invalidate cached ETag so remote truth is re-fetched instead of stuck behind 304
     if (mut.entityType === 'issue') {
       await db.issues.update(mut.entityKey, { syncStatus: 'synced', lastSyncError: undefined });
+      if (mut.repoFullName) {
+        await db.httpCache.where('repoFullName').equals(mut.repoFullName).delete();
+        void this.pollOpenIssue(mut.entityKey, { force: true });
+      }
+    } else if (mut.entityType === 'comment') {
+      await db.comments.update(mut.entityKey, { syncStatus: 'synced' });
+      const issueKey = typeof mut.payload.issueKey === 'string' ? mut.payload.issueKey : null;
+      if (issueKey) void this.pollOpenIssue(issueKey, { force: true });
+    } else if (mut.entityType === 'project') {
+      await db.projects.update(mut.entityKey, { syncStatus: 'synced' });
+      void this.syncProjectItems(mut.entityKey);
+    } else if (mut.entityType === 'project_item') {
+      await db.projectItems.update(mut.entityKey, { syncStatus: 'synced' });
+      const projectId = typeof mut.payload.projectId === 'string' ? mut.payload.projectId : null;
+      if (projectId) void this.syncProjectItems(projectId);
+    } else if ((mut.entityType === 'label' || mut.entityType === 'milestone') && mut.repoFullName) {
+      await db.repos.update(mut.repoFullName, { etagLabels: undefined, etagMilestones: undefined });
+      void this.syncRepoMetadata(mut.repoFullName, { background: false });
     }
   }
 
@@ -2312,11 +2514,15 @@ class SyncEngine {
    */
   async resolveDeepLinkIssue(
     issueId: string
-  ): Promise<{ status: 'found' | 'auth_required' | 'not_found' | 'error'; message?: string }> {
+  ): Promise<{
+    status: 'found' | 'auth_required' | 'not_found' | 'error';
+    canonicalIssueId?: string;
+    message?: string;
+  }> {
     const existing = await db.issues.get(issueId);
     if (existing) {
-      void this.prefetchIssueDetails(issueId);
-      return { status: 'found' };
+      void this.prefetchIssueDetails(existing.id);
+      return { status: 'found', canonicalIssueId: existing.id };
     }
 
     const hashIdx = issueId.lastIndexOf('#');
@@ -2328,6 +2534,17 @@ class SyncEngine {
       return { status: 'not_found', message: 'Invalid issue link.' };
     }
 
+    // Check for case-insensitive match in IndexedDB first (e.g. URL `madetrail/...` vs canonical `MadeTrail/...`)
+    const lowerRepo = repoFullName.toLowerCase();
+    const matchedRepo = (await db.repos.toArray()).find((r) => r.fullName.toLowerCase() === lowerRepo);
+    if (matchedRepo) {
+      const canonicalExisting = await db.issues.get(`${matchedRepo.fullName}#${issueNumber}`);
+      if (canonicalExisting) {
+        void this.prefetchIssueDetails(canonicalExisting.id);
+        return { status: 'found', canonicalIssueId: canonicalExisting.id };
+      }
+    }
+
     const settings = await getSettings();
     if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       return { status: 'error', message: 'You are offline and this issue is not cached locally yet.' };
@@ -2336,24 +2553,26 @@ class SyncEngine {
     const token = await ensureFreshToken(settings.githubToken);
 
     try {
-      const existingRepo = await db.repos.get(repoFullName);
-      if (!existingRepo) {
+      let canonicalRepoFullName = matchedRepo?.fullName ?? repoFullName;
+      if (!matchedRepo) {
         const repoRecord = await githubApi.getRepo(owner, repo, token);
+        canonicalRepoFullName = repoRecord.fullName;
         await db.repos.put(repoRecord);
         void this.syncRepo(repoRecord.fullName, { full: true });
       }
 
-      const raw = await githubApi.getIssue(owner, repo, issueNumber, token);
+      const [canonOwner, canonRepo] = canonicalRepoFullName.split('/');
+      const raw = await githubApi.getIssue(canonOwner, canonRepo, issueNumber, token);
       if ('pull_request' in raw) {
         return {
           status: 'not_found',
           message: `#${issueNumber} is a pull request, not a GitHub issue.`,
         };
       }
-      const mapped = mapRawIssue(raw, repoFullName);
+      const mapped = mapRawIssue(raw, canonicalRepoFullName);
       await db.issues.put(mapped);
       void this.prefetchIssueDetails(mapped.id);
-      return { status: 'found' };
+      return { status: 'found', canonicalIssueId: mapped.id };
     } catch (err) {
       if (err instanceof GitHubApiError) {
         if (!token && (err.status === 401 || err.status === 403 || err.status === 404)) {
@@ -2426,8 +2645,8 @@ class SyncEngine {
     const repo = await db.repos.get(fullName);
     if (!repo || repo.isDemo) return { changed: false, notModified: false };
 
-    const token = await ensureFreshToken(settings.githubToken);
-    if (options.background && !requestGovernor.canRunBackgroundPoll('core', Boolean(token))) {
+    let token = await ensureFreshToken(settings.githubToken);
+    if (options.background && !requestGovernor.canRunBackgroundPoll('core', Boolean(token), Date.now(), true)) {
       return { changed: false, notModified: false };
     }
 
@@ -2440,12 +2659,28 @@ class SyncEngine {
       const cacheKey = makeHttpCacheKey(actorId, canonicalUrl);
       const cached = await db.httpCache.get(cacheKey);
 
-      const head = await githubApi.fetchIssuesHead(repo.owner, repo.name, token, {
-        etag: cached?.etag,
-        lastModified: cached?.lastModified,
-        perPage: 50,
-        signal: options.signal,
-      });
+      let head: Awaited<ReturnType<typeof githubApi.fetchIssuesHead>>;
+      try {
+        head = await githubApi.fetchIssuesHead(repo.owner, repo.name, token, {
+          etag: cached?.etag,
+          lastModified: cached?.lastModified,
+          perPage: 50,
+          signal: options.signal,
+        });
+      } catch (firstErr) {
+        if (firstErr instanceof GitHubApiError && firstErr.status === 401 && !settings.githubToken) {
+          token = await ensureFreshToken('', { forceRefresh: true });
+          if (!token) throw firstErr;
+          head = await githubApi.fetchIssuesHead(repo.owner, repo.name, token, {
+            etag: cached?.etag,
+            lastModified: cached?.lastModified,
+            perPage: 50,
+            signal: options.signal,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
 
       const checkedAt = Date.now();
       this.emit({ lastCheckedAt: checkedAt });
@@ -2468,35 +2703,39 @@ class SyncEngine {
       const prevWatermark = cached?.watermark;
       let highestWatermark = head.newestRawUpdatedAt ?? prevWatermark;
 
+      // Determine up-front whether multi-page catch-up is required; defer saving ETag until catch-up completes
+      const needsCatchUp = Boolean(
+        prevWatermark &&
+          head.rawCount >= 50 &&
+          head.oldestRawUpdatedAt &&
+          head.oldestRawUpdatedAt >= prevWatermark
+      );
+
       // Apply first page atomically with field-level outbox rebase
       const applied = await applyRemoteIssuesTransactional({
         repoFullName: fullName,
         rawIssues: head.issues,
         actorId,
         startedAt: head.startedAt,
-        cacheEntry: {
-          key: cacheKey,
-          scope: 'repo_issues',
-          repoFullName: fullName,
-          url: canonicalUrl,
-          etag: head.etag,
-          lastModified: head.lastModified,
-          watermark: highestWatermark,
-          checkedAt,
-          changedAt: checkedAt,
-        },
+        cacheEntry: needsCatchUp
+          ? null
+          : {
+              key: cacheKey,
+              scope: 'repo_issues',
+              repoFullName: fullName,
+              url: canonicalUrl,
+              etag: head.etag,
+              lastModified: head.lastModified,
+              watermark: highestWatermark,
+              checkedAt,
+              changedAt: checkedAt,
+            },
       });
 
       const allChangedIds = [...applied.changedIssueIds];
 
       // Multi-page catch-up if >=50 items changed and oldest row on page 1 is still >= prevWatermark
-      if (
-        !applied.aborted &&
-        prevWatermark &&
-        head.rawCount >= 50 &&
-        head.oldestRawUpdatedAt &&
-        head.oldestRawUpdatedAt >= prevWatermark
-      ) {
+      if (!applied.aborted && needsCatchUp && prevWatermark) {
         const overlapMs = Math.max(0, Date.parse(prevWatermark) - 120_000);
         const overlapSince = new Date(overlapMs).toISOString();
         const catchUp = await githubApi.fetchIssuesCatchUp(repo.owner, repo.name, token, {
@@ -2554,7 +2793,9 @@ class SyncEngine {
   /**
    * Live 0-cost ETag watch for the currently open issue:
    * - Conditionally polls `/issues/{n}` (304 = 0 quota)
-   * - On 200 (or force), refreshes tail timeline (which includes comments!) + sub-issues if summary changed
+   * - Always runs a 0-cost conditional ETag check on tail `/timeline` (and `/comments` when needed)
+   *   so new comments, in-place comment edits, reactions, PR cross-refs, and deletions all appear live!
+   * - Handles timeline 100-item page boundary overflow cleanly.
    */
   async pollOpenIssue(
     issueId: string,
@@ -2570,8 +2811,16 @@ class SyncEngine {
     const repo = await db.repos.get(issue.repoFullName);
     if (!repo || repo.isDemo) return { changed: false };
 
-    const token = await ensureFreshToken(settings.githubToken);
-    if (!options.force && !requestGovernor.canRunBackgroundPoll('core', Boolean(token))) {
+    if (options.force) {
+      requestGovernor.clearCooldown();
+      this.emit({ pausedUntil: null });
+    }
+
+    let token = await ensureFreshToken(settings.githubToken);
+    if (
+      !options.force &&
+      !requestGovernor.canRunBackgroundPoll('core', Boolean(token), Date.now(), true)
+    ) {
       return { changed: false };
     }
 
@@ -2582,11 +2831,26 @@ class SyncEngine {
       const issueCacheKey = makeHttpCacheKey(actorId, issueUrl);
       const cachedIssue = options.force ? undefined : await db.httpCache.get(issueCacheKey);
 
-      const res = await githubApi.getIssueConditional(repo.owner, repo.name, issue.number, token, {
-        etag: cachedIssue?.etag,
-        lastModified: cachedIssue?.lastModified,
-        signal: options.signal,
-      });
+      let res: Awaited<ReturnType<typeof githubApi.getIssueConditional>>;
+      try {
+        res = await githubApi.getIssueConditional(repo.owner, repo.name, issue.number, token, {
+          etag: cachedIssue?.etag,
+          lastModified: cachedIssue?.lastModified,
+          signal: options.signal,
+        });
+      } catch (firstErr) {
+        if (firstErr instanceof GitHubApiError && firstErr.status === 401 && !settings.githubToken) {
+          token = await ensureFreshToken('', { forceRefresh: true });
+          if (!token) throw firstErr;
+          res = await githubApi.getIssueConditional(repo.owner, repo.name, issue.number, token, {
+            etag: cachedIssue?.etag,
+            lastModified: cachedIssue?.lastModified,
+            signal: options.signal,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
 
       const now = Date.now();
       const pausedCoreAfter = requestGovernor.getPausedUntil('core', now);
@@ -2597,115 +2861,196 @@ class SyncEngine {
           : null;
       this.emit({ lastCheckedAt: now, pausedUntil: pausedAfter });
 
+      const prevSubTotal = issue.subIssuesSummary?.total ?? 0;
+      const prevSubDone = issue.subIssuesSummary?.completed ?? 0;
+      let issueChangedCount = 0;
+
       if (res.notModified && !options.force) {
         await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
         if (cachedIssue) await db.httpCache.update(issueCacheKey, { checkedAt: now });
-        return { changed: false };
+      } else if (res.issue) {
+        const applied = await applyRemoteIssuesTransactional({
+          repoFullName: repo.fullName,
+          rawIssues: [res.issue],
+          actorId,
+          startedAt: res.startedAt,
+          cacheEntry: {
+            key: issueCacheKey,
+            scope: 'issue',
+            repoFullName: repo.fullName,
+            url: issueUrl,
+            etag: res.etag,
+            lastModified: res.lastModified,
+            checkedAt: now,
+            changedAt: now,
+          },
+        });
+        if (applied.aborted) return { changed: false };
+        issueChangedCount = applied.changedCount;
       }
 
-      if (!res.issue) return { changed: false };
+      // Always check tail timeline conditionally (304 = 0 quota!) so PR cross-refs, comments,
+      // and edits are caught even when `/issues/{n}` returns 304 or `pollRepoHead` ran first.
+      const updatedIssue = await db.issues.get(issueId);
+      const syncedCommentsInDb = await db.comments
+        .where('issueKey')
+        .equals(issueId)
+        .filter((c) => Boolean(c.githubId) && c.syncStatus === 'synced')
+        .count();
+      const expectedCommentsCount = updatedIssue?.commentsCount ?? issue.commentsCount;
+      const commentCountMismatch = expectedCommentsCount !== syncedCommentsInDb;
 
-      const prevCommentsCount = issue.commentsCount;
-      const prevSubTotal = issue.subIssuesSummary?.total ?? 0;
-      const prevSubDone = issue.subIssuesSummary?.completed ?? 0;
-
-      const applied = await applyRemoteIssuesTransactional({
-        repoFullName: repo.fullName,
-        rawIssues: [res.issue],
-        actorId,
-        startedAt: res.startedAt,
-        cacheEntry: {
-          key: issueCacheKey,
-          scope: 'issue',
-          repoFullName: repo.fullName,
-          url: issueUrl,
-          etag: res.etag,
-          lastModified: res.lastModified,
-          checkedAt: now,
-          changedAt: now,
-        },
-      });
-
-      if (applied.aborted) return { changed: false };
-
-      // Fetch tail timeline (includes `commented` events + status/label/ref events in 1 request!)
       const tlBaseUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/${issue.number}/timeline`;
       const tlCacheKey = makeHttpCacheKey(actorId, tlBaseUrl);
       const cachedTl = options.force ? undefined : await db.httpCache.get(tlCacheKey);
-      const tlPage = cachedTl?.lastPage ?? 1;
+      const prevTlFull = this.lastTimelinePageFull.get(issueId) ?? false;
+      const baseTlPage = cachedTl?.lastPage ?? 1;
+      // If the cached tail page was full (100 items) and comments/issue may have overflowed onto page+1,
+      // probe without the stale page's ETag (or directly probe baseTlPage + 1) so GitHub's missing Link-on-304 never hides page K+1!
+      const tlPage = prevTlFull && !options.force ? baseTlPage + 1 : baseTlPage;
+      const tlEtag =
+        options.force || (prevTlFull && tlPage !== baseTlPage) || commentCountMismatch
+          ? undefined
+          : cachedTl?.etag;
 
-      const tlRes = await githubApi
+      let tlRes = await githubApi
         .listTimelineConditional(repo.owner, repo.name, issue.number, token, {
-          etag: cachedTl?.etag,
+          etag: tlEtag,
           page: tlPage,
           maxPages: 4,
           signal: options.signal,
         })
         .catch(() => null);
 
-      const newCommentIds: string[] = [];
-
-      if (tlRes && !tlRes.notModified) {
-        const actRes = await reconcileIssueActivityTransactional({
-          repoFullName: repo.fullName,
-          issueKey: issueId,
-          issueNumber: issue.number,
-          actorId,
-          rawTimeline: tlRes.events,
-          cacheEntries: [
-            {
-              key: tlCacheKey,
-              scope: 'timeline',
-              repoFullName: repo.fullName,
-              url: tlBaseUrl,
-              etag: tlRes.etag,
-              lastPage: tlRes.lastPage,
-              checkedAt: Date.now(),
-              changedAt: Date.now(),
-            },
-          ],
-        });
-        newCommentIds.push(...actRes.newCommentIds);
+      // If probing page K+1 returned an empty page (no overflow yet), keep tail pointer at page K
+      if (tlRes && !tlRes.notModified && tlPage > baseTlPage && tlRes.events.length === 0) {
+        this.lastTimelinePageFull.set(issueId, true);
+        tlRes = null;
       }
 
-      // If comment count dropped (deletion) or multi-page comments had edits, reconcile comments directly
-      const updatedIssue = await db.issues.get(issueId);
-      const newCount = updatedIssue?.commentsCount ?? prevCommentsCount;
-      if (newCount < prevCommentsCount || (!tlRes && newCount !== prevCommentsCount)) {
+      const newCommentIds: string[] = [];
+      const updatedCommentIds: string[] = [];
+      let newTimelineCount = 0;
+
+      if (tlRes) {
+        if (tlRes.notModified) {
+          await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+          if (cachedTl) await db.httpCache.update(tlCacheKey, { checkedAt: Date.now() });
+        } else {
+          this.lastTimelinePageFull.set(issueId, tlRes.lastPageCount >= 100);
+          const actRes = await reconcileIssueActivityTransactional({
+            repoFullName: repo.fullName,
+            issueKey: issueId,
+            issueNumber: issue.number,
+            actorId,
+            rawTimeline: tlRes.events,
+            commentsComplete: tlRes.complete,
+            cacheEntries: [
+              {
+                key: tlCacheKey,
+                scope: 'timeline',
+                repoFullName: repo.fullName,
+                url: tlBaseUrl,
+                etag: tlRes.etag,
+                lastPage: tlRes.lastPage,
+                checkedAt: Date.now(),
+                changedAt: Date.now(),
+              },
+            ],
+          });
+          newCommentIds.push(...actRes.newCommentIds);
+          updatedCommentIds.push(...actRes.updatedCommentIds);
+          newTimelineCount += actRes.newTimelineCount;
+        }
+      }
+
+      // Check `/comments` directly (0-cost conditional ETag when unchanged) when:
+      // - manual force refresh (catches edits on earlier pages + prunes deleted comments)
+      // - DB synced comment count differs from server commentsCount (handles deletions & pollRepoHead race)
+      // - timeline failed or returned 304 (catches in-place comment edits & comment reactions!)
+      const postTlSyncedCount = await db.comments
+        .where('issueKey')
+        .equals(issueId)
+        .filter((c) => Boolean(c.githubId) && c.syncStatus === 'synced')
+        .count();
+      const needsFullCommentsScan =
+        Boolean(options.force) ||
+        postTlSyncedCount !== expectedCommentsCount ||
+        !tlRes;
+      const shouldProbeCommentsForEdits =
+        !needsFullCommentsScan && expectedCommentsCount > 0 && (!tlRes || tlRes.notModified);
+
+      if (needsFullCommentsScan || shouldProbeCommentsForEdits) {
+        const commentsBaseUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/${issue.number}/comments`;
+        const commentsCacheKey = makeHttpCacheKey(actorId, commentsBaseUrl);
+        const cachedComments = needsFullCommentsScan ? undefined : await db.httpCache.get(commentsCacheKey);
+
         const cRes = await githubApi
           .listCommentsConditional(repo.owner, repo.name, issue.number, token, {
+            etag: cachedComments?.etag,
             page: 1,
             maxPages: 5,
             signal: options.signal,
           })
           .catch(() => null);
-        if (cRes && !cRes.notModified) {
-          const cRec = await reconcileIssueActivityTransactional({
-            repoFullName: repo.fullName,
-            issueKey: issueId,
-            issueNumber: issue.number,
-            actorId,
-            rawComments: cRes.comments,
-            commentsComplete: cRes.complete,
-          });
-          newCommentIds.push(...cRec.newCommentIds);
+
+        if (cRes) {
+          if (cRes.notModified) {
+            await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+            if (cachedComments) await db.httpCache.update(commentsCacheKey, { checkedAt: Date.now() });
+          } else {
+            const cRec = await reconcileIssueActivityTransactional({
+              repoFullName: repo.fullName,
+              issueKey: issueId,
+              issueNumber: issue.number,
+              actorId,
+              rawComments: cRes.comments,
+              commentsComplete: cRes.complete,
+              cacheEntries:
+                cRes.complete && cRes.lastPage === 1 && cRes.etag
+                  ? [
+                      {
+                        key: commentsCacheKey,
+                        scope: 'comments',
+                        repoFullName: repo.fullName,
+                        url: commentsBaseUrl,
+                        etag: cRes.etag,
+                        lastPage: 1,
+                        checkedAt: Date.now(),
+                        changedAt: Date.now(),
+                      },
+                    ]
+                  : [],
+            });
+            newCommentIds.push(...cRec.newCommentIds);
+            updatedCommentIds.push(...cRec.updatedCommentIds);
+          }
         }
       }
 
-      // Refresh sub-issues immediately if summary changed
+      // Refresh sub-issues immediately if summary changed OR cached child count mismatches server summary
       const newSubTotal = updatedIssue?.subIssuesSummary?.total ?? 0;
       const newSubDone = updatedIssue?.subIssuesSummary?.completed ?? 0;
-      if (newSubTotal !== prevSubTotal || newSubDone !== prevSubDone) {
-        await this.prefetchSubIssues(issueId, true);
+      const cachedSubCount = await db.issues.where('parentIssueKey').equals(issueId).count();
+      if (
+        options.force ||
+        newSubTotal !== prevSubTotal ||
+        newSubDone !== prevSubDone ||
+        (newSubTotal > 0 && cachedSubCount !== newSubTotal)
+      ) {
+        await this.prefetchSubIssues(issueId, Boolean(options.force));
       }
 
-      // 1-point GraphQL project status refresh when the open issue changed or on explicit open
+      // 1-point GraphQL project status refresh on issue change, force refresh, or every ~60s while viewing
+      const lastProjCheck = this.lastIssueProjectCheckAt.get(issueId) ?? 0;
+      const periodicProjectCheckDue = Date.now() - lastProjCheck >= 60_000;
       if (
         updatedIssue?.nodeId &&
         token &&
-        (applied.changedCount > 0 || options.force) &&
+        (issueChangedCount > 0 || options.force || periodicProjectCheckDue) &&
         requestGovernor.canRunBackgroundPoll('graphql', true)
       ) {
+        this.lastIssueProjectCheckAt.set(issueId, Date.now());
         const projRes = await githubGraphql
           .fetchIssueProjectItems(
             updatedIssue.nodeId,
@@ -2716,24 +3061,45 @@ class SyncEngine {
             options.signal
           )
           .catch(() => null);
-        if (projRes && projRes.items.length > 0) {
-          const pendingProjItemIds = new Set(
-            (await db.mutations.filter((m) => m.entityType === 'project_item').toArray()).map(
-              (m) => m.entityKey
-            )
+        if (projRes) {
+          const activeProjItemIds = new Set(
+            (
+              await db.mutations
+                .filter(
+                  (m) =>
+                    m.entityType === 'project_item' &&
+                    (m.status === 'pending' || m.status === 'syncing')
+                )
+                .toArray()
+            ).map((m) => m.entityKey)
           );
           await db.transaction('rw', [db.projectItems, db.settings], async () => {
             const cur = await db.settings.get('singleton');
             if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
-            const toPut = projRes.items.filter((pi) => !pendingProjItemIds.has(pi.id));
+            const freshIds = new Set(projRes.items.map((pi) => pi.id));
+            const existingForIssue = await db.projectItems
+              .where('issueKey')
+              .equals(issueId)
+              .toArray();
+            for (const old of existingForIssue) {
+              if (!freshIds.has(old.id) && !old.id.startsWith('temp-pvti') && !activeProjItemIds.has(old.id)) {
+                await db.projectItems.delete(old.id);
+              }
+            }
+            const toPut = projRes.items.filter((pi) => !activeProjItemIds.has(pi.id));
             if (toPut.length > 0) await db.projectItems.bulkPut(toPut);
           });
         }
       }
 
-      const changed = applied.changedCount > 0 || newCommentIds.length > 0;
+      const changed =
+        issueChangedCount > 0 ||
+        newCommentIds.length > 0 ||
+        updatedCommentIds.length > 0 ||
+        newTimelineCount > 0;
       if (changed) {
-        this.emitRemoteUpdate([issueId], Array.from(new Set(newCommentIds)));
+        const allCommentIds = Array.from(new Set([...newCommentIds, ...updatedCommentIds]));
+        this.emitRemoteUpdate([issueId], allCommentIds);
       }
       return { changed };
     } catch (err) {
@@ -2749,6 +3115,7 @@ class SyncEngine {
   /**
    * 1-point GraphQL heartbeat across all background repos (up to 50).
    * Only repos whose latestUpdatedAt or totalCount changed get a REST head probe!
+   * Updates heartbeat cache ONLY after pollRepoHead succeeds so busy/errored polls are never dropped.
    */
   async pollBackgroundReposHeartbeat(
     excludeRepos: Set<string>,
@@ -2768,22 +3135,36 @@ class SyncEngine {
 
     try {
       const results = await githubGraphql.fetchReposHeartbeat(bgRepos, token, signal);
+      this.emit({ lastCheckedAt: Date.now() });
+
       for (const r of results) {
         const prev = this.repoHeartbeatCache.get(r.fullName);
-        this.repoHeartbeatCache.set(r.fullName, {
+        const nextEntry = {
           totalCount: r.totalCount,
           latestUpdatedAt: r.latestUpdatedAt,
-        });
+        };
+
+        let shouldPoll = false;
         if (!prev) {
-          // On first heartbeat after boot, catch up any repo updated while the tab was closed
           const localLastSync = repoByName.get(r.fullName)?.lastSyncedAt;
           if (r.latestUpdatedAt && (!localLastSync || r.latestUpdatedAt > localLastSync)) {
-            await this.pollRepoHead(r.fullName, { background: true, signal });
+            shouldPoll = true;
           }
+        } else if (prev.latestUpdatedAt !== r.latestUpdatedAt || prev.totalCount !== r.totalCount) {
+          shouldPoll = true;
+        }
+
+        if (!shouldPoll) {
+          this.repoHeartbeatCache.set(r.fullName, nextEntry);
           continue;
         }
-        if (prev.latestUpdatedAt !== r.latestUpdatedAt || prev.totalCount !== r.totalCount) {
-          await this.pollRepoHead(r.fullName, { background: true, signal });
+
+        // Only advance heartbeat cache if pollRepoHead actually runs (not skipped due to in-flight or pause)
+        if (this.repoPollInFlight.has(r.fullName)) continue;
+        if (!requestGovernor.canRunBackgroundPoll('core', true, Date.now(), true)) continue;
+        const pollRes = await this.pollRepoHead(r.fullName, { background: true, signal });
+        if (pollRes.changed || pollRes.notModified) {
+          this.repoHeartbeatCache.set(r.fullName, nextEntry);
         }
       }
     } catch {
@@ -2902,22 +3283,31 @@ class SyncEngine {
     fullName: string,
     options: { background?: boolean } = { background: true }
   ): Promise<void> {
+    if (this.metadataPollInFlight.has(fullName)) return;
     const settings = await getSettings();
     if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
     const repo = await db.repos.get(fullName);
     if (!repo || repo.isDemo) return;
     const token = await ensureFreshToken(settings.githubToken);
-    if (options.background && !requestGovernor.canRunBackgroundPoll('core', Boolean(token))) return;
+    if (
+      options.background &&
+      !requestGovernor.canRunBackgroundPoll('core', Boolean(token), Date.now(), true)
+    ) {
+      return;
+    }
 
+    this.metadataPollInFlight.add(fullName);
     try {
       const actorId = settings.viewer?.id ?? null;
       const [labelsRes, milestonesRes, assigneesRes] = await Promise.all([
-        githubApi.listLabels(repo.owner, repo.name, token, repo.etagLabels),
-        githubApi.listMilestones(repo.owner, repo.name, token, repo.etagMilestones),
+        githubApi.listLabels(repo.owner, repo.name, token, repo.etagLabels).catch(() => null),
+        githubApi.listMilestones(repo.owner, repo.name, token, repo.etagMilestones).catch(() => null),
         githubApi
           .listAssigneesConditional(repo.owner, repo.name, token, repo.etagCollaborators)
           .catch(() => null),
       ]);
+
+      this.emit({ lastCheckedAt: Date.now() });
 
       await db.transaction(
         'rw',
@@ -2929,46 +3319,59 @@ class SyncEngine {
           const latestRepo = await db.repos.get(fullName);
           if (!latestRepo) return;
 
+          const activeMuts = (
+            await db.mutations.where('repoFullName').equals(fullName).toArray()
+          ).filter((m) => m.status === 'pending' || m.status === 'syncing');
+
           let hits = latestRepo.cacheHits304 ?? 0;
 
-          if (labelsRes.notModified) {
-            hits += 1;
-          } else {
-            const pendingLabelKeys = new Set(
-              (await db.mutations.where('repoFullName').equals(fullName).toArray())
-                .filter((m) => m.entityType === 'label')
-                .map((m) => m.entityKey)
-            );
-            const mappedLabels = labelsRes.labels.map((l) => mapRawLabel(l, fullName));
-            const freshIds = new Set(mappedLabels.map((l) => l.id));
-            const existing = await db.labels.where('repoFullName').equals(fullName).toArray();
-            for (const old of existing) {
-              if (!freshIds.has(old.id) && !pendingLabelKeys.has(old.id)) {
-                await db.labels.delete(old.id);
+          if (labelsRes) {
+            if (labelsRes.notModified) {
+              hits += 1;
+            } else {
+              const pendingLabelKeys = new Set<string>();
+              for (const m of activeMuts) {
+                if (m.entityType !== 'label') continue;
+                pendingLabelKeys.add(m.entityKey);
+                if (typeof m.payload.currentName === 'string') {
+                  pendingLabelKeys.add(`${fullName}::${m.payload.currentName.toLowerCase()}`);
+                }
               }
+              const mappedLabels = labelsRes.labels.map((l) => mapRawLabel(l, fullName));
+              const freshIds = new Set(mappedLabels.map((l) => l.id));
+              if (labelsRes.complete) {
+                const existing = await db.labels.where('repoFullName').equals(fullName).toArray();
+                for (const old of existing) {
+                  if (!freshIds.has(old.id) && !pendingLabelKeys.has(old.id)) {
+                    await db.labels.delete(old.id);
+                  }
+                }
+              }
+              const toPut = mappedLabels.filter((l) => !pendingLabelKeys.has(l.id));
+              if (toPut.length > 0) await db.labels.bulkPut(toPut);
             }
-            const toPut = mappedLabels.filter((l) => !pendingLabelKeys.has(l.id));
-            if (toPut.length > 0) await db.labels.bulkPut(toPut);
           }
 
-          if (milestonesRes.notModified) {
-            hits += 1;
-          } else {
-            const pendingMsKeys = new Set(
-              (await db.mutations.where('repoFullName').equals(fullName).toArray())
-                .filter((m) => m.entityType === 'milestone')
-                .map((m) => m.entityKey)
-            );
-            const mappedMs = milestonesRes.milestones.map((m) => mapRawMilestone(m, fullName));
-            const freshIds = new Set(mappedMs.map((m) => m.id));
-            const existing = await db.milestones.where('repoFullName').equals(fullName).toArray();
-            for (const old of existing) {
-              if (!freshIds.has(old.id) && old.number > 0 && !pendingMsKeys.has(old.id)) {
-                await db.milestones.delete(old.id);
+          if (milestonesRes) {
+            if (milestonesRes.notModified) {
+              hits += 1;
+            } else {
+              const pendingMsKeys = new Set(
+                activeMuts.filter((m) => m.entityType === 'milestone').map((m) => m.entityKey)
+              );
+              const mappedMs = milestonesRes.milestones.map((m) => mapRawMilestone(m, fullName));
+              const freshIds = new Set(mappedMs.map((m) => m.id));
+              if (milestonesRes.complete) {
+                const existing = await db.milestones.where('repoFullName').equals(fullName).toArray();
+                for (const old of existing) {
+                  if (!freshIds.has(old.id) && old.number > 0 && !pendingMsKeys.has(old.id)) {
+                    await db.milestones.delete(old.id);
+                  }
+                }
               }
+              const toPut = mappedMs.filter((m) => !pendingMsKeys.has(m.id));
+              if (toPut.length > 0) await db.milestones.bulkPut(toPut);
             }
-            const toPut = mappedMs.filter((m) => !pendingMsKeys.has(m.id));
-            if (toPut.length > 0) await db.milestones.bulkPut(toPut);
           }
 
           if (assigneesRes) {
@@ -2981,24 +3384,28 @@ class SyncEngine {
                 user,
               }));
               const freshIds = new Set(mappedCollabs.map((c) => c.id));
-              const existing = await db.collaborators.where('repoFullName').equals(fullName).toArray();
-              for (const old of existing) {
-                if (!freshIds.has(old.id)) await db.collaborators.delete(old.id);
+              if (assigneesRes.complete) {
+                const existing = await db.collaborators.where('repoFullName').equals(fullName).toArray();
+                for (const old of existing) {
+                  if (!freshIds.has(old.id)) await db.collaborators.delete(old.id);
+                }
               }
               if (mappedCollabs.length > 0) await db.collaborators.bulkPut(mappedCollabs);
             }
           }
 
           await db.repos.update(fullName, {
-            etagLabels: labelsRes.etag ?? latestRepo.etagLabels,
-            etagMilestones: milestonesRes.etag ?? latestRepo.etagMilestones,
-            etagCollaborators: assigneesRes?.etag ?? latestRepo.etagCollaborators,
+            etagLabels: labelsRes ? labelsRes.etag : latestRepo.etagLabels,
+            etagMilestones: milestonesRes ? milestonesRes.etag : latestRepo.etagMilestones,
+            etagCollaborators: assigneesRes ? assigneesRes.etag : latestRepo.etagCollaborators,
             cacheHits304: hits,
           });
         }
       );
     } catch {
       // Non-fatal
+    } finally {
+      this.metadataPollInFlight.delete(fullName);
     }
   }
 
@@ -3113,16 +3520,43 @@ class SyncEngine {
       });
       await updateSettings({ knownOrgs });
 
+      const actorId = settings.viewer?.id ?? null;
       const pendingProjectIds = new Set(
-        (await db.mutations.filter((m) => m.entityType === 'project').toArray()).map((m) => m.entityKey)
+        (
+          await db.mutations
+            .filter(
+              (m) =>
+                m.entityType === 'project' && (m.status === 'pending' || m.status === 'syncing')
+            )
+            .toArray()
+        ).map((m) => m.entityKey)
       );
 
-      const toPut = projects.filter((p) => !pendingProjectIds.has(p.id));
-      if (toPut.length > 0) {
-        await db.projects.bulkPut(toPut);
-      }
+      await db.transaction('rw', [db.projects, db.projectItems, db.settings], async () => {
+        const curSettings = await db.settings.get('singleton');
+        if (actorId !== null && (curSettings?.viewer?.id ?? null) !== actorId) return;
 
-      this.emit({ projectsAccessError: null, projectsErrorMessage: null });
+        // Prune projects deleted remotely on GitHub
+        const freshIds = new Set(projects.map((p) => p.id));
+        const existingProjects = await db.projects.toArray();
+        for (const old of existingProjects) {
+          if (!freshIds.has(old.id) && !old.id.startsWith('temp-proj') && !pendingProjectIds.has(old.id)) {
+            await db.projects.delete(old.id);
+            await db.projectItems.where('projectId').equals(old.id).delete();
+          }
+        }
+
+        const toPut = projects.filter((p) => !pendingProjectIds.has(p.id));
+        if (toPut.length > 0) {
+          await db.projects.bulkPut(toPut);
+        }
+      });
+
+      this.emit({
+        projectsAccessError: null,
+        projectsErrorMessage: null,
+        lastCheckedAt: Date.now(),
+      });
 
       if (options.syncItems !== false) {
         const targets = projects.filter((p) => !p.closed).slice(0, 10);
@@ -3170,51 +3604,140 @@ class SyncEngine {
     this.projectItemsInFlight.add(projectId);
     try {
       const actorId = settings.viewer?.id ?? null;
-      const { items, issueStubs, totalCount, complete, partialErrors } =
+      const { items, issueStubs, projectMeta, totalCount, complete, partialErrors } =
         await githubGraphql.fetchProjectItems(projectId, token);
-      const pendingItemIds = new Set(
-        (await db.mutations.filter((m) => m.entityType === 'project_item').toArray()).map((m) => m.entityKey)
+      const activeMuts = (await db.mutations.toArray()).filter(
+        (m) => m.status === 'pending' || m.status === 'syncing'
       );
+      const pendingItemIds = new Set(
+        activeMuts.filter((m) => m.entityType === 'project_item').map((m) => m.entityKey)
+      );
+      const pendingProjectEdit = activeMuts.some(
+        (m) => m.entityType === 'project' && m.entityKey === projectId
+      );
+      const activeIssueMutKeys = new Set(
+        activeMuts.filter((m) => m.entityType === 'issue').map((m) => m.entityKey)
+      );
+
+      let anyChanged = false;
+      const changedIssueIds: string[] = [];
 
       await db.transaction('rw', [db.projectItems, db.issues, db.projects, db.settings], async () => {
         const curSettings = await db.settings.get('singleton');
         if (actorId !== null && (curSettings?.viewer?.id ?? null) !== actorId) return;
 
-        // Only prune absent project memberships on a COMPLETE, error-free scan!
+        // Only prune absent project memberships on a COMPLETE, error-free scan
         if (complete && !partialErrors) {
           const existingItems = await db.projectItems.where('projectId').equals(projectId).toArray();
           const freshIds = new Set(items.map((i) => i.id));
           for (const old of existingItems) {
             if (!freshIds.has(old.id) && !old.id.startsWith('temp-pvti') && !pendingItemIds.has(old.id)) {
               await db.projectItems.delete(old.id);
+              anyChanged = true;
             }
           }
         }
-        const toPutItems = items.filter((i) => !pendingItemIds.has(i.id));
+        const toPutItems: GitHubProjectItem[] = [];
+        for (const item of items) {
+          if (pendingItemIds.has(item.id)) continue;
+          const prev = await db.projectItems.get(item.id);
+          if (
+            !prev ||
+            prev.updatedAt !== item.updatedAt ||
+            prev.statusOptionId !== item.statusOptionId ||
+            prev.priorityOptionId !== item.priorityOptionId ||
+            prev.targetDate !== item.targetDate ||
+            prev.startDate !== item.startDate
+          ) {
+            toPutItems.push(item);
+            anyChanged = true;
+          }
+        }
         if (toPutItems.length > 0) {
           await db.projectItems.bulkPut(toPutItems);
         }
 
+        // Reconcile fetched issueStubs into db.issues (updating cross-repo & non-hot issues too!)
         for (const stub of issueStubs) {
           const existingIssue = await db.issues.get(stub.id);
           if (!existingIssue) {
             await db.issues.put(stub);
-          } else if (!existingIssue.nodeId && stub.nodeId) {
-            await db.issues.update(existingIssue.id, { nodeId: stub.nodeId });
+            anyChanged = true;
+            changedIssueIds.push(stub.id);
+          } else if (activeIssueMutKeys.has(stub.id)) {
+            if (!existingIssue.nodeId && stub.nodeId) {
+              await db.issues.update(existingIssue.id, { nodeId: stub.nodeId });
+            }
+          } else if (!existingIssue.serverUpdatedAt || stub.updated_at >= existingIssue.serverUpdatedAt) {
+            const merged: GitHubIssue = {
+              ...existingIssue,
+              nodeId: stub.nodeId ?? existingIssue.nodeId,
+              title: stub.title,
+              body: stub.body,
+              state: stub.state,
+              state_reason: stub.state_reason,
+              locked: stub.locked,
+              assignees: stub.assignees,
+              labels: stub.labels,
+              milestoneNumber: stub.milestoneNumber,
+              commentsCount: stub.commentsCount,
+              updated_at: stub.updated_at,
+              closed_at: stub.closed_at,
+              serverUpdatedAt: stub.updated_at,
+              syncStatus: 'synced',
+            };
+            if (!issuesSemanticallyEqual(existingIssue, merged)) {
+              await db.issues.put(merged);
+              anyChanged = true;
+              changedIssueIds.push(stub.id);
+            }
           }
         }
 
-        await db.projects.update(projectId, {
+        const projectPatch: Partial<GitHubProject> = {
           totalItemsCount: totalCount,
           lastSyncedAt: new Date().toISOString(),
-        });
+        };
+        if (projectMeta && !pendingProjectEdit) {
+          const prevProj = await db.projects.get(projectId);
+          if (
+            prevProj &&
+            (prevProj.title !== projectMeta.title ||
+              prevProj.shortDescription !== projectMeta.shortDescription ||
+              prevProj.readme !== projectMeta.readme ||
+              prevProj.closed !== projectMeta.closed ||
+              prevProj.updatedAt !== projectMeta.updatedAt)
+          ) {
+            anyChanged = true;
+          }
+          Object.assign(projectPatch, projectMeta);
+        }
+        await db.projects.update(projectId, projectPatch);
       });
+
+      this.emit({ lastCheckedAt: Date.now() });
+      if (anyChanged) {
+        this.emitRemoteUpdate(
+          changedIssueIds.length > 0 ? changedIssueIds : [`project:${projectId}`]
+        );
+      }
     } catch (err) {
       if (err instanceof GitHubGraphqlError && err.code === 'RATE_LIMITED') {
         this.emit({ pausedUntil: requestGovernor.getPausedUntil('graphql') });
       }
     } finally {
       this.projectItemsInFlight.delete(projectId);
+    }
+  }
+
+  /**
+   * Poll comments/timeline (via 0-cost ETag checks) for the most recently updated issues
+   * in an open Milestone or Project when the user is viewing its Activity tab.
+   */
+  async pollActivityForIssues(issueIds: string[], options: { force?: boolean } = {}): Promise<void> {
+    const targets = issueIds.slice(0, 6);
+    for (const id of targets) {
+      await this.prefetchIssueDetails(id, Boolean(options.force));
     }
   }
 
@@ -3313,12 +3836,14 @@ class SyncEngine {
         .catch(() => null);
 
       if (tlRes && !tlRes.notModified) {
+        this.lastTimelinePageFull.set(issueId, tlRes.lastPageCount >= 100);
         await reconcileIssueActivityTransactional({
           repoFullName: repo.fullName,
           issueKey: issueId,
           issueNumber: issue.number,
           actorId,
           rawTimeline: tlRes.events,
+          commentsComplete: tlRes.complete,
           cacheEntries: [
             {
               key: tlCacheKey,
@@ -3382,215 +3907,342 @@ class SyncEngine {
 
   private async runSchedulerTick(): Promise<void> {
     if (!this.bgRunning) return;
-    const settings = await getSettings();
-    const liveEnabled = settings.livePollingEnabled !== false;
-    const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
-    const merged = this.coordinator?.getMergedInterests() ?? {
-      anyVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
-      hotRepos: [],
-      openIssueIds: [],
-      openProjectIds: [],
-      latestInputAt: this.lastUserInputAt,
-    };
+    let nextScheduled = false;
+    try {
+      const settings = await getSettings();
+      const liveEnabled = settings.livePollingEnabled !== false;
+      const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      const merged = this.coordinator?.getMergedInterests() ?? {
+        anyVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        hotRepos: this.localInterest.activeRepo !== 'all' ? [this.localInterest.activeRepo] : [],
+        activeOrgs: this.localInterest.activeOrg !== 'all' ? [this.localInterest.activeOrg] : [],
+        openIssueIds: this.localInterest.openIssueId ? [this.localInterest.openIssueId] : [],
+        openProjectIds: this.localInterest.openProjectId ? [this.localInterest.openProjectId] : [],
+        openMilestoneIds: this.localInterest.openMilestoneId
+          ? [this.localInterest.openMilestoneId]
+          : [],
+        viewingMilestones:
+          this.localInterest.activeView === 'milestones' ||
+          this.localInterest.activeView === 'milestone_detail',
+        viewingLabels: this.localInterest.activeView === 'labels',
+        viewingProjects: this.localInterest.activeView === 'projects',
+        viewingInbox: this.localInterest.activeView === 'inbox',
+        viewingMilestoneActivityIds:
+          this.localInterest.openMilestoneId &&
+          this.localInterest.activityTabOpen &&
+          this.localInterest.activeView === 'milestone_detail'
+            ? [this.localInterest.openMilestoneId]
+            : [],
+        viewingProjectActivityIds:
+          this.localInterest.openProjectId &&
+          this.localInterest.activityTabOpen &&
+          this.localInterest.activeView === 'project_detail'
+            ? [this.localInterest.openProjectId]
+            : [],
+        latestInputAt: this.lastUserInputAt,
+        latestLocalWriteAt: this.lastLocalWriteAt,
+      };
 
-    const now = Date.now();
-    const mode = computeSyncMode({
-      online,
-      offlineMode: settings.offlineMode,
-      anyVisible: merged.anyVisible,
-      lastInputAt: Math.max(this.lastUserInputAt, merged.latestInputAt),
-      lastRemoteChangeAt: this.state.lastRemoteChangeAt,
-      lastLocalWriteAt: this.lastLocalWriteAt,
-      burstBudgetExhausted: this.burstCap.isExhausted(now),
-      now,
-    });
-    this.burstCap.onModeObserved(mode, now);
-
-    const pausedCore = requestGovernor.getPausedUntil('core', now);
-    const pausedGql = requestGovernor.getPausedUntil('graphql', now);
-    const pausedUntil = pausedCore || pausedGql ? Math.max(pausedCore ?? 0, pausedGql ?? 0) : null;
-
-    if (
-      mode !== this.state.mode ||
-      pausedUntil !== this.state.pausedUntil ||
-      liveEnabled !== this.state.livePollingEnabled
-    ) {
-      this.emit({ mode, pausedUntil, livePollingEnabled: liveEnabled });
-    }
-
-    // Respect user opt-out: do not run background polling jobs when disabled
-    if (!liveEnabled) {
-      return;
-    }
-
-    // Followers do not run polling jobs; they wait passively for leader handoff or Dexie updates
-    if (!this.coordinator?.isLeader()) {
-      this.rescheduleSoon(5_000);
-      return;
-    }
-
-    if (mode === 'offline' || mode === 'hidden') {
-      return; // Re-awakened by visibilitychange / online / interest events
-    }
-
-    const token = await ensureFreshToken(settings.githubToken);
-    if (!token) {
-      // Signed-out sessions (60/hr): do not run aggressive background polling
-      this.rescheduleSoon(60_000);
-      return;
-    }
-
-    const repos = await db.repos.filter((r) => !r.isDemo).toArray();
-    if (repos.length === 0) {
-      this.rescheduleSoon(15_000);
-      return;
-    }
-
-    const hotRepoSet = new Set(merged.hotRepos);
-    if (hotRepoSet.size === 0 && repos.length > 0) {
-      hotRepoSet.add(repos[0].fullName);
-    }
-
-    const stretchCore = requestGovernor.getStretchFactor('core', now);
-    const stretchGql = requestGovernor.getStretchFactor('graphql', now);
-    const floorCore = requestGovernor.getPollIntervalFloorMs('core');
-
-    const scheduleJob = (key: string, kind: PollJobKind, resource: 'core' | 'graphql') => {
-      const nextMs = computeNextIntervalMs(kind, mode, {
-        stretchFactor: resource === 'core' ? stretchCore : stretchGql,
-        pollIntervalFloorMs: resource === 'core' ? floorCore : 0,
+      const now = Date.now();
+      const mode = computeSyncMode({
+        online,
+        offlineMode: settings.offlineMode,
+        anyVisible: merged.anyVisible,
+        lastInputAt: Math.max(this.lastUserInputAt, merged.latestInputAt),
+        lastRemoteChangeAt: this.state.lastRemoteChangeAt,
+        lastLocalWriteAt: Math.max(this.lastLocalWriteAt, merged.latestLocalWriteAt),
+        burstBudgetExhausted: this.burstCap.isExhausted(now),
+        now,
       });
-      if (nextMs !== null) {
-        this.jobNextDue.set(key, Date.now() + nextMs);
+      this.burstCap.onModeObserved(mode, now);
+
+      const pausedCore = requestGovernor.getPausedUntil('core', now);
+      const pausedGql = requestGovernor.getPausedUntil('graphql', now);
+      const pausedUntil = pausedCore || pausedGql ? Math.max(pausedCore ?? 0, pausedGql ?? 0) : null;
+
+      if (
+        mode !== this.state.mode ||
+        pausedUntil !== this.state.pausedUntil ||
+        liveEnabled !== this.state.livePollingEnabled
+      ) {
+        this.emit({ mode, pausedUntil, livePollingEnabled: liveEnabled });
       }
-    };
 
-    // Build due jobs in priority order
-    const jobs: { key: string; kind: PollJobKind; resource: 'core' | 'graphql'; run: () => Promise<void> }[] = [];
+      // Respect user opt-out: do not run background polling jobs when disabled
+      if (!liveEnabled) {
+        nextScheduled = true;
+        return;
+      }
 
-    for (const issueId of merged.openIssueIds) {
-      const k = `open_issue:${issueId}`;
-      jobs.push({
-        key: k,
-        kind: 'open_issue',
-        resource: 'core',
-        run: async () => {
-          await this.pollOpenIssue(issueId, { signal: this.bgAbortController?.signal });
-        },
-      });
-      const subK = `open_issue_subissues:${issueId}`;
-      jobs.push({
-        key: subK,
-        kind: 'open_issue_subissues',
-        resource: 'core',
-        run: async () => {
-          await this.prefetchSubIssues(issueId, false);
-        },
-      });
-    }
+      // Followers do not run polling jobs; they wait passively for leader handoff or Dexie updates
+      if (!this.coordinator?.isLeader()) {
+        this.rescheduleSoon(5_000);
+        nextScheduled = true;
+        return;
+      }
 
-    for (const fullName of hotRepoSet) {
-      const k = `hot_repo:${fullName}`;
-      jobs.push({
-        key: k,
-        kind: 'hot_repo',
-        resource: 'core',
-        run: async () => {
-          await this.pollRepoHead(fullName, {
-            background: true,
-            signal: this.bgAbortController?.signal,
-          });
-        },
-      });
-    }
+      if (mode === 'offline' || mode === 'hidden' || mode === 'sleeping') {
+        nextScheduled = true;
+        return; // Re-awakened by visibilitychange / online / user activity / peer interest events
+      }
 
-    for (const projectId of merged.openProjectIds) {
-      const k = `open_project:${projectId}`;
+      const token = await ensureFreshToken(settings.githubToken);
+      if (!token) {
+        // Signed-out sessions (60/hr): do not run aggressive background polling
+        this.rescheduleSoon(60_000);
+        nextScheduled = true;
+        return;
+      }
+
+      const repos = await db.repos.filter((r) => !r.isDemo).toArray();
+      if (repos.length === 0) {
+        this.rescheduleSoon(15_000);
+        nextScheduled = true;
+        return;
+      }
+
+      // Scope default hot repo to activeOrg if set (rather than blindly picking repos[0] from another org)
+      const hotRepoSet = new Set(merged.hotRepos);
+      if (hotRepoSet.size === 0 && repos.length > 0) {
+        const orgSet = new Set(merged.activeOrgs.map((o) => o.toLowerCase()));
+        const scopedRepos =
+          orgSet.size > 0 ? repos.filter((r) => orgSet.has(r.owner.toLowerCase())) : repos;
+        const primary = scopedRepos[0] ?? repos[0];
+        if (primary) hotRepoSet.add(primary.fullName);
+      }
+
+      const stretchCore = requestGovernor.getStretchFactor('core', now);
+      const stretchGql = requestGovernor.getStretchFactor('graphql', now);
+      const floorCore = requestGovernor.getPollIntervalFloorMs('core');
+
+      const scheduleJob = (key: string, kind: PollJobKind, resource: 'core' | 'graphql') => {
+        const nextMs = computeNextIntervalMs(kind, mode, {
+          stretchFactor: resource === 'core' ? stretchCore : stretchGql,
+          pollIntervalFloorMs: resource === 'core' ? floorCore : 0,
+        });
+        if (nextMs !== null) {
+          this.jobNextDue.set(key, Date.now() + nextMs);
+        }
+      };
+
+      // Build due jobs in priority order
+      const jobs: {
+        key: string;
+        kind: PollJobKind;
+        resource: 'core' | 'graphql';
+        conditional: boolean;
+        run: () => Promise<void>;
+      }[] = [];
+
+      for (const issueId of merged.openIssueIds) {
+        jobs.push({
+          key: `open_issue:${issueId}`,
+          kind: 'open_issue',
+          resource: 'core',
+          conditional: true,
+          run: async () => {
+            await this.pollOpenIssue(issueId, { signal: this.bgAbortController?.signal });
+          },
+        });
+        jobs.push({
+          key: `open_issue_subissues:${issueId}`,
+          kind: 'open_issue_subissues',
+          resource: 'core',
+          conditional: true,
+          run: async () => {
+            await this.prefetchSubIssues(issueId, false);
+          },
+        });
+      }
+
+      for (const fullName of hotRepoSet) {
+        jobs.push({
+          key: `hot_repo:${fullName}`,
+          kind: 'hot_repo',
+          resource: 'core',
+          conditional: true,
+          run: async () => {
+            await this.pollRepoHead(fullName, {
+              background: true,
+              signal: this.bgAbortController?.signal,
+            });
+          },
+        });
+      }
+
+      for (const projectId of merged.openProjectIds) {
+        jobs.push({
+          key: `open_project:${projectId}`,
+          kind: 'open_project',
+          resource: 'graphql',
+          conditional: false,
+          run: async () => {
+            if (requestGovernor.canRunBackgroundPoll('graphql', true)) {
+              await this.syncProjectItems(projectId);
+            }
+          },
+        });
+      }
+
+      // View-aware fast metadata polling (0-cost ETag 304) while sitting on Milestones / Labels
+      if (merged.viewingMilestones || merged.viewingLabels) {
+        const targetRepos = hotRepoSet.size > 0 ? Array.from(hotRepoSet) : repos.map((r) => r.fullName);
+        jobs.push({
+          key: 'active_metadata',
+          kind: 'active_metadata',
+          resource: 'core',
+          conditional: true,
+          run: async () => {
+            for (const fullName of targetRepos.slice(0, 8)) {
+              await this.syncRepoMetadata(fullName, { background: true });
+            }
+          },
+        });
+      }
+
+      // View-aware Projects list polling while sitting on ProjectsView
+      if (merged.viewingProjects) {
+        jobs.push({
+          key: 'projects_list',
+          kind: 'projects_list',
+          resource: 'graphql',
+          conditional: false,
+          run: async () => {
+            if (requestGovernor.canRunBackgroundPoll('graphql', true)) {
+              await this.syncProjects({ syncItems: true });
+            }
+          },
+        });
+      }
+
+      // View-aware Activity tab polling on MilestoneDetailView & ProjectDetailView
+      for (const msId of merged.viewingMilestoneActivityIds) {
+        jobs.push({
+          key: `open_milestone_activity:${msId}`,
+          kind: 'open_milestone_activity',
+          resource: 'core',
+          conditional: true,
+          run: async () => {
+            const hashIdx = msId.lastIndexOf('#');
+            if (hashIdx <= 0) return;
+            const repoFullName = msId.slice(0, hashIdx);
+            const msNum = Number(msId.slice(hashIdx + 1));
+            const msIssues = (
+              await db.issues
+                .where('repoFullName')
+                .equals(repoFullName)
+                .filter((i) => i.milestoneNumber === msNum && i.number > 0)
+                .toArray()
+            ).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+            await this.pollActivityForIssues(msIssues.map((i) => i.id));
+          },
+        });
+      }
+
+      for (const projectId of merged.viewingProjectActivityIds) {
+        jobs.push({
+          key: `open_project_activity:${projectId}`,
+          kind: 'open_milestone_activity',
+          resource: 'core',
+          conditional: true,
+          run: async () => {
+            const pItems = await db.projectItems.where('projectId').equals(projectId).toArray();
+            const keys = pItems.map((pi) => pi.issueKey);
+            const issues = (await db.issues.bulkGet(keys))
+              .filter((i): i is GitHubIssue => Boolean(i && i.number > 0))
+              .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+            await this.pollActivityForIssues(issues.map((i) => i.id));
+          },
+        });
+      }
+
+      if (repos.length > hotRepoSet.size || merged.viewingInbox) {
+        jobs.push({
+          key: 'bg_repos_heartbeat',
+          kind: 'bg_repos_heartbeat',
+          resource: 'graphql',
+          conditional: false,
+          run: async () => {
+            await this.pollBackgroundReposHeartbeat(
+              merged.viewingInbox ? new Set() : hotRepoSet,
+              this.bgAbortController?.signal
+            );
+          },
+        });
+      }
+
+      for (const r of repos) {
+        jobs.push({
+          key: `labels_milestones:${r.fullName}`,
+          kind: 'labels_milestones',
+          resource: 'core',
+          conditional: true,
+          run: async () => {
+            await this.syncRepoMetadata(r.fullName);
+          },
+        });
+      }
+
       jobs.push({
-        key: k,
-        kind: 'open_project',
+        key: 'projects_discovery',
+        kind: 'projects_discovery',
         resource: 'graphql',
+        conditional: false,
         run: async () => {
           if (requestGovernor.canRunBackgroundPoll('graphql', true)) {
-            await this.syncProjectItems(projectId);
+            await this.syncProjects({ syncItems: false });
           }
         },
       });
-    }
 
-    if (repos.length > hotRepoSet.size) {
-      jobs.push({
-        key: 'bg_repos_heartbeat',
-        kind: 'bg_repos_heartbeat',
-        resource: 'graphql',
-        run: async () => {
-          await this.pollBackgroundReposHeartbeat(hotRepoSet, this.bgAbortController?.signal);
-        },
-      });
-    }
-
-    for (const r of repos) {
-      jobs.push({
-        key: `labels_milestones:${r.fullName}`,
-        kind: 'labels_milestones',
-        resource: 'core',
-        run: async () => {
-          await this.syncRepoMetadata(r.fullName);
-        },
-      });
-    }
-
-    jobs.push({
-      key: 'projects_discovery',
-      kind: 'projects_discovery',
-      resource: 'graphql',
-      run: async () => {
-        if (requestGovernor.canRunBackgroundPoll('graphql', true)) {
-          await this.syncProjects({ syncItems: false });
+      // Seed initial due times for newly observed jobs (with stagger)
+      for (const job of jobs) {
+        if (!this.jobNextDue.has(job.key)) {
+          const initialDelay =
+            job.kind === 'projects_discovery'
+              ? 120_000
+              : job.kind === 'labels_milestones'
+                ? 15_000
+                : job.kind === 'open_issue_subissues'
+                  ? 30_000
+                  : 1_500;
+          this.jobNextDue.set(job.key, now + initialDelay);
         }
-      },
-    });
-
-    // Seed initial due times for newly observed jobs (with stagger)
-    for (const job of jobs) {
-      if (!this.jobNextDue.has(job.key)) {
-        const initialDelay =
-          job.kind === 'projects_discovery'
-            ? 120_000
-            : job.kind === 'labels_milestones'
-              ? 15_000
-              : job.kind === 'open_issue_subissues'
-                ? 30_000
-                : 1_500;
-        this.jobNextDue.set(job.key, now + initialDelay);
       }
-    }
 
-    // Execute up to 2 due jobs per turn so UI & governor stay smooth
-    let executed = 0;
-    for (const job of jobs) {
-      if (executed >= 2 || !this.bgRunning) break;
-      const due = this.jobNextDue.get(job.key) ?? 0;
-      if (due <= Date.now()) {
-        if (!requestGovernor.canRunBackgroundPoll(job.resource, true)) {
+      // Execute up to 2 due jobs per turn so UI & governor stay smooth
+      let executed = 0;
+      for (const job of jobs) {
+        if (executed >= 2 || !this.bgRunning) break;
+        const due = this.jobNextDue.get(job.key) ?? 0;
+        if (due <= Date.now()) {
+          if (!requestGovernor.canRunBackgroundPoll(job.resource, true, Date.now(), job.conditional)) {
+            scheduleJob(job.key, job.kind, job.resource);
+            continue;
+          }
           scheduleJob(job.key, job.kind, job.resource);
-          continue;
+          executed += 1;
+          await job.run().catch(() => {});
         }
-        scheduleJob(job.key, job.kind, job.resource);
-        executed += 1;
-        await job.run();
+      }
+
+      // Compute exact delay until the next earliest job
+      const afterNow = Date.now();
+      let earliest = afterNow + 15_000;
+      for (const job of jobs) {
+        const due = this.jobNextDue.get(job.key);
+        if (due !== undefined && due < earliest) earliest = due;
+      }
+      const nextDelay = Math.max(1_000, Math.min(60_000, earliest - afterNow));
+      this.rescheduleSoon(nextDelay);
+      nextScheduled = true;
+    } catch {
+      // Never let an unexpected error permanently kill the polling scheduler
+    } finally {
+      if (this.bgRunning && !nextScheduled) {
+        this.rescheduleSoon(10_000);
       }
     }
-
-    // Compute exact delay until the next earliest job
-    const afterNow = Date.now();
-    let earliest = afterNow + 15_000;
-    for (const job of jobs) {
-      const due = this.jobNextDue.get(job.key);
-      if (due !== undefined && due < earliest) earliest = due;
-    }
-    const nextDelay = Math.max(1_000, Math.min(60_000, earliest - afterNow));
-    this.rescheduleSoon(nextDelay);
   }
 
   startBackgroundSync(): () => void {
@@ -3604,6 +4256,12 @@ class SyncEngine {
     });
 
     this.coordinator = new SyncCoordinator({
+      initialInterest: {
+        ...this.localInterest,
+        visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+        lastInputAt: this.lastUserInputAt,
+        lastLocalWriteAt: this.lastLocalWriteAt,
+      },
       onLeaderChange: (isLeader) => {
         this.emit({ isLeader });
         if (isLeader) {
@@ -3616,17 +4274,44 @@ class SyncEngine {
           this.emit({ pausedUntil: msg.until });
         } else if (msg.t === 'beat') {
           if (!this.coordinator?.isLeader()) {
-            this.emit({ mode: msg.mode, pausedUntil: msg.pausedUntil });
+            this.emit({
+              mode: msg.mode,
+              pausedUntil: msg.pausedUntil,
+              lastCheckedAt: msg.lastCheckedAt || this.state.lastCheckedAt,
+            });
+          }
+        } else if (msg.t === 'remote_update') {
+          if (!this.coordinator?.isLeader()) {
+            this.emit({ lastRemoteChangeAt: msg.at });
+            for (const l of this.remoteUpdateListeners) {
+              l({ issueIds: msg.issueIds, commentIds: msg.commentIds });
+            }
+          }
+        } else if (msg.t === 'interest' && this.coordinator?.isLeader()) {
+          // Wake leader immediately if it was sleeping/hidden and a peer tab became active
+          if (
+            msg.interest.visible &&
+            (this.state.mode === 'sleeping' || this.state.mode === 'hidden' || this.state.mode === 'slow') &&
+            this.state.livePollingEnabled
+          ) {
+            this.rescheduleSoon(250);
           }
         } else if (msg.t === 'poke' && this.coordinator?.isLeader()) {
           if (msg.target === 'outbox') {
             void this.flushMutations();
           } else if (msg.target === 'issue' && msg.key) {
             this.makeJobDueNow(`open_issue:${msg.key}`);
+            this.makeJobDueNow(`open_issue_subissues:${msg.key}`);
           } else if (msg.target === 'project' && msg.key) {
             this.makeJobDueNow(`open_project:${msg.key}`);
+          } else if (msg.target === 'metadata') {
+            this.makeJobDueNow('active_metadata');
+          } else if (msg.target === 'projects_list') {
+            this.makeJobDueNow('projects_list');
+          } else if (msg.target === 'hot' && msg.key && msg.key !== 'all') {
+            this.makeJobDueNow(`hot_repo:${msg.key}`);
           } else {
-            this.rescheduleSoon(300);
+            this.rescheduleSoon(250);
           }
         } else if (msg.t === 'remap') {
           if (msg.kind === 'issue') {
@@ -3639,6 +4324,7 @@ class SyncEngine {
       getStatusForBeat: () => ({
         mode: this.state.mode,
         pausedUntil: this.state.pausedUntil,
+        lastCheckedAt: this.state.lastCheckedAt,
       }),
     });
 
@@ -3649,7 +4335,7 @@ class SyncEngine {
       this.focusDebounceTimer = setTimeout(() => {
         this.focusDebounceTimer = null;
         this.lastUserInputAt = Date.now();
-        this.coordinator?.updateLocalInterest({
+        this.patchLocalInterest({
           visible: document.visibilityState === 'visible',
           lastInputAt: this.lastUserInputAt,
         });
@@ -3659,19 +4345,29 @@ class SyncEngine {
             if (s.livePollingEnabled === false) return;
             // Make foreground jobs due immediately instead of slamming syncAllRepos()
             for (const key of this.jobNextDue.keys()) {
-              if (key.startsWith('open_issue:') || key.startsWith('hot_repo:')) {
+              if (
+                key.startsWith('open_issue:') ||
+                key.startsWith('hot_repo:') ||
+                key.startsWith('open_project:') ||
+                key === 'bg_repos_heartbeat' ||
+                key === 'active_metadata' ||
+                key === 'projects_list'
+              ) {
                 this.jobNextDue.set(key, 0);
               }
             }
             this.rescheduleSoon(200);
           });
+          if (this.coordinator && !this.coordinator.isLeader()) {
+            this.coordinator.post({ t: 'poke', target: 'wake' });
+          }
         }
       }, 1_500);
     };
 
     const onVisibility = () => {
       const visible = document.visibilityState === 'visible';
-      this.coordinator?.updateLocalInterest({ visible });
+      this.patchLocalInterest({ visible });
       if (visible) {
         triggerDebouncedWake();
       } else {
@@ -3682,11 +4378,17 @@ class SyncEngine {
     const onFocus = () => triggerDebouncedWake();
     const onUserInput = () => this.notifyUserActivity();
 
-    window.addEventListener('online', onOnline);
-    window.addEventListener('focus', onFocus);
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pointerdown', onUserInput, { passive: true });
-    window.addEventListener('keydown', onUserInput, { passive: true });
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', onOnline);
+      window.addEventListener('focus', onFocus);
+      window.addEventListener('pointerdown', onUserInput, { passive: true });
+      window.addEventListener('keydown', onUserInput, { passive: true });
+      window.addEventListener('wheel', onUserInput, { passive: true });
+      window.addEventListener('scroll', onUserInput, { passive: true, capture: true });
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
 
     this.rescheduleSoon(1_000);
 
@@ -3709,11 +4411,17 @@ class SyncEngine {
       unsubPause();
       stopCoord();
       this.coordinator = null;
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('focus', onFocus);
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pointerdown', onUserInput);
-      window.removeEventListener('keydown', onUserInput);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('focus', onFocus);
+        window.removeEventListener('pointerdown', onUserInput);
+        window.removeEventListener('keydown', onUserInput);
+        window.removeEventListener('wheel', onUserInput);
+        window.removeEventListener('scroll', onUserInput, { capture: true });
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
     };
   }
 }

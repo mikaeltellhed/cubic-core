@@ -299,7 +299,9 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
                 ? Math.round((Number(rawSummary.completed || 0) / Number(rawSummary.total)) * 100)
                 : 0,
         }
-      : existing?.subIssuesSummary;
+      : 'sub_issues_summary' in raw
+        ? undefined
+        : existing?.subIssuesSummary;
 
   return {
     id: `${repoFullName}#${raw.number}`,
@@ -825,18 +827,21 @@ export const githubApi = {
     repo: string,
     number: number,
     token: string,
-    options: { etag?: string; page?: number; maxPages?: number; signal?: AbortSignal } = {}
+    options: { etag?: string; page?: number; since?: string; maxPages?: number; signal?: AbortSignal } = {}
   ): Promise<{
     url: string;
     comments: Record<string, unknown>[];
     notModified: boolean;
     etag?: string;
     lastPage: number;
+    lastPageCount: number;
     complete: boolean;
     startedAt: number;
   }> {
     const startPage = options.page ?? 1;
-    const url = `${API_BASE}/repos/${owner}/${repo}/issues/${number}/comments?per_page=100&page=${startPage}`;
+    const params = new URLSearchParams({ per_page: '100', page: String(startPage) });
+    if (options.since) params.set('since', options.since);
+    const url = `${API_BASE}/repos/${owner}/${repo}/issues/${number}/comments?${params.toString()}`;
     const first = await ghRequest<Record<string, unknown>[]>(url, token, {
       etag: options.etag,
       signal: options.signal,
@@ -848,14 +853,18 @@ export const githubApi = {
         notModified: true,
         etag: first.etag,
         lastPage: extractPageNumberFromUrl(first.linkLast) ?? startPage,
-        complete: !first.linkNext,
+        lastPageCount: 0,
+        complete: !first.linkNext && !options.since,
         startedAt: first.startedAt,
       };
     }
 
-    const all = [...(first.data ?? [])];
+    const firstItems = first.data ?? [];
+    const all = [...firstItems];
     let nextUrl = first.linkNext;
-    let lastPage = extractPageNumberFromUrl(first.linkLast) ?? startPage;
+    let lastPage = startPage;
+    let lastPageEtag = first.etag;
+    let lastPageCount = firstItems.length;
     let pagesFetched = 1;
     const maxPages = options.maxPages ?? 5;
 
@@ -863,9 +872,13 @@ export const githubApi = {
       const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token, {
         signal: options.signal,
       });
-      if (next.data) all.push(...next.data);
+      const pageItems = next.data ?? [];
+      all.push(...pageItems);
       const nextNum = extractPageNumberFromUrl(nextUrl);
-      if (nextNum && nextNum > lastPage) lastPage = nextNum;
+      if (nextNum) lastPage = nextNum;
+      else lastPage += 1;
+      lastPageEtag = next.etag;
+      lastPageCount = pageItems.length;
       nextUrl = next.linkNext;
       pagesFetched += 1;
     }
@@ -874,9 +887,10 @@ export const githubApi = {
       url,
       comments: all,
       notModified: false,
-      etag: first.etag,
+      etag: lastPageEtag,
       lastPage,
-      complete: !nextUrl && startPage === 1,
+      lastPageCount,
+      complete: !nextUrl && startPage === 1 && !options.since,
       startedAt: first.startedAt,
     };
   },
@@ -939,7 +953,9 @@ export const githubApi = {
     notModified: boolean;
     etag?: string;
     lastPage: number;
+    lastPageCount: number;
     hasNext: boolean;
+    complete: boolean;
     startedAt: number;
   }> {
     const startPage = options.page ?? 1;
@@ -955,35 +971,67 @@ export const githubApi = {
         notModified: true,
         etag: first.etag,
         lastPage: extractPageNumberFromUrl(first.linkLast) ?? startPage,
+        lastPageCount: 0,
         hasNext: Boolean(first.linkNext),
+        complete: false,
         startedAt: first.startedAt,
       };
     }
 
-    const all = [...(first.data ?? [])];
+    const firstItems = first.data ?? [];
+    const all = [...firstItems];
     let nextUrl = first.linkNext;
-    let lastPage = extractPageNumberFromUrl(first.linkLast) ?? startPage;
+    const totalPagesFromLink = extractPageNumberFromUrl(first.linkLast) ?? startPage;
+    let lastPage = startPage;
+    let lastPageEtag = first.etag;
+    let lastPageCount = firstItems.length;
     let pagesFetched = 1;
     const maxPages = options.maxPages ?? 4;
+    let skippedMiddlePages = false;
 
-    while (nextUrl && pagesFetched < maxPages) {
-      const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token, {
-        signal: options.signal,
-      });
-      if (next.data) all.push(...next.data);
-      const nextNum = extractPageNumberFromUrl(nextUrl);
-      if (nextNum && nextNum > lastPage) lastPage = nextNum;
-      nextUrl = next.linkNext;
-      pagesFetched += 1;
+    // If an issue has more timeline pages than maxPages, jump to the tail pages so newest comments are NEVER missed!
+    if (startPage === 1 && totalPagesFromLink > maxPages) {
+      skippedMiddlePages = true;
+      const tailStart = Math.max(2, totalPagesFromLink - (maxPages - 2));
+      for (let p = tailStart; p <= totalPagesFromLink; p++) {
+        const tailUrl = `${API_BASE}/repos/${owner}/${repo}/issues/${number}/timeline?per_page=100&page=${p}`;
+        const tailRes = await ghRequest<Record<string, unknown>[]>(tailUrl, token, {
+          signal: options.signal,
+        });
+        const pageItems = tailRes.data ?? [];
+        all.push(...pageItems);
+        lastPage = p;
+        lastPageEtag = tailRes.etag;
+        lastPageCount = pageItems.length;
+        nextUrl = tailRes.linkNext;
+        pagesFetched += 1;
+      }
+    } else {
+      while (nextUrl && pagesFetched < maxPages) {
+        const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token, {
+          signal: options.signal,
+        });
+        const pageItems = next.data ?? [];
+        all.push(...pageItems);
+        const nextNum = extractPageNumberFromUrl(nextUrl);
+        if (nextNum) lastPage = nextNum;
+        else lastPage += 1;
+        lastPageEtag = next.etag;
+        lastPageCount = pageItems.length;
+        nextUrl = next.linkNext;
+        pagesFetched += 1;
+      }
     }
 
     return {
       url,
       events: all,
       notModified: false,
-      etag: first.etag,
+      etag: lastPageEtag,
       lastPage,
+      lastPageCount,
       hasNext: Boolean(nextUrl),
+      complete: !nextUrl && startPage === 1 && !skippedMiddlePages,
       startedAt: first.startedAt,
     };
   },
@@ -1060,13 +1108,30 @@ export const githubApi = {
     repo: string,
     token: string,
     etag?: string
-  ): Promise<{ labels: Record<string, unknown>[]; notModified: boolean; etag?: string }> {
+  ): Promise<{ labels: Record<string, unknown>[]; notModified: boolean; etag?: string; complete: boolean }> {
     const res = await ghRequest<Record<string, unknown>[]>(
       `/repos/${owner}/${repo}/labels?per_page=100`,
       token,
       { etag }
     );
-    return { labels: res.data ?? [], notModified: res.notModified, etag: res.etag };
+    if (res.notModified) {
+      return { labels: [], notModified: true, etag: res.etag, complete: true };
+    }
+    const all = [...(res.data ?? [])];
+    let nextUrl = res.linkNext;
+    let pages = 1;
+    while (nextUrl && pages < 10) {
+      const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token);
+      if (next.data) all.push(...next.data);
+      nextUrl = next.linkNext;
+      pages += 1;
+    }
+    return {
+      labels: all,
+      notModified: false,
+      etag: pages === 1 && !nextUrl ? res.etag : undefined,
+      complete: !nextUrl,
+    };
   },
 
   async createLabel(
@@ -1114,13 +1179,30 @@ export const githubApi = {
     repo: string,
     token: string,
     etag?: string
-  ): Promise<{ milestones: Record<string, unknown>[]; notModified: boolean; etag?: string }> {
+  ): Promise<{ milestones: Record<string, unknown>[]; notModified: boolean; etag?: string; complete: boolean }> {
     const res = await ghRequest<Record<string, unknown>[]>(
       `/repos/${owner}/${repo}/milestones?state=all&per_page=100`,
       token,
       { etag }
     );
-    return { milestones: res.data ?? [], notModified: res.notModified, etag: res.etag };
+    if (res.notModified) {
+      return { milestones: [], notModified: true, etag: res.etag, complete: true };
+    }
+    const all = [...(res.data ?? [])];
+    let nextUrl = res.linkNext;
+    let pages = 1;
+    while (nextUrl && pages < 10) {
+      const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token);
+      if (next.data) all.push(...next.data);
+      nextUrl = next.linkNext;
+      pages += 1;
+    }
+    return {
+      milestones: all,
+      notModified: false,
+      etag: pages === 1 && !nextUrl ? res.etag : undefined,
+      complete: !nextUrl,
+    };
   },
 
   async createMilestone(
@@ -1178,16 +1260,29 @@ export const githubApi = {
     repo: string,
     token: string,
     etag?: string
-  ): Promise<{ users: GitHubUser[]; notModified: boolean; etag?: string }> {
+  ): Promise<{ users: GitHubUser[]; notModified: boolean; etag?: string; complete: boolean }> {
     const res = await ghRequest<Record<string, unknown>[]>(
       `/repos/${owner}/${repo}/assignees?per_page=100`,
       token,
       { etag }
     );
+    if (res.notModified) {
+      return { users: [], notModified: true, etag: res.etag, complete: true };
+    }
+    const all = [...(res.data ?? [])];
+    let nextUrl = res.linkNext;
+    let pages = 1;
+    while (nextUrl && pages < 10) {
+      const next = await ghRequest<Record<string, unknown>[]>(nextUrl, token);
+      if (next.data) all.push(...next.data);
+      nextUrl = next.linkNext;
+      pages += 1;
+    }
     return {
-      users: (res.data ?? []).map(mapUser),
-      notModified: res.notModified,
-      etag: res.etag,
+      users: all.map(mapUser),
+      notModified: false,
+      etag: pages === 1 && !nextUrl ? res.etag : undefined,
+      complete: !nextUrl,
     };
   },
 
@@ -1251,7 +1346,7 @@ export const githubApi = {
       url,
       items: all,
       notModified: false,
-      etag: first.etag,
+      etag: pagesFetched === 1 && !nextUrl ? first.etag : undefined,
       complete: !nextUrl,
       startedAt: first.startedAt,
     };

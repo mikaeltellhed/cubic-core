@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCheck, Inbox as InboxIcon, Trash2 } from 'lucide-react';
+import { CheckCheck, Inbox as InboxIcon, RefreshCw, Trash2 } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
@@ -46,6 +46,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
   rateBudgets = [],
   onOpenSyncSettings,
 }) => {
+  const [refreshing, setRefreshing] = useState(false);
+
   // Quietly check all repos via 1-point GraphQL heartbeat when opening Inbox
   useEffect(() => {
     if (livePollingEnabled) {
@@ -56,7 +58,12 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
   const inboxItems = useMemo(() => {
     return issues
-      .filter((i) => !readMap.get(i.id)?.dismissed)
+      .filter((i) => {
+        const rec = readMap.get(i.id);
+        // Re-surface dismissed items when new remote activity arrives after dismissal
+        if (rec?.dismissed && i.updated_at <= rec.lastReadAt) return false;
+        return true;
+      })
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, 40);
   }, [issues, readMap]);
@@ -72,8 +79,15 @@ export const InboxView: React.FC<InboxViewProps> = ({
 
   const handleMarkAllRead = async () => {
     const now = new Date().toISOString();
+    // Mark all currently unread issues in scope so Sidebar badge drops cleanly to 0
+    const unreadTargets = issues.filter((i) => {
+      const rec = readMap.get(i.id);
+      if (rec?.dismissed && i.updated_at <= rec.lastReadAt) return false;
+      return !rec || i.updated_at > rec.lastReadAt;
+    });
+    if (unreadTargets.length === 0) return;
     await db.readState.bulkPut(
-      inboxItems.map((i) => ({
+      unreadTargets.map((i) => ({
         issueKey: i.id,
         lastReadAt: now,
         dismissed: readMap.get(i.id)?.dismissed ?? false,
@@ -99,14 +113,32 @@ export const InboxView: React.FC<InboxViewProps> = ({
             <h1 className="text-[14px] font-semibold text-[var(--text-primary)] tracking-[-0.015em]">Inbox</h1>
             <span className="text-[12px] text-[var(--text-muted)] tabular-nums">{inboxItems.length}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleMarkAllRead()}
-            title="Mark all as read"
-            className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            <CheckCheck className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={async () => {
+                setRefreshing(true);
+                try {
+                  await syncEngine.pollBackgroundReposHeartbeat(new Set());
+                } finally {
+                  setRefreshing(false);
+                }
+              }}
+              title="Refresh inbox"
+              aria-label="Refresh inbox"
+              className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-[var(--accent-fg)]' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleMarkAllRead()}
+              title="Mark all as read"
+              className="w-7 h-7 flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <CheckCheck className="w-4 h-4" />
+            </button>
+          </div>
         </header>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-0.5">

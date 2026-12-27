@@ -137,6 +137,11 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
   const addExistingBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    const unwatch = syncEngine.watchMilestone(milestone.id, activeTab === 'activity');
+    return unwatch;
+  }, [milestone.id, activeTab]);
+
+  useEffect(() => {
     setAssigneeFilter(null);
     setLabelFilter(null);
     setEditingOverview(false);
@@ -189,6 +194,20 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
     () => new Set(milestoneIssues.map((i) => i.id)),
     [milestoneIssues]
   );
+
+  const milestoneIssueKeySignature = useMemo(
+    () => Array.from(milestoneIssueKeys).sort().join(','),
+    [milestoneIssueKeys]
+  );
+
+  // Poll comments & timeline for recent issues when viewing the Milestone Activity tab
+  useEffect(() => {
+    if (activeTab !== 'activity' || milestoneIssues.length === 0) return;
+    const recentIds = [...milestoneIssues]
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+      .map((i) => i.id);
+    void syncEngine.pollActivityForIssues(recentIds);
+  }, [activeTab, milestone.id, milestoneIssueKeySignature]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Activity feed: comments + timeline events + issue openings/closings across milestone issues
   const repoComments = useLiveQuery(

@@ -150,8 +150,16 @@ class RequestGovernor {
   /**
    * Returns true if automatic background polling is permitted for this resource.
    * Stops background polling when paused, secondary budget saturated, or remaining below reserve.
+   * For 0-cost conditional ETag probes (`conditional: true`), allow polling down to a tiny
+   * emergency floor (`remaining > 50`) so teammate/agent updates keep flowing even when an
+   * external agent is actively consuming REST quota.
    */
-  canRunBackgroundPoll(resource: RateResource, authenticated: boolean, now = Date.now()): boolean {
+  canRunBackgroundPoll(
+    resource: RateResource,
+    authenticated: boolean,
+    now = Date.now(),
+    conditional = false
+  ): boolean {
     if (!authenticated) return false;
     if (this.getPausedUntil(resource, now)) return false;
 
@@ -165,11 +173,42 @@ class RequestGovernor {
     // If reset time already passed, budget has refreshed
     if (b.resetAt > 0 && now >= b.resetAt) return true;
 
+    // Stale unauthenticated 60/hr budget should never starve an authenticated session
+    if (b.limit <= 60) return true;
+
+    if (conditional) {
+      const emergencyFloor = Math.min(50, Math.floor(b.limit * 0.05));
+      return b.remaining > emergencyFloor;
+    }
+
     const reserve = Math.max(
       Math.min(MIN_RESERVE_FLOOR, Math.floor(b.limit * 0.5)),
       Math.ceil(b.limit * RESERVE_RATIO)
     );
     return b.remaining > reserve;
+  }
+
+  /** Returns true if non-conditional background polling is throttled by the 25% reserve */
+  isReserveThrottled(resource: RateResource, now = Date.now()): boolean {
+    const b = this.budgets[resource];
+    if (!b || b.limit <= 60) return false;
+    if (b.resetAt > 0 && now >= b.resetAt) return false;
+    const reserve = Math.max(
+      Math.min(MIN_RESERVE_FLOOR, Math.floor(b.limit * 0.5)),
+      Math.ceil(b.limit * RESERVE_RATIO)
+    );
+    return b.remaining <= reserve;
+  }
+
+  /** Clear stale unauthenticated (<=60/hr) budgets after user signs in */
+  clearUnauthenticatedBudgets(): void {
+    for (const res of ['core', 'graphql'] as const) {
+      const cur = this.budgets[res];
+      if (cur && cur.limit <= 60) {
+        this.budgets[res] = null;
+        void db.rateBudgets.delete(res).catch(() => {});
+      }
+    }
   }
 
   /**
@@ -228,7 +267,7 @@ class RequestGovernor {
     const pollIntervalSec =
       pollIntervalRaw !== null && Number.isFinite(Number(pollIntervalRaw))
         ? Number(pollIntervalRaw)
-        : prev?.pollIntervalSec;
+        : undefined;
 
     const clearedStalePrimaryPause =
       remaining > 100 &&

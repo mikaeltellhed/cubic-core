@@ -2,31 +2,69 @@ import { db } from '../../db/database';
 import type { SyncMode } from '../../types/github';
 import type { RateResource } from './governor';
 
+export type ActiveViewKind =
+  | 'issues'
+  | 'inbox'
+  | 'milestones'
+  | 'milestone_detail'
+  | 'labels'
+  | 'projects'
+  | 'project_detail'
+  | 'issue_detail'
+  | 'settings';
+
 export interface TabInterest {
   tabId: string;
   visible: boolean;
   activeRepo: string | 'all';
+  activeOrg: string | 'all';
+  activeView: ActiveViewKind;
   openIssueId: string | null;
   openProjectId: string | null;
+  openMilestoneId: string | null; // `${repoFullName}#${milestoneNumber}`
+  activityTabOpen: boolean;
   lastInputAt: number;
+  lastLocalWriteAt: number;
   updatedAt: number;
 }
 
 export interface MergedInterests {
   anyVisible: boolean;
   hotRepos: string[];
+  activeOrgs: string[];
   openIssueIds: string[];
   openProjectIds: string[];
+  openMilestoneIds: string[];
+  viewingMilestones: boolean;
+  viewingLabels: boolean;
+  viewingProjects: boolean;
+  viewingInbox: boolean;
+  viewingMilestoneActivityIds: string[];
+  viewingProjectActivityIds: string[];
   latestInputAt: number;
+  latestLocalWriteAt: number;
 }
 
 export type SyncChannelMessage =
   | { t: 'interest'; interest: TabInterest }
   | { t: 'bye'; tabId: string }
   | { t: 'yield'; requesterTabId: string }
-  | { t: 'beat'; leaderId: string; mode: SyncMode; pausedUntil: number | null; at: number }
-  | { t: 'poke'; target?: 'outbox' | 'hot' | 'issue' | 'project'; key?: string }
+  | { t: 'yielded'; fromTabId: string }
+  | {
+      t: 'beat';
+      leaderId: string;
+      mode: SyncMode;
+      pausedUntil: number | null;
+      lastCheckedAt: number;
+      at: number;
+    }
+  | {
+      t: 'poke';
+      target?: 'outbox' | 'hot' | 'issue' | 'project' | 'metadata' | 'projects_list' | 'wake';
+      key?: string;
+    }
   | { t: 'pause'; scope: RateResource | 'all'; until: number }
+  | { t: 'remote_update'; issueIds: string[]; commentIds: string[]; at: number }
   | { t: 'remap'; kind: 'issue' | 'project'; oldId: string; newId: string };
 
 const CHANNEL_NAME = 'cubic-sync-v1';
@@ -90,6 +128,7 @@ export class SyncCoordinator {
   private channel: BroadcastChannel | null = null;
   private isLeaderFlag = false;
   private leaderRelease: (() => void) | null = null;
+  private leaseEpoch = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private leaseRenewTimer: ReturnType<typeof setInterval> | null = null;
   private peerInterests = new Map<string, TabInterest>();
@@ -100,12 +139,21 @@ export class SyncCoordinator {
 
   private onLeaderChange: (isLeader: boolean) => void;
   private onMessageCallback: (msg: SyncChannelMessage) => void;
-  private getStatusForBeat: () => { mode: SyncMode; pausedUntil: number | null };
+  private getStatusForBeat: () => {
+    mode: SyncMode;
+    pausedUntil: number | null;
+    lastCheckedAt: number;
+  };
 
   constructor(callbacks: {
     onLeaderChange: (isLeader: boolean) => void;
     onMessage: (msg: SyncChannelMessage) => void;
-    getStatusForBeat: () => { mode: SyncMode; pausedUntil: number | null };
+    getStatusForBeat: () => {
+      mode: SyncMode;
+      pausedUntil: number | null;
+      lastCheckedAt: number;
+    };
+    initialInterest?: Partial<Omit<TabInterest, 'tabId' | 'updatedAt'>>;
   }) {
     this.tabId = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     this.onLeaderChange = callbacks.onLeaderChange;
@@ -116,10 +164,16 @@ export class SyncCoordinator {
       tabId: this.tabId,
       visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
       activeRepo: 'all',
+      activeOrg: 'all',
+      activeView: 'issues',
       openIssueId: null,
       openProjectId: null,
+      openMilestoneId: null,
+      activityTabOpen: false,
       lastInputAt: now,
+      lastLocalWriteAt: 0,
       updatedAt: now,
+      ...callbacks.initialInterest,
     };
   }
 
@@ -139,7 +193,17 @@ export class SyncCoordinator {
     }
 
     this.broadcastInterest();
+    // If visible on mount, ask any hidden leader to yield AND attempt immediate acquisition
+    if (this.localInterest.visible) {
+      this.post({ t: 'yield', requesterTabId: this.tabId });
+    }
     void this.tryAcquireLeadership();
+    // Retry shortly after start to recover immediately from StrictMode double-mount async Web Lock release
+    const initRetry = setTimeout(() => {
+      if (this.started && !this.isLeaderFlag && this.localInterest.visible && !this.currentLeaderId) {
+        void this.tryAcquireLeadership();
+      }
+    }, 150);
 
     this.heartbeatTimer = setInterval(() => {
       this.broadcastInterest();
@@ -150,18 +214,20 @@ export class SyncCoordinator {
           leaderId: this.tabId,
           mode: status.mode,
           pausedUntil: status.pausedUntil,
+          lastCheckedAt: status.lastCheckedAt,
           at: Date.now(),
         });
-      } else {
-        // If we are visible and haven't heard from any leader recently, claim leadership
-        if (this.localInterest.visible && Date.now() - this.lastBeatAt > LEASE_TTL_MS) {
-          void this.tryAcquireLeadership();
-        } else if (this.localInterest.visible && this.currentLeaderId) {
-          // Ask a hidden leader to yield if it is hidden while we are visible
+      } else if (this.localInterest.visible) {
+        // Always ask a hidden leader to yield (independent of heartbeat staleness caused by browser throttling)
+        if (this.currentLeaderId) {
           const leaderPeer = this.peerInterests.get(this.currentLeaderId);
           if (leaderPeer && !leaderPeer.visible) {
             this.post({ t: 'yield', requesterTabId: this.tabId });
           }
+        }
+        // If no leader beat recently, claim leadership
+        if (Date.now() - this.lastBeatAt > LEASE_TTL_MS) {
+          void this.tryAcquireLeadership();
         }
       }
     }, 5_000);
@@ -182,6 +248,7 @@ export class SyncCoordinator {
 
     return () => {
       this.started = false;
+      clearTimeout(initRetry);
       if (typeof window !== 'undefined') {
         window.removeEventListener('pagehide', onPageHide);
         window.removeEventListener('pageshow', onPageShow);
@@ -224,27 +291,68 @@ export class SyncCoordinator {
     const activeSet = visibleTabs.length > 0 ? visibleTabs : all;
 
     const hotRepoSet = new Set<string>();
+    const activeOrgSet = new Set<string>();
     const issueSet = new Set<string>();
     const projectSet = new Set<string>();
+    const milestoneSet = new Set<string>();
+    const milestoneActivitySet = new Set<string>();
+    const projectActivitySet = new Set<string>();
+    let viewingMilestones = false;
+    let viewingLabels = false;
+    let viewingProjects = false;
+    let viewingInbox = false;
     let latestInputAt = this.localInterest.lastInputAt;
+    let latestLocalWriteAt = this.localInterest.lastLocalWriteAt;
 
     for (const tab of activeSet) {
       if (tab.lastInputAt > latestInputAt) latestInputAt = tab.lastInputAt;
+      if ((tab.lastLocalWriteAt ?? 0) > latestLocalWriteAt) {
+        latestLocalWriteAt = tab.lastLocalWriteAt;
+      }
       if (tab.activeRepo && tab.activeRepo !== 'all') hotRepoSet.add(tab.activeRepo);
+      if (tab.activeOrg && tab.activeOrg !== 'all') activeOrgSet.add(tab.activeOrg);
       if (tab.openIssueId) {
         issueSet.add(tab.openIssueId);
         const hashIdx = tab.openIssueId.lastIndexOf('#');
         if (hashIdx > 0) hotRepoSet.add(tab.openIssueId.slice(0, hashIdx));
       }
-      if (tab.openProjectId) projectSet.add(tab.openProjectId);
+      if (tab.openProjectId) {
+        projectSet.add(tab.openProjectId);
+        if (tab.activityTabOpen && tab.activeView === 'project_detail') {
+          projectActivitySet.add(tab.openProjectId);
+        }
+      }
+      if (tab.openMilestoneId) {
+        milestoneSet.add(tab.openMilestoneId);
+        const hashIdx = tab.openMilestoneId.lastIndexOf('#');
+        if (hashIdx > 0) hotRepoSet.add(tab.openMilestoneId.slice(0, hashIdx));
+        if (tab.activityTabOpen && tab.activeView === 'milestone_detail') {
+          milestoneActivitySet.add(tab.openMilestoneId);
+        }
+      }
+      if (tab.activeView === 'milestones' || tab.activeView === 'milestone_detail') {
+        viewingMilestones = true;
+      }
+      if (tab.activeView === 'labels') viewingLabels = true;
+      if (tab.activeView === 'projects') viewingProjects = true;
+      if (tab.activeView === 'inbox') viewingInbox = true;
     }
 
     return {
       anyVisible: visibleTabs.length > 0,
       hotRepos: Array.from(hotRepoSet),
+      activeOrgs: Array.from(activeOrgSet),
       openIssueIds: Array.from(issueSet),
       openProjectIds: Array.from(projectSet),
+      openMilestoneIds: Array.from(milestoneSet),
+      viewingMilestones,
+      viewingLabels,
+      viewingProjects,
+      viewingInbox,
+      viewingMilestoneActivityIds: Array.from(milestoneActivitySet),
+      viewingProjectActivityIds: Array.from(projectActivitySet),
       latestInputAt,
+      latestLocalWriteAt,
     };
   }
 
@@ -265,6 +373,8 @@ export class SyncCoordinator {
     if (msg.t === 'interest') {
       if (msg.interest.tabId !== this.tabId) {
         this.peerInterests.set(msg.interest.tabId, msg.interest);
+        // Forward to SyncEngine so a sleeping leader wakes up immediately on follower activity/focus
+        this.onMessageCallback(msg);
       }
       return;
     }
@@ -273,7 +383,9 @@ export class SyncCoordinator {
       if (msg.tabId === this.currentLeaderId) {
         this.currentLeaderId = null;
         this.lastBeatAt = 0;
-        void this.tryAcquireLeadership();
+        if (this.localInterest.visible) {
+          void this.tryAcquireLeadership();
+        }
       }
       return;
     }
@@ -287,6 +399,18 @@ export class SyncCoordinator {
       // Only step down if we are currently hidden and another visible tab asked
       if (this.isLeaderFlag && !this.localInterest.visible && msg.requesterTabId !== this.tabId) {
         this.releaseLeadership();
+        // Notify waiting visible tabs immediately after releasing so handoff has 0s blackout
+        setTimeout(() => this.post({ t: 'yielded', fromTabId: this.tabId }), 0);
+      }
+      return;
+    }
+    if (msg.t === 'yielded') {
+      if (msg.fromTabId === this.currentLeaderId) {
+        this.currentLeaderId = null;
+        this.lastBeatAt = 0;
+      }
+      if (this.localInterest.visible && !this.isLeaderFlag) {
+        void this.tryAcquireLeadership();
       }
       return;
     }
@@ -310,34 +434,42 @@ export class SyncCoordinator {
       return;
     }
 
-    // Fallback: atomic Dexie lease
+    // Fallback: atomic Dexie lease with monotonic epoch check
     const now = Date.now();
-    const claimed = await db.transaction('rw', db.syncLeases, async () => {
+    const claimedEpoch = await db.transaction('rw', db.syncLeases, async () => {
       const existing = await db.syncLeases.get('poll-leader');
       if (existing && existing.expiresAt > now && existing.owner !== this.tabId) {
-        return false;
+        return 0;
       }
+      const nextEpoch = (existing?.epoch ?? 0) + 1;
       await db.syncLeases.put({
         name: 'poll-leader',
         owner: this.tabId,
-        epoch: (existing?.epoch ?? 0) + 1,
+        epoch: nextEpoch,
         expiresAt: now + LEASE_TTL_MS,
       });
-      return true;
-    }).catch(() => true);
+      return nextEpoch;
+    }).catch(() => 1);
 
-    if (!claimed || !this.started) return;
+    if (!claimedEpoch || !this.started) return;
+    this.leaseEpoch = claimedEpoch;
     this.setLeader(true);
     this.leaseRenewTimer = setInterval(() => {
       if (!this.isLeaderFlag) return;
-      void db.syncLeases
-        .put({
+      void db.transaction('rw', db.syncLeases, async () => {
+        const cur = await db.syncLeases.get('poll-leader');
+        if (cur && cur.owner !== this.tabId && cur.expiresAt > Date.now()) {
+          // Another tab legitimately stole the expired lease while we were throttled
+          this.releaseLeadership();
+          return;
+        }
+        await db.syncLeases.put({
           name: 'poll-leader',
           owner: this.tabId,
-          epoch: 1,
+          epoch: this.leaseEpoch,
           expiresAt: Date.now() + LEASE_TTL_MS,
-        })
-        .catch(() => {});
+        });
+      }).catch(() => {});
     }, LEASE_RENEW_MS);
   }
 

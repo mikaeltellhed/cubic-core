@@ -577,7 +577,10 @@ export const githubGraphql = {
           if (mapped) projectMap.set(mapped.id, mapped);
         }
       } catch (err) {
-        if (err instanceof GitHubGraphqlError && err.code === 'INSUFFICIENT_SCOPES') {
+        if (
+          err instanceof GitHubGraphqlError &&
+          (err.code === 'INSUFFICIENT_SCOPES' || err.code === 'RATE_LIMITED' || err.code === 'UNAUTHORIZED')
+        ) {
           throw err;
         }
       }
@@ -597,6 +600,7 @@ export const githubGraphql = {
   ): Promise<{
     items: GitHubProjectItem[];
     issueStubs: GitHubIssue[];
+    projectMeta: Partial<GitHubProject> | null;
     totalCount: number;
     complete: boolean;
     partialErrors: boolean;
@@ -605,13 +609,14 @@ export const githubGraphql = {
       query ProjectItems($projectId: ID!, $after: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
+            ${PROJECT_FIELDS_FRAGMENT}
             items(first: 100, after: $after) {
               totalCount
               pageInfo { hasNextPage endCursor }
               nodes {
                 id
                 updatedAt
-                fieldValues(first: 12) {
+                fieldValues(first: 25) {
                   nodes {
                     __typename
                     ... on ProjectV2ItemFieldSingleSelectValue {
@@ -675,6 +680,7 @@ export const githubGraphql = {
 
     const items: GitHubProjectItem[] = [];
     const issueStubs: GitHubIssue[] = [];
+    let projectMeta: Partial<GitHubProject> | null = null;
     let totalCount = 0;
     let complete = false;
     let partialErrors = false;
@@ -684,6 +690,14 @@ export const githubGraphql = {
     while (page < maxPages) {
       const data: {
         node?: {
+          id?: string;
+          title?: string;
+          shortDescription?: string | null;
+          readme?: string | null;
+          closed?: boolean;
+          public?: boolean;
+          updatedAt?: string;
+          fields?: { nodes?: Record<string, unknown>[] };
           items?: {
             totalCount?: number;
             pageInfo?: { hasNextPage: boolean; endCursor: string | null };
@@ -701,6 +715,20 @@ export const githubGraphql = {
           },
         }
       );
+
+      if (page === 0 && data.node?.id) {
+        const mappedProj = mapRawProject(data.node);
+        if (mappedProj) {
+          projectMeta = {
+            title: mappedProj.title,
+            shortDescription: mappedProj.shortDescription,
+            readme: mappedProj.readme,
+            closed: mappedProj.closed,
+            updatedAt: mappedProj.updatedAt,
+            fields: mappedProj.fields,
+          };
+        }
+      }
 
       const connection = data.node?.items;
       if (typeof connection?.totalCount === 'number') {
@@ -722,7 +750,14 @@ export const githubGraphql = {
       page += 1;
     }
 
-    return { items, issueStubs, totalCount: totalCount || items.length, complete, partialErrors };
+    return {
+      items,
+      issueStubs,
+      projectMeta,
+      totalCount: totalCount || items.length,
+      complete,
+      partialErrors,
+    };
   },
 
   /**
@@ -783,7 +818,7 @@ export const githubGraphql = {
                 id
                 updatedAt
                 project { id }
-                fieldValues(first: 10) {
+                fieldValues(first: 25) {
                   nodes {
                     __typename
                     ... on ProjectV2ItemFieldSingleSelectValue {
@@ -793,6 +828,19 @@ export const githubGraphql = {
                     }
                     ... on ProjectV2ItemFieldDateValue {
                       date
+                      field { ... on ProjectV2FieldCommon { name } }
+                    }
+                    ... on ProjectV2ItemFieldTextValue {
+                      text
+                      field { ... on ProjectV2FieldCommon { name } }
+                    }
+                    ... on ProjectV2ItemFieldNumberValue {
+                      number
+                      field { ... on ProjectV2FieldCommon { name } }
+                    }
+                    ... on ProjectV2ItemFieldIterationValue {
+                      title
+                      iterationId
                       field { ... on ProjectV2FieldCommon { name } }
                     }
                   }
@@ -832,6 +880,8 @@ export const githubGraphql = {
       let priorityOptionId: string | null = null;
       let targetDate: string | null = null;
       let startDate: string | null = null;
+      let iterationTitle: string | null = null;
+      let iterationId: string | null = null;
 
       for (const fv of node.fieldValues?.nodes ?? []) {
         const fieldName = String((fv.field as { name?: string } | undefined)?.name ?? '');
@@ -852,6 +902,14 @@ export const githubGraphql = {
           fieldValues[fieldName] = val;
           if (lower.includes('start')) startDate = val;
           else targetDate = val;
+        } else if (fv.__typename === 'ProjectV2ItemFieldTextValue' && fv.text != null) {
+          fieldValues[fieldName] = String(fv.text);
+        } else if (fv.__typename === 'ProjectV2ItemFieldNumberValue' && fv.number != null) {
+          fieldValues[fieldName] = String(fv.number);
+        } else if (fv.__typename === 'ProjectV2ItemFieldIterationValue' && fv.title) {
+          iterationTitle = String(fv.title);
+          iterationId = fv.iterationId ? String(fv.iterationId) : null;
+          fieldValues[fieldName] = iterationTitle;
         }
       }
 
@@ -868,6 +926,8 @@ export const githubGraphql = {
         priorityOptionId,
         startDate,
         targetDate,
+        iterationTitle,
+        iterationId,
         fieldValues,
         updatedAt: node.updatedAt,
         syncStatus: 'synced',

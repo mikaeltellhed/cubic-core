@@ -318,7 +318,7 @@ export interface MutationRecord {
   nextRetryAt?: number;
 }
 
-export type SyncMode = 'burst' | 'active' | 'idle' | 'hidden' | 'offline';
+export type SyncMode = 'burst' | 'active' | 'idle' | 'slow' | 'sleeping' | 'hidden' | 'offline';
 
 export interface HttpCacheRecord {
   key: string; // `${actorId}:${mapperVersion}:${canonicalUrl}`

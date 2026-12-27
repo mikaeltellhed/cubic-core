@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderGit2, Pencil, Plus, Search, Tag, Trash2, X } from 'lucide-react';
+import { FolderGit2, Pencil, Plus, RefreshCw, Search, Tag, Trash2, X } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubLabel, RepoRecord } from '../types/github';
 import { getDisplayLabels } from '../utils/priority';
@@ -25,6 +25,7 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
   onFilterByLabel,
 }) => {
   const [search, setSearch] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [labelRepo, setLabelRepo] = useState(activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? '');
@@ -123,6 +124,22 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
               className="h-[26px] w-[180px] pl-7 pr-2 rounded-[5px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12px] text-[var(--text-primary)] outline-none"
             />
           </div>
+          <button
+            type="button"
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                await syncEngine.syncAllMetadata(activeRepo);
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+            title="Refresh labels from GitHub"
+            aria-label="Refresh labels"
+            className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-[var(--accent-fg)]' : ''}`} />
+          </button>
           <button
             type="button"
             onClick={openCreateModal}

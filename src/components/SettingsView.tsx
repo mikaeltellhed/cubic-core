@@ -156,6 +156,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       await prepareForAccountSwitch(viewer.id);
       await clearOAuthSessionOnly();
       await updateSettings({ githubToken: cleaned, viewer });
+      syncEngine.notifyAuthChanged();
       const fetchedRepos = await githubApi.listUserRepos(cleaned);
       setUserRepos(fetchedRepos.slice(0, 20));
       setStatusMsg(`Connected as @${viewer.login}.`);

@@ -8,6 +8,7 @@ import { AnchoredPopover } from './AnchoredPopover';
 interface LiveSyncIndicatorProps {
   syncRuntime: SyncRuntimeState;
   livePollingEnabled: boolean;
+  authenticated?: boolean;
   rateBudgets?: RateBudgetRecord[];
   pulsing?: boolean;
   onSyncNow?: () => void;
@@ -17,6 +18,7 @@ interface LiveSyncIndicatorProps {
 export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
   syncRuntime,
   livePollingEnabled,
+  authenticated = true,
   rateBudgets = [],
   pulsing = false,
   onSyncNow,
@@ -27,6 +29,7 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
 
   const now = Date.now();
   const isOffline = syncRuntime.mode === 'offline';
+  const isSleeping = syncRuntime.mode === 'sleeping' || syncRuntime.mode === 'hidden';
   const isPaused = Boolean(syncRuntime.pausedUntil && syncRuntime.pausedUntil > now);
   const pauseMin =
     isPaused && syncRuntime.pausedUntil
@@ -52,6 +55,11 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
       'bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]';
     label = 'Offline';
     title = 'Offline — edits are queued locally';
+  } else if (!authenticated) {
+    pillClass =
+      'border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]';
+    label = 'Manual';
+    title = 'Sign in with GitHub for live background polling';
   } else if (!livePollingEnabled) {
     pillClass =
       'border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]';
@@ -62,6 +70,11 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
       'bg-[var(--warning-soft)] border border-transparent text-[var(--warning-fg)] hover:opacity-90';
     label = pauseMin ? `Paused · ${pauseMin}m` : 'Paused';
     title = `GitHub rate-limit cooldown — resumes in ~${pauseMin ?? 1}m`;
+  } else if (isSleeping) {
+    pillClass =
+      'border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]';
+    label = 'Sleeping';
+    title = 'Live polling is sleeping after prolonged inactivity — click or interact to wake';
   }
 
   return (
@@ -69,7 +82,10 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
       <button
         ref={btnRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          syncEngine.notifyUserActivity();
+          setOpen((v) => !v);
+        }}
         title={title}
         aria-label={title}
         aria-expanded={open}
@@ -78,10 +94,12 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
       >
         {isOffline ? (
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--text-faint)]" />
-        ) : !livePollingEnabled ? (
+        ) : !authenticated || !livePollingEnabled ? (
           <span className="w-1.5 h-1.5 rounded-full border border-[var(--text-muted)]" />
         ) : isPaused ? (
           <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+        ) : isSleeping ? (
+          <span className="w-1.5 h-1.5 rounded-full bg-[var(--text-muted)]" />
         ) : (
           <span className="relative flex h-1.5 w-1.5">
             {pulsing && (
@@ -138,11 +156,15 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
               <span className="text-[var(--text-primary)] font-medium capitalize">
                 {isOffline
                   ? 'Offline'
-                  : !livePollingEnabled
-                    ? 'Manual only'
-                    : isPaused
-                      ? `Paused (~${pauseMin ?? 1}m)`
-                      : `${syncRuntime.mode} · ${syncRuntime.isLeader ? 'leader' : 'shared'}`}
+                  : !authenticated
+                    ? 'Sign in for live sync'
+                    : !livePollingEnabled
+                      ? 'Manual only'
+                      : isPaused
+                        ? `Paused (~${pauseMin ?? 1}m)`
+                        : isSleeping
+                          ? 'Sleeping (idle >1h)'
+                          : `${syncRuntime.mode} · ${syncRuntime.isLeader ? 'leader' : 'shared'}`}
               </span>
             </div>
 

@@ -89,7 +89,17 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
             onClick={async () => {
               setRefreshing(true);
               try {
-                await syncEngine.syncAllMetadata(activeRepo);
+                await Promise.all([
+                  syncEngine.syncAllMetadata(activeRepo),
+                  activeRepo !== 'all'
+                    ? syncEngine.pollRepoHead(activeRepo, { background: false })
+                    : Promise.all(
+                        repos
+                          .filter((r) => !r.isDemo)
+                          .slice(0, 8)
+                          .map((r) => syncEngine.pollRepoHead(r.fullName, { background: false }))
+                      ),
+                ]);
               } finally {
                 setRefreshing(false);
               }

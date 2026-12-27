@@ -127,6 +127,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
       await prepareForAccountSwitch(viewer.id);
       await clearOAuthSessionOnly();
       await updateSettings({ githubToken: tokenRes.access_token, viewer });
+      syncEngine.notifyAuthChanged();
       const list = await githubApi.listUserRepos(tokenRes.access_token);
       setDevice(null);
       setUserRepos(list.slice(0, 30));
@@ -168,6 +169,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
       await prepareForAccountSwitch(viewer.id);
       await clearOAuthSessionOnly();
       await updateSettings({ githubToken: cleaned, viewer });
+      syncEngine.notifyAuthChanged();
       const list = await githubApi.listUserRepos(cleaned);
       setUserRepos(list.slice(0, 30));
       setPatInput('');
