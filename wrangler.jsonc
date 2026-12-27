@@ -20,7 +20,17 @@
   },
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": [
+      "/*",
+      "!/assets/*",
+      "!/favicon.svg",
+      "!/icon-512.png",
+      "!/logo-dark.svg",
+      "!/logo-light.svg",
+      "!/manifest.webmanifest",
+      "!/og-image.png"
+    ]
   }
 }

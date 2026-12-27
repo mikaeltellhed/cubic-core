@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildOpenGraphMeta,
   computePkceChallenge,
   decryptSession,
   encryptSession,
   handleRequest,
+  rewriteOpenGraphHtml,
   timingSafeEqualStrings,
   type WorkerEnv,
 } from './index';
@@ -292,5 +294,109 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
       DEVICE_ONLY_ENV
     );
     expect(huge.status).toBe(413);
+  });
+});
+
+describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', () => {
+  const SAMPLE_HTML = `<!doctype html>
+<html>
+  <head>
+    <meta name="description" content="Default desc" />
+    <meta property="og:url" content="https://cubicissues.dev/" />
+    <meta property="og:title" content="Cubic — Local-First GitHub Issue Tracker" />
+    <meta property="og:description" content="Default OG desc" />
+    <meta property="og:image" content="https://cubicissues.dev/og-image.png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta property="og:image:alt" content="Cubic" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Cubic" />
+    <meta name="twitter:description" content="Default Twitter desc" />
+    <meta name="twitter:image" content="https://cubicissues.dev/og-image.png" />
+    <title>Cubic — Local-First GitHub Issue Tracker</title>
+  </head>
+  <body></body>
+</html>`;
+
+  it('derives compact OG metadata for milestones, issues, and projects without GitHub API calls', () => {
+    const ms = buildOpenGraphMeta(new URL('https://cubicissues.dev/madetrail/madetrail-core/milestones/2'));
+    expect(ms).toMatchObject({
+      ogTitle: 'Milestone #2 · madetrail/madetrail-core',
+      ogDescription: 'Open Milestone #2 in madetrail/madetrail-core on Cubic.',
+      ogImage: 'https://cubicissues.dev/icon-512.png',
+      twitterCard: 'summary',
+    });
+
+    const issue = buildOpenGraphMeta(new URL('https://cubicissues.dev/acme/app/issues/42'));
+    expect(issue).toMatchObject({
+      ogTitle: 'Issue #42 · acme/app',
+      ogDescription: 'Open issue #42 in acme/app on Cubic.',
+      twitterCard: 'summary',
+    });
+
+    const proj = buildOpenGraphMeta(new URL('https://cubicissues.dev/projects/madetrail/4'));
+    expect(proj).toMatchObject({
+      ogTitle: 'Project #4 · madetrail',
+      ogDescription: 'Open Project #4 for madetrail on Cubic.',
+      twitterCard: 'summary',
+    });
+
+    // Homepage keeps default hero OG tags
+    expect(buildOpenGraphMeta(new URL('https://cubicissues.dev/'))).toBeNull();
+    // Rejects unsafe/script-like path segments
+    expect(buildOpenGraphMeta(new URL('https://cubicissues.dev/%3Cscript%3E/repo/issues/1'))).toBeNull();
+  });
+
+  it('rewrites SPA HTML meta tags via ASSETS binding while preserving security headers', async () => {
+    const mockAssets = {
+      fetch: vi.fn(async () =>
+        new Response(SAMPLE_HTML, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Content-Security-Policy': "default-src 'self'",
+          },
+        })
+      ),
+    };
+
+    const res = await handleRequest(
+      new Request('https://cubicissues.dev/madetrail/madetrail-core/milestones/2', {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0)' },
+      }),
+      { ...TEST_ENV, ASSETS: mockAssets }
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'self'");
+    const html = await res.text();
+    expect(html).toContain('<title>Milestone #2 · madetrail/madetrail-core — Cubic</title>');
+    expect(html).toContain('<meta property="og:title" content="Milestone #2 · madetrail/madetrail-core" />');
+    expect(html).toContain('<meta name="twitter:card" content="summary" />');
+    expect(html).toContain('<meta property="og:image" content="https://cubicissues.dev/icon-512.png" />');
+    expect(html).not.toContain('og-image.png');
+
+    // Verify homepage passes through hero banner untouched
+    const homeRes = await handleRequest(
+      new Request('https://cubicissues.dev/'),
+      { ...TEST_ENV, ASSETS: mockAssets }
+    );
+    const homeHtml = await homeRes.text();
+    expect(homeHtml).toContain('og-image.png');
+    expect(homeHtml).toContain('summary_large_image');
+
+    // Verify HTML attribute escaping in rewriteOpenGraphHtml
+    const escaped = rewriteOpenGraphHtml(SAMPLE_HTML, {
+      title: 'Test "quoted" <tag>',
+      ogTitle: 'Test "quoted" <tag>',
+      ogDescription: 'Desc & <more>',
+      ogUrl: 'https://cubicissues.dev/',
+      ogImage: 'https://cubicissues.dev/icon-512.png',
+      ogImageWidth: '512',
+      ogImageHeight: '512',
+      twitterCard: 'summary',
+    });
+    expect(escaped).toContain('content="Test &quot;quoted&quot; &lt;tag&gt;"');
+    expect(escaped).toContain('content="Desc &amp; &lt;more&gt;"');
   });
 });

@@ -26,6 +26,18 @@ export interface WorkerEnv {
   GITHUB_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
   ALLOWED_CLIENT_IDS?: string;
+  ASSETS?: { fetch(request: Request | string): Promise<Response> };
+}
+
+export interface OpenGraphMeta {
+  title: string;
+  ogTitle: string;
+  ogDescription: string;
+  ogUrl: string;
+  ogImage: string;
+  ogImageWidth: string;
+  ogImageHeight: string;
+  twitterCard: 'summary' | 'summary_large_image';
 }
 
 export interface StoredSession {
@@ -468,6 +480,153 @@ async function handleDeviceProxy(request: Request, url: URL, env: WorkerEnv): Pr
   }
 }
 
+const SAFE_ROUTE_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+const RESERVED_ROUTE_SEGMENTS = new Set([
+  'inbox',
+  'my-issues',
+  'issues',
+  'projects',
+  'milestones',
+  'labels',
+  'views',
+  'settings',
+  'api',
+]);
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/**
+ * Derives privacy-preserving, URL-based Open Graph metadata for deep links
+ * (Discord, Slack, iMessage, etc.) without making any GitHub API calls or leaking private data.
+ * Returns null for the homepage or unrecognized paths so the default hero OG tags remain intact.
+ */
+export function buildOpenGraphMeta(url: URL): OpenGraphMeta | null {
+  const segments = url.pathname.split('/').filter(Boolean).map(decodePathSegment);
+  if (segments.length === 0) return null;
+
+  const origin = url.origin;
+  const compactImage = `${origin}/icon-512.png`;
+  const canonicalUrl = `${origin}${url.pathname}`;
+
+  const compact = (ogTitle: string, ogDescription: string): OpenGraphMeta => ({
+    title: `${ogTitle} — Cubic`,
+    ogTitle,
+    ogDescription,
+    ogUrl: canonicalUrl,
+    ogImage: compactImage,
+    ogImageWidth: '512',
+    ogImageHeight: '512',
+    twitterCard: 'summary',
+  });
+
+  const [first, second, third, fourth] = segments;
+
+  if (first === 'projects') {
+    if (second && third && SAFE_ROUTE_SEGMENT.test(second) && /^\d+$/.test(third) && Number(third) > 0) {
+      return compact(
+        `Project #${Number(third)} · ${second}`,
+        `Open Project #${Number(third)} for ${second} on Cubic.`
+      );
+    }
+    return compact('Projects', 'View GitHub Projects v2 on Cubic.');
+  }
+
+  if (first === 'inbox') {
+    return compact('Inbox', 'Triage unread GitHub issues on Cubic.');
+  }
+  if (first === 'my-issues') {
+    return compact('My issues', 'View assigned and authored GitHub issues on Cubic.');
+  }
+  if (first === 'milestones') {
+    return compact('Milestones', 'Track GitHub repository milestones and release progress on Cubic.');
+  }
+  if (first === 'labels') {
+    return compact('Labels', 'Browse and manage GitHub issue labels on Cubic.');
+  }
+
+  if (
+    !RESERVED_ROUTE_SEGMENTS.has(first) &&
+    second &&
+    SAFE_ROUTE_SEGMENT.test(first) &&
+    SAFE_ROUTE_SEGMENT.test(second)
+  ) {
+    const repoFullName = `${first}/${second}`;
+    if (third === 'issues') {
+      if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
+        const num = Number(fourth);
+        return compact(`Issue #${num} · ${repoFullName}`, `Open issue #${num} in ${repoFullName} on Cubic.`);
+      }
+      return compact(`Issues · ${repoFullName}`, `Browse issues in ${repoFullName} on Cubic.`);
+    }
+    if (third === 'milestones') {
+      if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
+        const num = Number(fourth);
+        return compact(
+          `Milestone #${num} · ${repoFullName}`,
+          `Open Milestone #${num} in ${repoFullName} on Cubic.`
+        );
+      }
+      return compact(`Milestones · ${repoFullName}`, `View milestones in ${repoFullName} on Cubic.`);
+    }
+    if (third === 'labels') {
+      return compact(`Labels · ${repoFullName}`, `View labels in ${repoFullName} on Cubic.`);
+    }
+    if (third === 'projects') {
+      return compact(`Projects · ${repoFullName}`, `View GitHub Projects linked to ${repoFullName} on Cubic.`);
+    }
+    return compact(repoFullName, `Open ${repoFullName} issues on Cubic.`);
+  }
+
+  return null;
+}
+
+/** Rewrites Open Graph, Twitter Card, description, and <title> tags in the SPA HTML shell */
+export function rewriteOpenGraphHtml(html: string, meta: OpenGraphMeta): string {
+  const title = escapeHtmlAttr(meta.title);
+  const ogTitle = escapeHtmlAttr(meta.ogTitle);
+  const ogDesc = escapeHtmlAttr(meta.ogDescription);
+  const ogUrl = escapeHtmlAttr(meta.ogUrl);
+  const ogImg = escapeHtmlAttr(meta.ogImage);
+
+  const replaceMeta = (input: string, attr: 'property' | 'name', key: string, content: string): string => {
+    const re = new RegExp(
+      `<meta\\s+[^>]*${attr}="${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>`,
+      'i'
+    );
+    return input.replace(re, `<meta ${attr}="${key}" content="${content}" />`);
+  };
+
+  let out = html;
+  out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`);
+  out = replaceMeta(out, 'name', 'description', ogDesc);
+  out = replaceMeta(out, 'property', 'og:url', ogUrl);
+  out = replaceMeta(out, 'property', 'og:title', ogTitle);
+  out = replaceMeta(out, 'property', 'og:description', ogDesc);
+  out = replaceMeta(out, 'property', 'og:image', ogImg);
+  out = replaceMeta(out, 'property', 'og:image:width', meta.ogImageWidth);
+  out = replaceMeta(out, 'property', 'og:image:height', meta.ogImageHeight);
+  out = replaceMeta(out, 'property', 'og:image:alt', ogTitle);
+  out = replaceMeta(out, 'name', 'twitter:card', meta.twitterCard);
+  out = replaceMeta(out, 'name', 'twitter:title', ogTitle);
+  out = replaceMeta(out, 'name', 'twitter:description', ogDesc);
+  out = replaceMeta(out, 'name', 'twitter:image', ogImg);
+  return out;
+}
+
 export async function handleRequest(request: Request, env: WorkerEnv): Promise<Response> {
   const url = new URL(request.url);
   const secure = isSecureRequest(url);
@@ -696,6 +855,34 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
   // 6. Locked-down Device Flow fallback
   if (url.pathname in DEVICE_ROUTES) {
     return handleDeviceProxy(request, url, env);
+  }
+
+  // Unknown /api/* endpoints return JSON 404
+  if (url.pathname.startsWith('/api/')) {
+    return jsonResponse({ error: 'Not found' }, 404);
+  }
+
+  // 7. Serve SPA static assets with URL-aware Open Graph metadata for deep links
+  if (env.ASSETS) {
+    const assetRes = await env.ASSETS.fetch(request);
+    const contentType = assetRes.headers.get('Content-Type') ?? '';
+    if (
+      (request.method === 'GET' || request.method === 'HEAD') &&
+      contentType.includes('text/html')
+    ) {
+      const ogMeta = buildOpenGraphMeta(url);
+      if (ogMeta) {
+        const headers = new Headers(assetRes.headers);
+        headers.delete('Content-Length');
+        if (request.method === 'HEAD') {
+          return new Response(null, { status: assetRes.status, headers });
+        }
+        const rawHtml = await assetRes.text();
+        const rewritten = rewriteOpenGraphHtml(rawHtml, ogMeta);
+        return new Response(rewritten, { status: assetRes.status, headers });
+      }
+    }
+    return assetRes;
   }
 
   return jsonResponse({ error: 'Not found' }, 404);
