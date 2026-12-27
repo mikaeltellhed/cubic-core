@@ -854,9 +854,18 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                     {milestone.description.trim() ? (
                       <MarkdownRenderer
                         markdown={milestone.description}
+                        repoFullName={milestone.repoFullName}
                         onClickIssueRef={(n) => {
                           const targetId = `${milestone.repoFullName}#${n}`;
-                          if (allIssuesMap.has(targetId)) onOpenIssue(targetId);
+                          if (allIssuesMap.has(targetId)) {
+                            onOpenIssue(targetId);
+                          } else {
+                            window.open(
+                              `https://github.com/${milestone.repoFullName}/issues/${n}`,
+                              '_blank',
+                              'noopener,noreferrer'
+                            );
+                          }
                         }}
                       />
                     ) : (

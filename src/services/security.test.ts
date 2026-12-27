@@ -286,6 +286,15 @@ describe('Security regressions — Markdown UI spoofing prevention', () => {
     expect(html).toContain('&lt;input');
     // Legitimate Markdown task item still renders with index 0
     expect(html).toContain('<li class="md-task-item"><input type="checkbox" class="md-task-checkbox" data-task-index="0"');
+
+    // Resolves repo-relative links & #53 PR refs safely while still blocking javascript: URLs
+    const withRepo = renderMarkdownToHtml(
+      'See [plan](docs/plans/a.md), [bad](javascript:alert(1)), and PR #53.',
+      { repoFullName: 'acme/app' }
+    );
+    expect(withRepo).toContain('href="https://github.com/acme/app/blob/main/docs/plans/a.md"');
+    expect(withRepo).toContain('href="https://github.com/acme/app/issues/53"');
+    expect(withRepo).not.toContain('javascript:');
   });
 });
 

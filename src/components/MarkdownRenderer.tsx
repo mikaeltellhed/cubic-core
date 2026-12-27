@@ -4,6 +4,8 @@ import { safeSetHTML } from '../utils/sanitize';
 
 interface MarkdownRendererProps {
   markdown: string;
+  repoFullName?: string;
+  defaultBranch?: string;
   onToggleTask?: (taskIndex: number) => void;
   onClickIssueRef?: (issueNumber: number) => void;
   className?: string;
@@ -11,6 +13,8 @@ interface MarkdownRendererProps {
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   markdown,
+  repoFullName,
+  defaultBranch,
   onToggleTask,
   onClickIssueRef,
   className = '',
@@ -21,7 +25,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     const el = containerRef.current;
     if (!el) return;
     let cancelled = false;
-    const html = renderMarkdownToHtml(markdown);
+    const html = renderMarkdownToHtml(markdown, { repoFullName, defaultBranch });
     void safeSetHTML(el, html).then(() => {
       if (cancelled) return;
       // Disable checkboxes only if no toggle callback was provided
@@ -34,7 +38,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [markdown, onToggleTask]);
+  }, [markdown, repoFullName, defaultBranch, onToggleTask]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -48,7 +52,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
     }
 
     const refLink = target.closest<HTMLAnchorElement>('a.md-issue-ref');
-    if (refLink && onClickIssueRef) {
+    if (refLink && onClickIssueRef && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       e.stopPropagation();
       const num = Number(refLink.getAttribute('data-issue-ref'));

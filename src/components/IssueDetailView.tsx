@@ -13,6 +13,7 @@ import {
   Edit3,
   ExternalLink,
   GitCommit,
+  GitPullRequest,
   Link2,
   Loader2,
   Lock,
@@ -465,7 +466,15 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     const exists = await db.issues.get(targetId);
     if (exists) {
       onOpenIssue(targetId);
+      return;
     }
+    // Pull requests (and issues outside local cache) open directly on GitHub,
+    // which automatically redirects PR numbers from /issues/:n -> /pull/:n
+    window.open(
+      `https://github.com/${issue.repoFullName}/issues/${refNumber}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
   };
 
   const handlePostComment = async (alsoChangeState?: 'close' | 'reopen') => {
@@ -774,6 +783,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   {issue.body.trim() ? (
                     <MarkdownRenderer
                       markdown={issue.body}
+                      repoFullName={issue.repoFullName}
                       onToggleTask={handleToggleTask}
                       onClickIssueRef={(n) => void handleClickIssueRef(n)}
                     />
@@ -1155,6 +1165,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                       ) : (
                         <MarkdownRenderer
                           markdown={c.body}
+                          repoFullName={issue.repoFullName}
                           onClickIssueRef={(n) => void handleClickIssueRef(n)}
                         />
                       )}
@@ -1895,16 +1906,29 @@ const TimelineEventRow: React.FC<{
     );
   } else if (event.event === 'cross-referenced' && event.source?.issue) {
     const src = event.source.issue;
+    const isSafeGhUrl = typeof src.html_url === 'string' && /^https:\/\/github\.com\//i.test(src.html_url);
     detail = (
       <span className="inline-flex items-center gap-1 flex-wrap">
         referenced this in
-        <button
-          type="button"
-          onClick={() => onClickIssueRef(src.number)}
-          className="font-mono-tabular text-[var(--accent-fg)] hover:underline cursor-pointer"
-        >
-          #{src.number}
-        </button>
+        {src.isPullRequest && isSafeGhUrl ? (
+          <a
+            href={src.html_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 font-mono-tabular text-[var(--accent-fg)] hover:underline"
+          >
+            <GitPullRequest className="w-3 h-3 shrink-0" />
+            <span>#{src.number}</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onClickIssueRef(src.number)}
+            className="font-mono-tabular text-[var(--accent-fg)] hover:underline cursor-pointer"
+          >
+            #{src.number}
+          </button>
+        )}
         <span className="text-[var(--text-secondary)] truncate max-w-[280px]">{src.title}</span>
       </span>
     );
