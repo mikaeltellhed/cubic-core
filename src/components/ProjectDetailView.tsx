@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
   Calendar,
@@ -11,6 +12,7 @@ import {
   Kanban,
   Link2,
   List,
+  MessageSquare,
   PanelRight,
   Plus,
   RefreshCw,
@@ -18,6 +20,7 @@ import {
   UserCircle2,
   X,
 } from 'lucide-react';
+import { db } from '../db/database';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   DisplayOptions,
@@ -33,9 +36,10 @@ import type {
 } from '../types/github';
 import { getDisplayLabels, getIssueWorkflowStatus, WORKFLOW_STATUS_META, WORKFLOW_STATUS_ORDER } from '../utils/priority';
 import { buildNestedGroupRows, getEffectiveSubIssueCounts } from '../utils/subIssues';
-import { formatDueDate } from '../utils/time';
+import { formatDueDate, formatRelativeDate } from '../utils/time';
 import { buildProjectShareUrl } from '../utils/router';
 import { AnchoredPopover } from './AnchoredPopover';
+import { ConfirmModal } from './ConfirmModal';
 import {
   AvatarStack,
   getProjectAccentColor,
@@ -145,7 +149,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   onOpenSyncSettings,
   onCreateIssueInProject,
 }) => {
-  const [activeTab, setActiveTab] = useState<'overview' | 'issues'>('issues');
+  const [activeTab, setActiveTab] = useState<'overview' | 'activity' | 'issues'>('issues');
   const [panelOpen, setPanelOpen] = useState(true);
   const [propsOpen, setPropsOpen] = useState(true);
   const [progressOpen, setProgressOpen] = useState(true);
@@ -162,9 +166,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
 
   // Overview editing state
   const [editingOverview, setEditingOverview] = useState(false);
+  const [overviewEditTab, setOverviewEditTab] = useState<'write' | 'preview'>('write');
   const [titleDraft, setTitleDraft] = useState(project.title);
   const [shortDescDraft, setShortDescDraft] = useState(project.shortDescription);
   const [readmeDraft, setReadmeDraft] = useState(project.readme);
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
 
   // Add existing issue popover
   const [addExistingOpen, setAddExistingOpen] = useState(false);
@@ -221,6 +227,98 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     () => new Map(resolvedEntries.map((e) => [e.issue.id, e.item])),
     [resolvedEntries]
   );
+
+  const projectIssueKeys = useMemo(
+    () => new Set(resolvedEntries.map((e) => e.issue.id)),
+    [resolvedEntries]
+  );
+
+  // Activity feed across all issues linked to this project
+  const allProjectComments = useLiveQuery(
+    async () => {
+      if (projectIssueKeys.size === 0) return [];
+      const keys = Array.from(projectIssueKeys);
+      return db.comments.where('issueKey').anyOf(keys).toArray();
+    },
+    [project.id, resolvedEntries.length]
+  );
+
+  const allProjectTimeline = useLiveQuery(
+    async () => {
+      if (projectIssueKeys.size === 0) return [];
+      const keys = Array.from(projectIssueKeys);
+      return db.timeline.where('issueKey').anyOf(keys).toArray();
+    },
+    [project.id, resolvedEntries.length]
+  );
+
+  const activityItems = useMemo(() => {
+    type ActivityEntry = {
+      id: string;
+      at: string;
+      actor: GitHubUser;
+      issue: GitHubIssue;
+      summary: string;
+      body?: string;
+    };
+
+    const entries: ActivityEntry[] = [];
+    for (const { issue } of resolvedEntries) {
+      entries.push({
+        id: `open:${issue.id}`,
+        at: issue.created_at,
+        actor: issue.user,
+        issue,
+        summary: `opened #${issue.number}`,
+      });
+      if (issue.state === 'closed' && issue.closed_at) {
+        entries.push({
+          id: `close:${issue.id}`,
+          at: issue.closed_at,
+          actor: issue.user,
+          issue,
+          summary: `closed #${issue.number}`,
+        });
+      }
+    }
+
+    for (const c of allProjectComments ?? []) {
+      const issue = allIssuesMap.get(c.issueKey);
+      if (!issue) continue;
+      entries.push({
+        id: `c:${c.id}`,
+        at: c.created_at,
+        actor: c.user,
+        issue,
+        summary: `commented on #${issue.number}`,
+        body: c.body,
+      });
+    }
+
+    for (const ev of allProjectTimeline ?? []) {
+      if (ev.event === 'commented') continue;
+      const issue = allIssuesMap.get(ev.issueKey);
+      if (!issue) continue;
+      let summary = `${ev.event.replace(/_/g, ' ')} on #${issue.number}`;
+      if (ev.event === 'labeled' && ev.label) summary = `added label "${ev.label.name}" on #${issue.number}`;
+      else if (ev.event === 'unlabeled' && ev.label) summary = `removed label "${ev.label.name}" on #${issue.number}`;
+      else if (ev.event === 'assigned' && ev.assignee)
+        summary = `assigned @${ev.assignee.login} on #${issue.number}`;
+      else if (ev.event === 'reopened') summary = `reopened #${issue.number}`;
+      else if (ev.event === 'closed') summary = `closed #${issue.number}`;
+
+      entries.push({
+        id: `ev:${ev.id}`,
+        at: ev.created_at,
+        actor: ev.actor,
+        issue,
+        summary,
+      });
+    }
+
+    entries.sort((a, b) => b.at.localeCompare(a.at));
+    return entries.slice(0, 80);
+  }, [resolvedEntries, allProjectComments, allProjectTimeline, allIssuesMap]);
 
   // Live Scope / Completed / Assignees / Labels progress breakdown (matches Screenshot 5)
   const progressStats = useMemo(() => {
@@ -519,12 +617,13 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         </div>
       </header>
 
-      {/* Row 2: Sub-tabs (Overview | Issues) + Toolbar Controls */}
+      {/* Row 2: Sub-tabs (Overview | Activity | Issues) + Toolbar Controls */}
       <div className="h-[44px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">
         <div role="tablist" aria-label="Project sections" className="flex items-center gap-1">
           {(
             [
               ['overview', 'Overview'],
+              ['activity', 'Activity'],
               ['issues', 'Issues'],
             ] as const
           ).map(([tabKey, label]) => {
@@ -692,18 +791,48 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             <div className="flex-1 overflow-y-auto px-6 md:px-12 py-8">
               <div className="max-w-[740px] mx-auto space-y-6">
                 <div className="flex items-start justify-between gap-4">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-9 h-9 rounded-[9px] bg-[var(--bg-surface)] border border-[var(--border-default)] flex items-center justify-center shrink-0">
-                      <ProjectCubeIcon size={20} color={cubeColor} />
-                    </span>
-                    <div className="min-w-0">
-                      <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] truncate">
-                        {project.title}
-                      </h1>
-                      {project.shortDescription && (
-                        <p className="text-[13.5px] text-[var(--text-muted)] mt-0.5">
-                          {project.shortDescription}
-                        </p>
+                  <div className="space-y-2.5 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-[9px] bg-[var(--bg-surface)] border border-[var(--border-default)] flex items-center justify-center shrink-0">
+                        <ProjectCubeIcon size={20} color={cubeColor} />
+                      </span>
+                      <div className="min-w-0">
+                        <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] leading-tight truncate">
+                          {project.title}
+                        </h1>
+                        {project.shortDescription && (
+                          <p className="text-[13.5px] text-[var(--text-muted)] mt-0.5">
+                            {project.shortDescription}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-center flex-wrap gap-1.5">
+                      <span className="inline-flex items-center gap-1.5 h-[25px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-secondary)]">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            project.closed ? 'bg-[var(--text-muted)]' : 'bg-[var(--success)]'
+                          }`}
+                        />
+                        <span>{project.closed ? 'Closed' : 'Open'}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 h-[25px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-muted)]">
+                        @{project.ownerLogin}
+                      </span>
+                      {(startFormatted || targetFormatted) && (
+                        <span
+                          className={`inline-flex items-center gap-1.5 h-[25px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] tabular-nums ${
+                            targetFormatted?.overdue && !project.closed
+                              ? 'text-[var(--danger)]'
+                              : 'text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          <Calendar className="w-3 h-3" />
+                          <span>
+                            {startFormatted?.text ? `${startFormatted.text} → ` : ''}
+                            {targetFormatted?.text ?? 'Target'}
+                          </span>
+                        </span>
                       )}
                     </div>
                   </div>
@@ -714,89 +843,175 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                         setTitleDraft(project.title);
                         setShortDescDraft(project.shortDescription);
                         setReadmeDraft(project.readme);
+                        setOverviewEditTab('write');
                         setEditingOverview(true);
                       }}
                       className="h-[28px] px-2.5 rounded-[6px] border border-[var(--border-default)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
-                      <span>Edit overview</span>
+                      <span>Edit</span>
                     </button>
                   )}
                 </div>
 
                 {editingOverview ? (
-                  <div className="rounded-[9px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 space-y-3">
-                    <div className="space-y-1">
-                      <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
-                        Project title
-                      </label>
-                      <input
-                        type="text"
-                        value={titleDraft}
-                        onChange={(e) => setTitleDraft(e.target.value)}
-                        className="w-full h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[13px] text-[var(--text-primary)] outline-none"
-                      />
+                  <div
+                    onKeyDown={(e) => {
+                      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveOverview();
+                      }
+                      if (e.key === 'Escape') setEditingOverview(false);
+                    }}
+                    className="rounded-[10px] border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden"
+                  >
+                    <div className="p-4 space-y-3 border-b border-[var(--border-subtle)]">
+                      <div className="space-y-1">
+                        <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
+                          Project title
+                        </label>
+                        <input
+                          type="text"
+                          autoFocus
+                          value={titleDraft}
+                          onChange={(e) => setTitleDraft(e.target.value)}
+                          className="w-full h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[13px] text-[var(--text-primary)] outline-none"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
+                          Short summary
+                        </label>
+                        <input
+                          type="text"
+                          value={shortDescDraft}
+                          onChange={(e) => setShortDescDraft(e.target.value)}
+                          placeholder="One-line summary…"
+                          className="w-full h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[13px] text-[var(--text-primary)] outline-none"
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
-                        Short description
-                      </label>
-                      <input
-                        type="text"
-                        value={shortDescDraft}
-                        onChange={(e) => setShortDescDraft(e.target.value)}
-                        placeholder="One-line summary…"
-                        className="w-full h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[13px] text-[var(--text-primary)] outline-none"
-                      />
+
+                    <div className="flex items-center justify-between px-3 h-[34px] border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/50">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setOverviewEditTab('write')}
+                          className={`px-2.5 h-[22px] rounded-[5px] text-[12px] font-medium cursor-pointer ${
+                            overviewEditTab === 'write'
+                              ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          Write
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOverviewEditTab('preview')}
+                          className={`px-2.5 h-[22px] rounded-[5px] text-[12px] font-medium cursor-pointer ${
+                            overviewEditTab === 'preview'
+                              ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-secondary)]'
+                          }`}
+                        >
+                          Preview
+                        </button>
+                      </div>
+                      <span className="text-[11px] text-[var(--text-muted)]">⌘↵ to save</span>
                     </div>
-                    <div className="space-y-1">
-                      <label className="text-[11.5px] font-medium text-[var(--text-muted)]">
-                        README (Markdown)
-                      </label>
+
+                    {overviewEditTab === 'write' ? (
                       <textarea
                         value={readmeDraft}
                         onChange={(e) => setReadmeDraft(e.target.value)}
                         rows={10}
-                        placeholder="Describe project goals, milestones, and scope…"
-                        className="w-full p-3 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[13px] font-mono-tabular text-[var(--text-primary)] outline-none resize-y"
+                        placeholder="Describe project goals, milestones, and scope in Markdown…"
+                        className="w-full p-4 bg-[var(--bg-input)] border-none outline-none text-[13.5px] leading-relaxed font-mono-tabular text-[var(--text-primary)] resize-y"
                       />
-                    </div>
-                    <div className="flex justify-end gap-2">
+                    ) : (
+                      <div className="p-4 min-h-[200px] bg-[var(--bg-canvas)]">
+                        <MarkdownRenderer markdown={readmeDraft || '_Nothing to preview._'} />
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 px-4 py-2.5 border-t border-[var(--border-subtle)]">
                       <button
                         type="button"
                         onClick={() => setEditingOverview(false)}
-                        className="h-[28px] px-3 rounded-[6px] text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        className="h-[29px] px-3 rounded-full text-[12px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
                         Cancel
                       </button>
                       <button
                         type="button"
                         onClick={() => void handleSaveOverview()}
-                        className="h-[28px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer"
+                        className="h-[29px] px-4 rounded-full bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer"
                       >
-                        Save overview
+                        Save changes
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <div className="pt-2 border-t border-[var(--border-subtle)]">
+                  <div className="pt-4 border-t border-[var(--border-subtle)] space-y-2">
+                    <div className="text-[12px] font-medium text-[var(--text-muted)]">Description</div>
                     {project.readme.trim() ? (
                       <MarkdownRenderer markdown={project.readme} />
                     ) : (
-                      <div className="py-10 text-center space-y-2">
-                        <p className="text-[13px] text-[var(--text-muted)]">
-                          No README added to this project yet.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setEditingOverview(true)}
-                          className="h-[28px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] cursor-pointer"
-                        >
-                          Add README
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTitleDraft(project.title);
+                          setShortDescDraft(project.shortDescription);
+                          setReadmeDraft('');
+                          setOverviewEditTab('write');
+                          setEditingOverview(true);
+                        }}
+                        className="text-[13.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+                      >
+                        Add description…
+                      </button>
                     )}
                   </div>
+                )}
+              </div>
+            </div>
+          ) : activeTab === 'activity' ? (
+            <div className="flex-1 overflow-y-auto px-6 md:px-12 py-6">
+              <div className="max-w-[740px] mx-auto space-y-3">
+                {activityItems.length === 0 ? (
+                  <div className="py-16 text-center text-[13px] text-[var(--text-muted)]">
+                    No activity recorded for issues in this project yet.
+                  </div>
+                ) : (
+                  activityItems.map((entry) => (
+                    <div
+                      key={entry.id}
+                      onClick={() => onOpenIssue(entry.issue.id)}
+                      className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 hover:bg-[var(--bg-hover)] p-3.5 transition-colors cursor-pointer space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <UserAvatar user={entry.actor} size={18} />
+                          <span className="font-medium text-[var(--text-primary)] shrink-0">
+                            {entry.actor.name ?? entry.actor.login}
+                          </span>
+                          <span className="text-[var(--text-secondary)] truncate">{entry.summary}</span>
+                          <span className="text-[var(--text-muted)] truncate hidden sm:inline">
+                            · {entry.issue.title}
+                          </span>
+                        </div>
+                        <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums shrink-0">
+                          {formatRelativeDate(entry.at)}
+                        </span>
+                      </div>
+                      {entry.body && (
+                        <div className="pl-6 text-[12.5px] text-[var(--text-secondary)] line-clamp-2 flex items-start gap-1.5">
+                          <MessageSquare className="w-3.5 h-3.5 text-[var(--text-faint)] shrink-0 mt-0.5" />
+                          <span className="truncate">{entry.body}</span>
+                        </div>
+                      )}
+                    </div>
+                  ))
                 )}
               </div>
             </div>
@@ -1067,11 +1282,13 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                         menuWidth={180}
                         searchable={false}
                         value={project.closed ? 'closed' : 'open'}
-                        onChange={(val) =>
-                          void syncEngine.updateProjectLocal(project.id, {
-                            closed: val === 'closed',
-                          })
-                        }
+                        onChange={(val) => {
+                          if (val === 'closed' && !project.closed) {
+                            setConfirmCloseOpen(true);
+                          } else if (val === 'open' && project.closed) {
+                            void syncEngine.updateProjectLocal(project.id, { closed: false });
+                          }
+                        }}
                         options={[
                           {
                             value: 'open',
@@ -1247,6 +1464,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                               onClick={() => {
                                 setLabelFilter(null);
                                 setAssigneeFilter(active ? null : entry.key);
+                                setActiveTab('issues');
                               }}
                               className={`w-full flex items-center justify-between gap-2 h-[30px] px-2 -mx-2 rounded-[6px] text-[12.5px] transition-colors cursor-pointer ${
                                 active
@@ -1292,6 +1510,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                               onClick={() => {
                                 setAssigneeFilter(null);
                                 setLabelFilter(active ? null : entry.name);
+                                setActiveTab('issues');
                               }}
                               className={`w-full flex items-center justify-between gap-2 h-[30px] px-2 -mx-2 rounded-[6px] text-[12.5px] transition-colors cursor-pointer ${
                                 active
@@ -1327,6 +1546,18 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </aside>
         )}
       </div>
+
+      <ConfirmModal
+        open={confirmCloseOpen}
+        onClose={() => setConfirmCloseOpen(false)}
+        tone="primary"
+        title={`Close project "${project.title}"?`}
+        description="Closing this project marks it as closed on GitHub. Its issues remain untouched and you can reopen the project anytime."
+        confirmLabel="Close project"
+        onConfirm={async () => {
+          await syncEngine.updateProjectLocal(project.id, { closed: true });
+        }}
+      />
     </div>
   );
 };
