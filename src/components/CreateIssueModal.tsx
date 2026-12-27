@@ -29,6 +29,7 @@ interface CreateIssueModalProps {
   repos: RepoRecord[];
   defaultRepo: string;
   defaultStatus?: WorkflowStatus;
+  defaultMilestoneNumber?: number | null;
   defaultProjectId?: string | null;
   defaultProjectStatusOptionId?: string | null;
   defaultProjectStatusValue?: string | null;
@@ -45,6 +46,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   repos,
   defaultRepo,
   defaultStatus = 'todo',
+  defaultMilestoneNumber = null,
   defaultProjectId = null,
   defaultProjectStatusOptionId = null,
   defaultProjectStatusValue = null,
@@ -61,7 +63,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   const [priority, setPriority] = useState<PriorityLevel>(0);
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [selectedAssignees, setSelectedAssignees] = useState<string[]>([]);
-  const [milestoneNumber, setMilestoneNumber] = useState<number | null>(null);
+  const [milestoneNumber, setMilestoneNumber] = useState<number | null>(defaultMilestoneNumber);
   const [projectId, setProjectId] = useState<string | null>(defaultProjectId);
   const [createMore, setCreateMore] = useState(false);
   const [showLabelPicker, setShowLabelPicker] = useState(false);
@@ -72,6 +74,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
     if (!open) return;
     setRepoFullName(defaultRepo || repos[0]?.fullName || '');
     setStatus(defaultStatus);
+    setMilestoneNumber(defaultMilestoneNumber);
     setProjectId(defaultProjectId);
     void db.drafts.get('new-issue').then((draft) => {
       if (draft) {
@@ -84,7 +87,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
       }
     });
     setTimeout(() => titleRef.current?.focus(), 20);
-  }, [open, defaultRepo, defaultStatus, defaultProjectId, repos]);
+  }, [open, defaultRepo, defaultStatus, defaultMilestoneNumber, defaultProjectId, repos]);
 
   // Persist draft in IndexedDB as user types
   useEffect(() => {

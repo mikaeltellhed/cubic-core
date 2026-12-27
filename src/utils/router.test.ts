@@ -54,6 +54,21 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
       repoParam: 'acme/app',
     });
 
+    expect(parseAppUrl('/acme/app/milestones/3')).toMatchObject({
+      nav: { type: 'milestones', repo: 'acme/app', milestoneId: 'acme/app::m::3' },
+      repoParam: 'acme/app',
+    });
+
+    expect(
+      buildAppUrl({
+        nav: { type: 'milestones', repo: 'acme/app', milestoneId: 'acme/app::m::3' },
+        activeTab: 'all',
+        openIssueId: null,
+        activeOrg: 'all',
+        activeRepo: 'acme/app',
+      })
+    ).toBe('/acme/app/milestones/3');
+
     expect(parseAppUrl('/acme/app/projects')).toMatchObject({
       nav: { type: 'projects', owner: 'acme', repo: 'acme/app' },
     });

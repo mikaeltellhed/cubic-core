@@ -38,7 +38,7 @@ export type NavSection =
   | { type: 'my_issues' }
   | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'triage' | 'closed' }
   | { type: 'projects'; projectId?: string; owner?: string; repo?: string }
-  | { type: 'milestones'; repo?: string | 'all' }
+  | { type: 'milestones'; repo?: string | 'all'; milestoneId?: string }
   | { type: 'labels'; repo?: string | 'all' }
   | { type: 'saved_view'; viewId: string }
   | { type: 'settings'; tab?: SettingsTab };

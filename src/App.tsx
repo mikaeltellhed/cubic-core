@@ -25,6 +25,9 @@ const LabelsView = lazy(() =>
 const MilestonesView = lazy(() =>
   import('./components/MilestonesView').then((m) => ({ default: m.MilestonesView }))
 );
+const MilestoneDetailView = lazy(() =>
+  import('./components/MilestoneDetailView').then((m) => ({ default: m.MilestoneDetailView }))
+);
 const ProjectsView = lazy(() =>
   import('./components/ProjectsView').then((m) => ({ default: m.ProjectsView }))
 );
@@ -89,6 +92,10 @@ export function App() {
     statusOptionId?: string | null;
     statusValue?: string | null;
   }>({ projectId: null });
+  const [createMilestoneCtx, setCreateMilestoneCtx] = useState<{
+    repoFullName?: string;
+    milestoneNumber: number | null;
+  }>({ milestoneNumber: null });
   const [connectOpen, setConnectOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
@@ -343,6 +350,9 @@ export function App() {
       document.title = 'Inbox — Cubic';
     } else if (nav.type === 'my_issues') {
       document.title = 'My issues — Cubic';
+    } else if (nav.type === 'milestones' && nav.milestoneId) {
+      const ms = allMilestones.find((m) => m.id === nav.milestoneId);
+      document.title = ms ? `${ms.title} — Cubic` : 'Milestones — Cubic';
     } else if (nav.type === 'milestones') {
       document.title = 'Milestones — Cubic';
     } else if (nav.type === 'labels') {
@@ -1002,18 +1012,45 @@ export function App() {
             ) : nav.type === 'milestones' ? (
               (() => {
                 const milestoneRepo = nav.repo ?? 'all';
+                const activeMilestone = nav.milestoneId
+                  ? allMilestones.find((m) => m.id === nav.milestoneId)
+                  : undefined;
+                if (activeMilestone) {
+                  return (
+                    <MilestoneDetailView
+                      milestone={activeMilestone}
+                      allIssues={allIssues}
+                      labels={allLabels}
+                      milestones={allMilestones}
+                      projects={allProjects}
+                      projectItems={allProjectItems}
+                      display={display}
+                      onChangeDisplay={setDisplay}
+                      onBack={() => handleNavigate({ type: 'milestones', repo: milestoneRepo })}
+                      onOpenIssue={(id) => setOpenIssueId(id)}
+                      onOpenProject={handleOpenProject}
+                      syncRuntime={syncRuntime}
+                      livePollingEnabled={settings.livePollingEnabled !== false}
+                      rateBudgets={rateBudgets}
+                      onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                      onCreateIssueInMilestone={({ repoFullName, milestoneNumber, workflowStatus }) => {
+                        setCreateDefaultStatus(workflowStatus ?? 'todo');
+                        setCreateProjectCtx({ projectId: null });
+                        setCreateMilestoneCtx({ repoFullName, milestoneNumber });
+                        setCreateOpen(true);
+                      }}
+                    />
+                  );
+                }
                 return (
                   <MilestonesView
                     milestones={scopedMilestones}
                     issues={scopedIssues}
                     repos={scopedRepos}
                     activeRepo={milestoneRepo}
-                    onFilterByMilestone={(milestoneNumber) => {
-                      void updateSettings({ activeRepo: milestoneRepo });
-                      setNav({ type: 'all_issues', repo: milestoneRepo, tab: 'all' });
-                      setActiveTab('all');
-                      setFilters({ ...DEFAULT_FILTERS, milestones: [milestoneNumber] });
-                    }}
+                    onOpenMilestone={(milestoneId) =>
+                      setNav({ type: 'milestones', repo: milestoneRepo, milestoneId })
+                    }
                   />
                 );
               })()
@@ -1129,14 +1166,17 @@ export function App() {
             onClose={() => {
               setCreateOpen(false);
               setCreateProjectCtx({ projectId: null });
+              setCreateMilestoneCtx({ milestoneNumber: null });
             }}
             repos={scopedRepos.length > 0 ? scopedRepos : repos}
             defaultRepo={
-              activeRepo !== 'all'
+              createMilestoneCtx.repoFullName ??
+              (activeRepo !== 'all'
                 ? activeRepo
-                : scopedRepos[0]?.fullName ?? repos[0]?.fullName ?? ''
+                : scopedRepos[0]?.fullName ?? repos[0]?.fullName ?? '')
             }
             defaultStatus={createDefaultStatus}
+            defaultMilestoneNumber={createMilestoneCtx.milestoneNumber}
             defaultProjectId={createProjectCtx.projectId}
             defaultProjectStatusOptionId={createProjectCtx.statusOptionId}
             defaultProjectStatusValue={createProjectCtx.statusValue}

@@ -13,7 +13,7 @@ interface MilestonesViewProps {
   issues: GitHubIssue[];
   repos: RepoRecord[];
   activeRepo: string | 'all';
-  onFilterByMilestone: (milestoneNumber: number) => void;
+  onOpenMilestone: (milestoneId: string) => void;
 }
 
 export const MilestonesView: React.FC<MilestonesViewProps> = ({
@@ -21,7 +21,7 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
   issues,
   repos,
   activeRepo,
-  onFilterByMilestone,
+  onOpenMilestone,
 }) => {
   const [showCreate, setShowCreate] = useState(false);
   const [stateFilter, setStateFilter] = useState<'open' | 'closed' | 'all'>('open');
@@ -292,7 +292,7 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
                 return (
                   <div
                     key={m.id}
-                    onClick={() => onFilterByMilestone(m.number)}
+                    onClick={() => onOpenMilestone(m.id)}
                     className="group grid grid-cols-[minmax(220px,1fr)_130px_90px_110px_76px] items-center h-[48px] px-5 hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                   >
                     {/* Name */}

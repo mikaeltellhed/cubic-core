@@ -214,6 +214,20 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
     }
 
     if (third === 'milestones') {
+      if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
+        return {
+          nav: {
+            type: 'milestones',
+            repo: repoFullName,
+            milestoneId: `${repoFullName}::m::${Number(fourth)}`,
+          },
+          activeTab: 'all',
+          openIssueId: null,
+          projectSlug: null,
+          orgParam: null,
+          repoParam: repoFullName,
+        };
+      }
       return {
         nav: { type: 'milestones', repo: repoFullName },
         activeTab: 'all',
@@ -307,11 +321,18 @@ export function buildAppUrl(params: {
       return appendOrgQuery('/projects', activeOrg);
     }
 
-    case 'milestones':
+    case 'milestones': {
+      if (nav.milestoneId) {
+        const parts = nav.milestoneId.split('::m::');
+        if (parts.length === 2 && parts[0].includes('/') && /^\d+$/.test(parts[1]) && Number(parts[1]) > 0) {
+          return `/${parts[0]}/milestones/${Number(parts[1])}`;
+        }
+      }
       if (nav.repo && nav.repo !== 'all' && nav.repo.includes('/')) {
         return `/${nav.repo}/milestones`;
       }
       return appendOrgQuery('/milestones', activeOrg);
+    }
 
     case 'labels':
       if (nav.repo && nav.repo !== 'all' && nav.repo.includes('/')) {
@@ -357,4 +378,15 @@ export function buildProjectShareUrl(project: {
     return `${origin}/projects/${encodeURIComponent(project.ownerLogin)}/${project.number}`;
   }
   return `${origin}/projects/id/${encodeURIComponent(project.id)}`;
+}
+
+export function buildMilestoneShareUrl(milestone: {
+  repoFullName: string;
+  number: number;
+}): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  if (milestone.repoFullName && milestone.number > 0) {
+    return `${origin}/${milestone.repoFullName}/milestones/${milestone.number}`;
+  }
+  return `${origin}/${milestone.repoFullName}/milestones`;
 }

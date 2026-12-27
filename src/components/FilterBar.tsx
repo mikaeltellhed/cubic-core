@@ -65,6 +65,11 @@ export const FilterMenuButton: React.FC<{
     setCategory('menu');
     setMenuSearch('');
     setTimeout(() => inputRef.current?.focus(), 10);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setTimeout(() => inputRef.current?.focus(), 10);
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         onOpenChange(false);
