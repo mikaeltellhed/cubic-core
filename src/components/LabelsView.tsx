@@ -3,6 +3,7 @@ import { FolderGit2, Pencil, Plus, Search, Tag, Trash2, X } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubLabel, RepoRecord } from '../types/github';
 import { getDisplayLabels } from '../utils/priority';
+import { ConfirmModal } from './ConfirmModal';
 import { ModalDialog } from './ModalDialog';
 import { SelectMenu } from './SelectMenu';
 
@@ -30,6 +31,7 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
   const [labelName, setLabelName] = useState('');
   const [labelColor, setLabelColor] = useState('5e6ad2');
   const [labelDesc, setLabelDesc] = useState('');
+  const [pendingDelete, setPendingDelete] = useState<{ label: GitHubLabel; count: number } | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -317,7 +319,7 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void syncEngine.deleteLabelLocal(label.id)}
+                      onClick={() => setPendingDelete({ label, count })}
                       title="Delete label"
                       className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] cursor-pointer"
                     >
@@ -331,6 +333,31 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
         </div>
         )}
       </div>
+
+      <ConfirmModal
+        open={pendingDelete !== null}
+        onClose={() => setPendingDelete(null)}
+        tone="danger"
+        title={`Delete label "${pendingDelete?.label.name ?? ''}"?`}
+        description={
+          <>
+            This permanently removes the label from{' '}
+            <code className="font-mono-tabular text-[12px]">{pendingDelete?.label.repoFullName}</code> on GitHub and{' '}
+            <strong>cannot be undone</strong>.
+            {pendingDelete && pendingDelete.count > 0 && (
+              <>
+                {' '}
+                It will also be removed from {pendingDelete.count} issue{pendingDelete.count === 1 ? '' : 's'}.
+              </>
+            )}
+          </>
+        }
+        confirmLabel="Delete label"
+        onConfirm={async () => {
+          if (!pendingDelete) return;
+          await syncEngine.deleteLabelLocal(pendingDelete.label.id);
+        }}
+      />
     </div>
   );
 };

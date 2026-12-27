@@ -3,6 +3,7 @@ import { Calendar, CheckCircle2, Diamond, FolderGit2, Plus, RefreshCw, RotateCcw
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubMilestone, RepoRecord } from '../types/github';
 import { formatDueDate } from '../utils/time';
+import { ConfirmModal } from './ConfirmModal';
 import { ProgressRing } from './Icons';
 import { ModalDialog } from './ModalDialog';
 import { SelectMenu } from './SelectMenu';
@@ -29,6 +30,12 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
   const [description, setDescription] = useState('');
   const [dueDate, setDueDate] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [pendingAction, setPendingAction] = useState<{
+    kind: 'delete' | 'close';
+    milestone: GitHubMilestone;
+    openCount: number;
+    totalCount: number;
+  } | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -348,11 +355,18 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
                     >
                       <button
                         type="button"
-                        onClick={() =>
-                          void syncEngine.updateMilestoneLocal(m.id, {
-                            state: m.state === 'open' ? 'closed' : 'open',
-                          })
-                        }
+                        onClick={() => {
+                          if (m.state === 'open') {
+                            setPendingAction({
+                              kind: 'close',
+                              milestone: m,
+                              openCount,
+                              totalCount: total,
+                            });
+                          } else {
+                            void syncEngine.updateMilestoneLocal(m.id, { state: 'open' });
+                          }
+                        }}
                         title={m.state === 'open' ? 'Close milestone' : 'Reopen milestone'}
                         className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] cursor-pointer"
                       >
@@ -364,7 +378,14 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void syncEngine.deleteMilestoneLocal(m.id)}
+                        onClick={() =>
+                          setPendingAction({
+                            kind: 'delete',
+                            milestone: m,
+                            openCount,
+                            totalCount: total,
+                          })
+                        }
                         title="Delete milestone"
                         className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-active)] cursor-pointer"
                       >
@@ -378,6 +399,47 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        open={pendingAction !== null}
+        onClose={() => setPendingAction(null)}
+        tone={pendingAction?.kind === 'delete' ? 'danger' : 'primary'}
+        title={
+          pendingAction?.kind === 'delete'
+            ? `Delete milestone "${pendingAction.milestone.title}"?`
+            : `Close milestone "${pendingAction?.milestone.title ?? ''}"?`
+        }
+        description={
+          pendingAction?.kind === 'delete' ? (
+            <>
+              This permanently deletes the milestone on GitHub and <strong>cannot be undone</strong>.
+              {pendingAction.totalCount > 0 && (
+                <>
+                  {' '}
+                  {pendingAction.totalCount} linked issue{pendingAction.totalCount === 1 ? '' : 's'} will remain
+                  intact without a milestone.
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              {pendingAction && pendingAction.openCount > 0
+                ? `There ${pendingAction.openCount === 1 ? 'is still 1 open issue' : `are still ${pendingAction.openCount} open issues`} in this milestone. `
+                : ''}
+              Closing it marks the milestone as closed on GitHub (you can reopen it anytime).
+            </>
+          )
+        }
+        confirmLabel={pendingAction?.kind === 'delete' ? 'Delete milestone' : 'Close milestone'}
+        onConfirm={async () => {
+          if (!pendingAction) return;
+          if (pendingAction.kind === 'delete') {
+            await syncEngine.deleteMilestoneLocal(pendingAction.milestone.id);
+          } else {
+            await syncEngine.updateMilestoneLocal(pendingAction.milestone.id, { state: 'closed' });
+          }
+        }}
+      />
     </div>
   );
 };

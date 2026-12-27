@@ -22,6 +22,7 @@ import type {
   RepoRecord,
 } from '../types/github';
 import { formatDueDate } from '../utils/time';
+import { ConfirmModal } from './ConfirmModal';
 import { getProjectAccentColor, ProgressRing, ProjectCubeIcon } from './Icons';
 import { ModalDialog } from './ModalDialog';
 import { SelectMenu } from './SelectMenu';
@@ -55,6 +56,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   const [title, setTitle] = useState('');
   const [shortDescription, setShortDescription] = useState('');
   const [readme, setReadme] = useState('');
+  const [pendingCloseProject, setPendingCloseProject] = useState<GitHubProject | null>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -564,11 +566,13 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                       >
                         <button
                           type="button"
-                          onClick={() =>
-                            void syncEngine.updateProjectLocal(project.id, {
-                              closed: !project.closed,
-                            })
-                          }
+                          onClick={() => {
+                            if (!project.closed) {
+                              setPendingCloseProject(project);
+                            } else {
+                              void syncEngine.updateProjectLocal(project.id, { closed: false });
+                            }
+                          }}
                           title={project.closed ? 'Reopen project' : 'Close project'}
                           aria-label={project.closed ? 'Reopen project' : 'Close project'}
                           className="opacity-0 group-hover:opacity-100 w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] transition-opacity cursor-pointer"
@@ -588,6 +592,19 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        open={pendingCloseProject !== null}
+        onClose={() => setPendingCloseProject(null)}
+        tone="primary"
+        title={`Close project "${pendingCloseProject?.title ?? ''}"?`}
+        description="Closing this project marks it as closed on GitHub. Its issues remain untouched and you can reopen the project anytime."
+        confirmLabel="Close project"
+        onConfirm={async () => {
+          if (!pendingCloseProject) return;
+          await syncEngine.updateProjectLocal(pendingCloseProject.id, { closed: true });
+        }}
+      />
     </div>
   );
 };
