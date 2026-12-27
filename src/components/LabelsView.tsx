@@ -34,7 +34,8 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
 
   useEffect(() => {
     setLabelRepo(activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? '');
-  }, [activeRepo, repos]);
+    void syncEngine.syncAllMetadata(activeRepo);
+  }, [activeRepo, repos.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (modalOpen) {
@@ -61,7 +62,9 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
   };
 
   const scopedLabels = labels
-    .filter((l) => (activeRepo === 'all' ? true : l.repoFullName === activeRepo))
+    .filter((l) =>
+      activeRepo === 'all' ? true : l.repoFullName.toLowerCase() === activeRepo.toLowerCase()
+    )
     .filter((l) => getDisplayLabels([l.name]).length > 0)
     .filter(
       (l) =>

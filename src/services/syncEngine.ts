@@ -2801,8 +2801,11 @@ class SyncEngine {
       const actorId = settings.viewer?.id ?? null;
 
       if (!isFull) {
-        // Fast delta sync uses the stable-URL 0-cost ETag probe!
-        await this.pollRepoHead(fullName, { background: false });
+        // Fast delta sync: run 0-cost ETag head probe + conditional labels/milestones check!
+        await Promise.all([
+          this.pollRepoHead(fullName, { background: false }),
+          this.syncRepoMetadata(fullName, { background: false }),
+        ]);
         return;
       }
 
@@ -2876,36 +2879,98 @@ class SyncEngine {
     }
   }
 
-  /** Refresh labels & milestones conditionally (slow 10m cadence) */
-  async syncRepoMetadata(fullName: string): Promise<void> {
+  /** Refresh labels & milestones conditionally (0-cost ETag 304 when unchanged) */
+  async syncRepoMetadata(
+    fullName: string,
+    options: { background?: boolean } = { background: true }
+  ): Promise<void> {
     const settings = await getSettings();
     if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
     const repo = await db.repos.get(fullName);
     if (!repo || repo.isDemo) return;
     const token = await ensureFreshToken(settings.githubToken);
-    if (!requestGovernor.canRunBackgroundPoll('core', Boolean(token))) return;
+    if (options.background && !requestGovernor.canRunBackgroundPoll('core', Boolean(token))) return;
 
     try {
+      const actorId = settings.viewer?.id ?? null;
       const [labelsRes, milestonesRes] = await Promise.all([
         githubApi.listLabels(repo.owner, repo.name, token, repo.etagLabels),
         githubApi.listMilestones(repo.owner, repo.name, token, repo.etagMilestones),
       ]);
-      let hits = repo.cacheHits304 ?? 0;
-      if (labelsRes.notModified) hits += 1;
-      else if (labelsRes.labels.length > 0) {
-        await db.labels.bulkPut(labelsRes.labels.map((l) => mapRawLabel(l, fullName)));
-      }
-      if (milestonesRes.notModified) hits += 1;
-      else if (milestonesRes.milestones.length > 0) {
-        await db.milestones.bulkPut(milestonesRes.milestones.map((m) => mapRawMilestone(m, fullName)));
-      }
-      await db.repos.update(fullName, {
-        etagLabels: labelsRes.etag ?? repo.etagLabels,
-        etagMilestones: milestonesRes.etag ?? repo.etagMilestones,
-        cacheHits304: hits,
-      });
+
+      await db.transaction(
+        'rw',
+        [db.labels, db.milestones, db.mutations, db.repos, db.settings],
+        async () => {
+          const curSettings = await db.settings.get('singleton');
+          if (actorId !== null && (curSettings?.viewer?.id ?? null) !== actorId) return;
+
+          const latestRepo = await db.repos.get(fullName);
+          if (!latestRepo) return;
+
+          let hits = latestRepo.cacheHits304 ?? 0;
+
+          if (labelsRes.notModified) {
+            hits += 1;
+          } else {
+            const pendingLabelKeys = new Set(
+              (await db.mutations.where('repoFullName').equals(fullName).toArray())
+                .filter((m) => m.entityType === 'label')
+                .map((m) => m.entityKey)
+            );
+            const mappedLabels = labelsRes.labels.map((l) => mapRawLabel(l, fullName));
+            const freshIds = new Set(mappedLabels.map((l) => l.id));
+            const existing = await db.labels.where('repoFullName').equals(fullName).toArray();
+            for (const old of existing) {
+              if (!freshIds.has(old.id) && !pendingLabelKeys.has(old.id)) {
+                await db.labels.delete(old.id);
+              }
+            }
+            const toPut = mappedLabels.filter((l) => !pendingLabelKeys.has(l.id));
+            if (toPut.length > 0) await db.labels.bulkPut(toPut);
+          }
+
+          if (milestonesRes.notModified) {
+            hits += 1;
+          } else {
+            const pendingMsKeys = new Set(
+              (await db.mutations.where('repoFullName').equals(fullName).toArray())
+                .filter((m) => m.entityType === 'milestone')
+                .map((m) => m.entityKey)
+            );
+            const mappedMs = milestonesRes.milestones.map((m) => mapRawMilestone(m, fullName));
+            const freshIds = new Set(mappedMs.map((m) => m.id));
+            const existing = await db.milestones.where('repoFullName').equals(fullName).toArray();
+            for (const old of existing) {
+              if (!freshIds.has(old.id) && old.number > 0 && !pendingMsKeys.has(old.id)) {
+                await db.milestones.delete(old.id);
+              }
+            }
+            const toPut = mappedMs.filter((m) => !pendingMsKeys.has(m.id));
+            if (toPut.length > 0) await db.milestones.bulkPut(toPut);
+          }
+
+          await db.repos.update(fullName, {
+            etagLabels: labelsRes.etag ?? latestRepo.etagLabels,
+            etagMilestones: milestonesRes.etag ?? latestRepo.etagMilestones,
+            cacheHits304: hits,
+          });
+        }
+      );
     } catch {
       // Non-fatal
+    }
+  }
+
+  /** Trigger a conditional 0-cost ETag metadata refresh (milestones + labels) for one or all repos */
+  async syncAllMetadata(repoFullName: string | 'all' = 'all'): Promise<void> {
+    if (repoFullName !== 'all') {
+      await this.syncRepoMetadata(repoFullName, { background: false });
+      return;
+    }
+    const repos = await db.repos.filter((r) => !r.isDemo).toArray();
+    for (const r of repos) {
+      await this.syncRepoMetadata(r.fullName, { background: false });
     }
   }
 
@@ -3435,11 +3500,13 @@ class SyncEngine {
     for (const job of jobs) {
       if (!this.jobNextDue.has(job.key)) {
         const initialDelay =
-          job.kind === 'labels_milestones' || job.kind === 'projects_discovery'
-            ? 300_000
-            : job.kind === 'open_issue_subissues'
-              ? 30_000
-              : 1_500;
+          job.kind === 'projects_discovery'
+            ? 120_000
+            : job.kind === 'labels_milestones'
+              ? 15_000
+              : job.kind === 'open_issue_subissues'
+                ? 30_000
+                : 1_500;
         this.jobNextDue.set(job.key, now + initialDelay);
       }
     }

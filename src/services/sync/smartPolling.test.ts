@@ -718,4 +718,56 @@ describe('Smart Polling — Outbox Rate-Limit Preservation, Split Creation & Par
     expect(syncEngine.getState().livePollingEnabled).toBe(true);
     expect((await db.settings.get('singleton'))?.livePollingEnabled).toBe(true);
   });
+
+  it('syncs new milestones & labels during delta refresh and prunes deleted milestones safely', async () => {
+    await seedRealRepo();
+
+    let milestoneCall = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/issues?')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/labels?')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/milestones?')) {
+        milestoneCall += 1;
+        if (milestoneCall === 1) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 5001,
+                number: 1,
+                title: 'v1.0 Launch',
+                description: 'First milestone',
+                state: 'open',
+                open_issues: 3,
+                closed_issues: 1,
+                due_on: '2027-01-15T00:00:00Z',
+                html_url: 'https://github.com/acme/app/milestone/1',
+              },
+            ]),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', ETag: '"ms-etag-1"' },
+            }
+          );
+        }
+        return new Response(null, { status: 304, headers: { ETag: '"ms-etag-1"' } });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    // Delta refresh (full: false) must pick up the new milestone!
+    await syncEngine.syncRepo('acme/app', { full: false });
+    const ms = await db.milestones.get('acme/app::m::1');
+    expect(ms?.title).toBe('v1.0 Launch');
+    expect((await db.repos.get('acme/app'))?.etagMilestones).toBe('"ms-etag-1"');
+
+    // Second check hits 304 and increments cacheHits304 without losing cached milestone
+    await syncEngine.syncAllMetadata('acme/app');
+    expect(await db.milestones.get('acme/app::m::1')).toBeDefined();
+    expect((await db.repos.get('acme/app'))?.cacheHits304).toBeGreaterThanOrEqual(1);
+  });
 });

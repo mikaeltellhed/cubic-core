@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Calendar, CheckCircle2, Diamond, FolderGit2, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Calendar, CheckCircle2, Diamond, FolderGit2, Plus, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubMilestone, RepoRecord } from '../types/github';
 import { formatDueDate } from '../utils/time';
@@ -28,11 +28,14 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setNewRepo(activeRepo !== 'all' ? activeRepo : repos[0]?.fullName ?? '');
-  }, [activeRepo, repos]);
+    // Immediately check GitHub (0-cost ETag 304 when unchanged) when opening Milestones
+    void syncEngine.syncAllMetadata(activeRepo);
+  }, [activeRepo, repos.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (showCreate) {
@@ -41,7 +44,9 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
   }, [showCreate]);
 
   const scoped = milestones
-    .filter((m) => (activeRepo === 'all' ? true : m.repoFullName === activeRepo))
+    .filter((m) =>
+      activeRepo === 'all' ? true : m.repoFullName.toLowerCase() === activeRepo.toLowerCase()
+    )
     .filter((m) => (stateFilter === 'all' ? true : m.state === stateFilter));
 
   const handleCreate = async (e?: React.FormEvent) => {
@@ -71,14 +76,33 @@ export const MilestonesView: React.FC<MilestonesViewProps> = ({
           <span className="text-[12px] text-[var(--text-muted)] tabular-nums">{scoped.length}</span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowCreate(true)}
-          className="h-[28px] px-2.5 rounded-[7px] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>New milestone</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                await syncEngine.syncAllMetadata(activeRepo);
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+            title="Refresh milestones from GitHub"
+            aria-label="Refresh milestones"
+            className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-[var(--accent-fg)]' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="h-[28px] px-2.5 rounded-[7px] text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New milestone</span>
+          </button>
+        </div>
       </header>
 
       {/* Row 2: Capsule Pill Tabs */}
