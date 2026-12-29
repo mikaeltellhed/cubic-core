@@ -236,7 +236,7 @@ export async function graphqlRequest<T>(
   return isMutation ? exec() : requestGovernor.runRead(exec);
 }
 
-const PROJECT_FIELDS_FRAGMENT = `
+const PROJECT_METADATA_FRAGMENT = `
   id
   number
   title
@@ -245,7 +245,6 @@ const PROJECT_FIELDS_FRAGMENT = `
   closed
   url
   updatedAt
-  items { totalCount }
   owner {
     __typename
     ... on Organization { id login avatarUrl }
@@ -275,6 +274,11 @@ const PROJECT_FIELDS_FRAGMENT = `
       }
     }
   }
+`;
+
+const PROJECT_FIELDS_FRAGMENT = `
+  ${PROJECT_METADATA_FRAGMENT}
+  items { totalCount }
 `;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -610,7 +614,7 @@ export const githubGraphql = {
       query ProjectItems($projectId: ID!, $after: String) {
         node(id: $projectId) {
           ... on ProjectV2 {
-            ${PROJECT_FIELDS_FRAGMENT}
+            ${PROJECT_METADATA_FRAGMENT}
             items(first: 100, after: $after) {
               totalCount
               pageInfo { hasNextPage endCursor }

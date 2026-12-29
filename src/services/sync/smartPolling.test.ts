@@ -1127,8 +1127,14 @@ describe('Polling Audit Regression Suite (Waves 1–3)', () => {
       })
     );
 
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(
+    let capturedQuery = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      try {
+        capturedQuery = JSON.parse(String(init?.body ?? '{}')).query ?? '';
+      } catch {
+        capturedQuery = '';
+      }
+      return new Response(
         JSON.stringify({
           data: {
             node: {
@@ -1180,9 +1186,13 @@ describe('Polling Audit Regression Suite (Waves 1–3)', () => {
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
-    );
+    });
 
     await syncEngine.syncProjectItems('PVT_1');
+
+    // Ensure GraphQL query never has conflicting `items { totalCount }` and `items(first: 100, ...)`
+    expect(capturedQuery).not.toMatch(/\bitems\s*\{/);
+    expect(capturedQuery).toMatch(/\bitems\s*\(\s*first:\s*100/);
 
     const proj = await db.projects.get('PVT_1');
     expect(proj?.title).toBe('Renamed Project Title');
