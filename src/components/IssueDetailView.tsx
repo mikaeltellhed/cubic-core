@@ -14,6 +14,7 @@ import {
   Edit3,
   ExternalLink,
   GitCommit,
+  Github,
   GitPullRequest,
   Hash,
   Link2,
@@ -181,6 +182,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(null);
 
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedGithubLink, setCopiedGithubLink] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [deepLinkState, setDeepLinkState] = useState<{
     status: 'idle' | 'loading' | 'auth_required' | 'not_found' | 'error';
@@ -553,6 +555,12 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     void navigator.clipboard?.writeText(buildIssueShareUrl(issue));
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 1600);
+  };
+
+  const handleCopyGithubUrl = () => {
+    void navigator.clipboard?.writeText(issue.html_url);
+    setCopiedGithubLink(true);
+    setTimeout(() => setCopiedGithubLink(false), 1600);
   };
 
   const handleCopyId = () => {
@@ -1343,20 +1351,35 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
 
         {/* Right Properties Sidebar */}
         <aside className="w-[268px] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-y-auto px-5 py-4 space-y-6 hidden md:block">
-          {/* Top Quick Action Pills (Copy URL, Copy #ID, Open on GitHub) */}
+          {/* Top Quick Action Pills (Copy Cubic URL, Copy GitHub URL, Copy #ID, Open on GitHub) */}
           <div className="flex items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={handleCopyUrl}
               title={copiedLink ? 'Copied Cubic link!' : 'Copy Cubic issue link'}
+              aria-label="Copy Cubic issue link"
               className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               {copiedLink ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Link2 className="w-3.5 h-3.5" />}
             </button>
             <button
               type="button"
+              onClick={handleCopyGithubUrl}
+              title={copiedGithubLink ? 'Copied GitHub link!' : 'Copy GitHub issue link'}
+              aria-label="Copy GitHub issue link"
+              className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              {copiedGithubLink ? (
+                <Check className="w-3.5 h-3.5 text-[var(--success)]" />
+              ) : (
+                <Github className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={handleCopyId}
-              title="Copy issue number"
+              title={copiedId ? 'Copied issue number!' : 'Copy issue number'}
+              aria-label="Copy issue number"
               className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               {copiedId ? <Check className="w-3.5 h-3.5 text-[var(--success)]" /> : <Copy className="w-3.5 h-3.5" />}
@@ -1366,6 +1389,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               title="Open on GitHub"
+              aria-label="Open on GitHub"
               className="w-[28px] h-[28px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
               <ExternalLink className="w-3.5 h-3.5" />
