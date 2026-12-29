@@ -17,6 +17,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  MoreHorizontal,
   Pencil,
   Plus,
   Quote,
@@ -40,7 +41,9 @@ import type {
   GitHubUser,
   LockReason,
   PriorityLevel,
+  ProjectFieldDef,
   RateBudgetRecord,
+  WorkflowStatus,
 } from '../types/github';
 import { parseTaskStats, toggleTaskInMarkdown } from '../utils/markdown';
 import {
@@ -1600,7 +1603,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
             <span className="text-[12px] font-medium text-[var(--text-muted)] block">Project</span>
 
             {issueProjectItems.length > 0 && (
-              <div className="space-y-2">
+              <div className="space-y-0.5">
                 {issueProjectItems.map((pi) => {
                   const proj = projectById.get(pi.projectId);
                   if (!proj) return null;
@@ -1609,61 +1612,14 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   );
 
                   return (
-                    <div key={pi.id} className="space-y-1">
-                      <div className="group flex items-center justify-between gap-1 -mx-2.5 px-2.5 h-[30px] rounded-[7px] hover:bg-[var(--bg-hover)] transition-colors">
-                        <button
-                          type="button"
-                          onClick={() => onOpenProject?.(proj.id)}
-                          className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
-                        >
-                          <ProjectCubeIcon size={14} className="text-[var(--text-secondary)]" />
-                          <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-                            {proj.title}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          title={`Remove from ${proj.title}`}
-                          aria-label={`Remove from ${proj.title}`}
-                          onClick={() => void syncEngine.removeIssueFromProjectLocal(proj.id, issue.id)}
-                          className="opacity-0 group-hover:opacity-100 w-5 h-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-
-                      {statusField && statusField.options && statusField.options.length > 0 && (
-                        <div className="pl-5">
-                          <SelectMenu
-                            ariaLabel={`${proj.title} status`}
-                            searchPlaceholder="Set project status…"
-                            showChevron={true}
-                            variant="pill"
-                            align="right"
-                            menuWidth={210}
-                            value={pi.statusOptionId ?? ''}
-                            onChange={(nextOptId) => {
-                              const opt = statusField.options?.find((o) => o.id === nextOptId);
-                              void syncEngine.updateProjectItemFieldLocal(
-                                proj.id,
-                                pi.id,
-                                statusField,
-                                nextOptId
-                                  ? { singleSelectOptionId: nextOptId, displayValue: opt?.name }
-                                  : null
-                              );
-                            }}
-                            options={[
-                              { value: '', label: 'No status', muted: true },
-                              ...statusField.options.map((o) => ({
-                                value: o.id,
-                                label: o.name,
-                              })),
-                            ]}
-                          />
-                        </div>
-                      )}
-                    </div>
+                    <ProjectSidebarRow
+                      key={pi.id}
+                      project={proj}
+                      item={pi}
+                      statusField={statusField}
+                      issueId={issue.id}
+                      onOpenProject={onOpenProject}
+                    />
                   );
                 })}
               </div>
@@ -1970,6 +1926,162 @@ const TimelineEventRow: React.FC<{
         {detail}
         <span>·</span>
         <time title={formatFullDate(event.created_at)}>{formatRelativeDate(event.created_at)}</time>
+      </div>
+    </div>
+  );
+};
+
+function projectStatusToWorkflow(name?: string | null): WorkflowStatus {
+  const lower = (name ?? '').trim().toLowerCase();
+  if (!lower) return 'backlog';
+  if (lower.includes('done') || lower.includes('complete') || lower.includes('shipped')) return 'done';
+  if (lower.includes('cancel') || lower.includes("won't") || lower.includes('wont')) return 'canceled';
+  if (lower.includes('review') || lower.includes('qa') || lower.includes('verify')) return 'in_review';
+  if (lower.includes('progress') || lower.includes('doing') || lower.includes('active')) return 'in_progress';
+  if (lower.includes('triage')) return 'triage';
+  if (lower.includes('backlog') || lower.includes('icebox')) return 'backlog';
+  return 'todo';
+}
+
+const ProjectSidebarRow: React.FC<{
+  project: GitHubProject;
+  item: GitHubProjectItem;
+  statusField?: ProjectFieldDef;
+  issueId: string;
+  onOpenProject?: (projectId: string) => void;
+}> = ({ project, item, statusField, issueId, onOpenProject }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const actionBtnRef = useRef<HTMLButtonElement>(null);
+
+  const statusLabel = item.statusValue || 'No status';
+  const statusWorkflow = projectStatusToWorkflow(item.statusValue);
+  const options = statusField?.options ?? [];
+
+  return (
+    <div className="group flex items-center justify-between gap-1.5 -mx-2.5 px-2.5 h-[30px] rounded-[7px] hover:bg-[var(--bg-hover)] transition-colors">
+      <button
+        type="button"
+        onClick={() => onOpenProject?.(project.id)}
+        title={`Open ${project.title}`}
+        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+      >
+        <ProjectCubeIcon size={14} className="text-[var(--text-secondary)] shrink-0" />
+        <span className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+          {project.title}
+        </span>
+      </button>
+
+      <div className="flex items-center gap-1 shrink-0">
+        {options.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            title={`Project status: ${statusLabel}`}
+            aria-label={`Project status: ${statusLabel}`}
+            className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
+          >
+            <StatusIcon status={statusWorkflow} size={13.5} />
+          </button>
+        )}
+
+        <button
+          ref={actionBtnRef}
+          type="button"
+          onClick={() => setMenuOpen((v) => !v)}
+          title={`${project.title} actions`}
+          aria-label={`${project.title} actions`}
+          aria-expanded={menuOpen}
+          aria-haspopup="menu"
+          className={`w-5 h-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-active)] transition-opacity cursor-pointer ${
+            menuOpen ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+          }`}
+        >
+          <MoreHorizontal className="w-3.5 h-3.5" />
+        </button>
+
+        <AnchoredPopover
+          open={menuOpen}
+          onClose={() => setMenuOpen(false)}
+          anchorRef={actionBtnRef}
+          width={208}
+          placement="left-start"
+        >
+          <div className="p-1.5 space-y-0.5">
+            {statusField && options.length > 0 && (
+              <>
+                <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                  Project status
+                </div>
+                {options.map((opt) => {
+                  const isSelected =
+                    item.statusOptionId === opt.id ||
+                    (!item.statusOptionId &&
+                      item.statusValue?.toLowerCase() === opt.name.toLowerCase());
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        void syncEngine.updateProjectItemFieldLocal(project.id, item.id, statusField, {
+                          singleSelectOptionId: opt.id,
+                          displayValue: opt.name,
+                        });
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 h-[28px] rounded-[6px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <StatusIcon status={projectStatusToWorkflow(opt.name)} size={13} />
+                        <span className="truncate">{opt.name}</span>
+                      </span>
+                      {isSelected && <Check className="w-3 h-3 text-[var(--accent-fg)] shrink-0" />}
+                    </button>
+                  );
+                })}
+                {item.statusOptionId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void syncEngine.updateProjectItemFieldLocal(project.id, item.id, statusField, null);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 h-[28px] rounded-[6px] text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                  >
+                    <StatusIcon status="backlog" size={13} />
+                    <span>Clear status</span>
+                  </button>
+                )}
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+              </>
+            )}
+
+            {onOpenProject && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenProject(project.id);
+                }}
+                className="w-full flex items-center gap-2 px-2.5 h-[28px] rounded-[6px] text-[12.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <ProjectCubeIcon size={13} />
+                <span>Open project</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                void syncEngine.removeIssueFromProjectLocal(project.id, issueId);
+              }}
+              className="w-full flex items-center gap-2 px-2.5 h-[28px] rounded-[6px] text-[12.5px] text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Remove from project</span>
+            </button>
+          </div>
+        </AnchoredPopover>
       </div>
     </div>
   );
