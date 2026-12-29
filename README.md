@@ -123,16 +123,18 @@ During local development (`pnpm dev`), Cubic requires **zero secrets** and suppo
 2. **Public Repositories (Read-Only)** — load any public `owner/repo` immediately without signing in
 3. **Optional GitHub OAuth Device Flow** — set `VITE_GITHUB_CLIENT_ID` to your own development GitHub App with Device Flow enabled
 
-## Self-Hosting on Cloudflare Workers (Zero Secrets in Git)
+## Self-Hosting at `cubic.yourdomain.com` (Cloudflare Workers)
 
 Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/index.ts), and strict CSP headers in [public/_headers](public/_headers). No account IDs or secrets are committed to Git:
 
-1. Create a GitHub App with **Issues (Read & write)**, **Organization Projects (Read & write)**, and **Metadata (Read-only)** permissions, keep **User-to-server token expiration** enabled, and add `https://<your-domain>/api/auth/callback` as its Redirect URI.
-2. Connect your fork in **Cloudflare Dashboard → Workers & Pages → Create → Import a repository** (build command: `pnpm build`, deploy command: `npx wrangler deploy`).
-3. Add two encrypted runtime secrets in **Worker → Settings → Variables and Secrets** (never commit these to Git):
-   - `GITHUB_CLIENT_SECRET` — from your GitHub App **Credentials → Client secrets**
-   - `SESSION_SECRET` — random 32-byte key (`openssl rand -base64 32`)
-4. Attach your custom domain under **Worker → Settings → Domains & Routes**.
+1. **Create a GitHub App** with Homepage `https://cubic.yourdomain.com` and Callback URL `https://cubic.yourdomain.com/api/auth/callback`, keep **User-to-server token expiration** enabled, and grant **Issues (Read & write)**, **Metadata (Read-only)**, **Organization Projects (Read & write)**, and optionally **Pull requests (Read-only)** & **Issue fields (Read & write)**.
+2. **Deploy pinned to a release tag** (no need to track `main`!):
+   - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch in your fork at any release tag (e.g. `v0.1.0`), set **Build command** `pnpm build`, **Deploy command** `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git merge --ff-only v0.2.0 && git push`.
+   - **Or direct CLI deploy (no fork):** `git clone --depth 1 --branch v0.1.0 https://github.com/mikaeltellhed/cubic-issues.git`, `pnpm install && pnpm build`, `npx wrangler deploy --var GITHUB_CLIENT_ID:<your-client-id>`.
+3. **Add runtime secrets** in **Worker → Settings → Variables and Secrets** (`GITHUB_CLIENT_SECRET` and `SESSION_SECRET` from `openssl rand -base64 32`).
+4. **Attach `cubic.yourdomain.com`** under **Worker → Settings → Domains & Routes → + Add → Custom Domain** (Cloudflare handles DNS + TLS automatically).
+
+See the full step-by-step guide (including a GitHub Actions tag-deploy workflow) at **[docs.cubicissues.dev/self-hosting](https://docs.cubicissues.dev/self-hosting)**.
 
 ## Scripts
 
