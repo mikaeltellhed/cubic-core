@@ -314,6 +314,8 @@ export interface MutationRecord {
   status: 'pending' | 'syncing' | 'error' | 'conflict';
   retries: number;
   lastError?: string;
+  errorCode?: 'FORBIDDEN' | 'INSUFFICIENT_SCOPES' | 'UNAUTHORIZED' | 'ERROR';
+  helpUrl?: string;
   createdAt: string;
   nextRetryAt?: number;
 }
@@ -433,6 +435,7 @@ export interface GitHubAccountOwner {
   nodeId?: string;
   installationId?: number;
   hasProjectsPermission?: boolean;
+  projectsPermission?: 'read' | 'write' | 'none';
 }
 
 export interface AppSettings {

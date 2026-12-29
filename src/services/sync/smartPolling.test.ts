@@ -1214,4 +1214,47 @@ describe('Polling Audit Regression Suite (Waves 1–3)', () => {
 
     stopBg();
   });
+
+  it('surfaces real GraphQL FORBIDDEN message + org installations helpUrl on createProjectV2 failure', async () => {
+    await seedRealRepo();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          data: { createProjectV2: null },
+          errors: [
+            {
+              type: 'FORBIDDEN',
+              path: ['createProjectV2'],
+              message: 'Resource not accessible by integration',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const created = await syncEngine.createProjectLocal({
+      title: 'Blocked Project',
+      ownerLogin: 'madetrail',
+      ownerType: 'Organization',
+      ownerId: 'O_madetrail',
+    });
+
+    await syncEngine.flushMutations();
+
+    const mut = (await db.mutations.toArray()).find((m) => m.entityKey === created.id);
+    expect(mut?.status).toBe('error');
+    expect(mut?.errorCode).toBe('FORBIDDEN');
+    expect(mut?.lastError).toContain('Resource not accessible by integration');
+    expect(mut?.lastError).toContain('madetrail');
+    expect(mut?.helpUrl).toBe('https://github.com/organizations/madetrail/settings/installations');
+
+    const proj = await db.projects.get(created.id);
+    expect(proj?.syncStatus).toBe('error');
+
+    // Discarding a failed create_project cleans up the temp project
+    await syncEngine.discardMutation(mut!.id);
+    expect(await db.projects.get(created.id)).toBeUndefined();
+  });
 });

@@ -838,14 +838,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               </span>
                             </div>
                             {m.lastError && (
-                              <div className="flex items-center gap-1 text-[11.5px] text-[var(--danger)]">
-                                <AlertCircle className="w-3 h-3 shrink-0" />
-                                <span className="truncate">{m.lastError}</span>
+                              <div className="flex items-start gap-1 text-[11.5px] text-[var(--danger)]">
+                                <AlertCircle className="w-3 h-3 shrink-0 mt-0.5" />
+                                <span className="break-words">{m.lastError}</span>
                               </div>
                             )}
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
+                            {m.helpUrl && (
+                              <a
+                                href={m.helpUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="h-[25px] px-2 flex items-center gap-1 rounded bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                              >
+                                <span>Permissions</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
                             <button
                               type="button"
                               onClick={() => void syncEngine.retryMutation(m.id)}

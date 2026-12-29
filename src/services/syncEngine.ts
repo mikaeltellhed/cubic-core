@@ -1395,6 +1395,7 @@ class SyncEngine {
         shortDescription: project.shortDescription,
         readme: project.readme,
         ownerLogin: project.ownerLogin,
+        ownerType: project.ownerType,
         ownerId: project.ownerId,
       },
       description: `Create project "${project.title.slice(0, 40)}"`,
@@ -1807,10 +1808,66 @@ class SyncEngine {
               const retryAt = Date.now() + Math.min(60_000, 1500 * Math.pow(2, Math.max(1, nextRetries)));
               const terminal = isAuthErr || nextRetries >= 4;
 
+              // Build helpful, actionable message + direct GitHub permissions URL for FORBIDDEN errors
+              let friendlyMessage = message;
+              let errorCode: MutationRecord['errorCode'] = terminal ? 'ERROR' : undefined;
+              let helpUrl: string | undefined;
+
+              const isPermissionForbidden =
+                (err instanceof GitHubGraphqlError &&
+                  (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES')) ||
+                (err instanceof GitHubApiError && !err.isRateLimit && err.status === 403);
+
+              if (isPermissionForbidden) {
+                errorCode =
+                  err instanceof GitHubGraphqlError && err.code === 'INSUFFICIENT_SCOPES'
+                    ? 'INSUFFICIENT_SCOPES'
+                    : 'FORBIDDEN';
+
+                if (mut.entityType === 'project' || mut.entityType === 'project_item') {
+                  let ownerLogin =
+                    typeof mut.payload.ownerLogin === 'string' ? mut.payload.ownerLogin : '';
+                  let ownerType =
+                    typeof mut.payload.ownerType === 'string' ? mut.payload.ownerType : '';
+                  if (!ownerLogin) {
+                    const projKey =
+                      typeof mut.payload.projectId === 'string'
+                        ? mut.payload.projectId
+                        : mut.entityKey;
+                    const cachedProj = await db.projects.get(projKey);
+                    if (cachedProj) {
+                      ownerLogin = cachedProj.ownerLogin;
+                      ownerType = cachedProj.ownerType;
+                    }
+                  }
+                  const usingOAuthApp = !latestSettings.githubToken;
+                  if (ownerType === 'User' && usingOAuthApp) {
+                    friendlyMessage =
+                      'GitHub Apps can only create or edit Organization Projects v2. Pick an organization as owner, or connect with a Personal Access Token (project scope).';
+                    helpUrl = 'https://github.com/settings/installations';
+                  } else if (ownerLogin) {
+                    friendlyMessage = `GitHub blocked this (${message}). Approve Organization Projects (Read & write) for "${ownerLogin}" on GitHub, then click Retry.`;
+                    helpUrl = `https://github.com/organizations/${encodeURIComponent(ownerLogin)}/settings/installations`;
+                  } else {
+                    friendlyMessage = `GitHub blocked this (${message}). Approve Organization Projects (Read & write) in GitHub App settings, then click Retry.`;
+                    helpUrl = 'https://github.com/settings/installations';
+                  }
+                } else {
+                  helpUrl = 'https://github.com/settings/installations';
+                }
+              } else if (
+                (err instanceof GitHubApiError && err.status === 401) ||
+                (err instanceof GitHubGraphqlError && err.code === 'UNAUTHORIZED')
+              ) {
+                errorCode = 'UNAUTHORIZED';
+              }
+
               await db.mutations.update(mut.id, {
                 status: terminal ? 'error' : 'pending',
                 retries: nextRetries,
-                lastError: message,
+                lastError: friendlyMessage,
+                errorCode,
+                helpUrl,
                 nextRetryAt: terminal ? undefined : retryAt,
                 attemptStartedAt: undefined,
               });
@@ -1819,9 +1876,16 @@ class SyncEngine {
                   earliestFutureRetry === null ? retryAt : Math.min(earliestFutureRetry, retryAt);
               }
               if (mut.entityType === 'issue' && terminal) {
-                await db.issues.update(mut.entityKey, { syncStatus: 'error', lastSyncError: message });
+                await db.issues.update(mut.entityKey, {
+                  syncStatus: 'error',
+                  lastSyncError: friendlyMessage,
+                });
+              } else if (mut.entityType === 'project' && terminal) {
+                await db.projects.update(mut.entityKey, { syncStatus: 'error' });
+              } else if (mut.entityType === 'project_item' && terminal) {
+                await db.projectItems.update(mut.entityKey, { syncStatus: 'error' });
               }
-              this.emit({ lastError: message });
+              this.emit({ lastError: friendlyMessage });
             }
           }
         } finally {
@@ -2454,7 +2518,13 @@ class SyncEngine {
   }
 
   async retryMutation(mutationId: string): Promise<void> {
-    await db.mutations.update(mutationId, { status: 'pending', nextRetryAt: 0, lastError: undefined });
+    await db.mutations.update(mutationId, {
+      status: 'pending',
+      nextRetryAt: 0,
+      lastError: undefined,
+      errorCode: undefined,
+      helpUrl: undefined,
+    });
     await this.flushMutations();
   }
 
@@ -2475,8 +2545,13 @@ class SyncEngine {
       const issueKey = typeof mut.payload.issueKey === 'string' ? mut.payload.issueKey : null;
       if (issueKey) void this.pollOpenIssue(issueKey, { force: true });
     } else if (mut.entityType === 'project') {
-      await db.projects.update(mut.entityKey, { syncStatus: 'synced' });
-      void this.syncProjectItems(mut.entityKey);
+      if (mut.op === 'create_project' && mut.entityKey.startsWith('temp-proj')) {
+        await db.projects.delete(mut.entityKey);
+        await db.projectItems.where('projectId').equals(mut.entityKey).delete();
+      } else {
+        await db.projects.update(mut.entityKey, { syncStatus: 'synced' });
+        void this.syncProjectItems(mut.entityKey);
+      }
     } else if (mut.entityType === 'project_item') {
       await db.projectItems.update(mut.entityKey, { syncStatus: 'synced' });
       const projectId = typeof mut.payload.projectId === 'string' ? mut.payload.projectId : null;

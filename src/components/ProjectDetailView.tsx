@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlertCircle,
   ArrowLeft,
   Calendar,
   Check,
@@ -16,7 +17,9 @@ import {
   PanelRight,
   Plus,
   RefreshCw,
+  RotateCw,
   Search,
+  Trash2,
   UserCircle2,
   X,
 } from 'lucide-react';
@@ -249,6 +252,19 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
       .map((e) => e.issue.id);
     void syncEngine.pollActivityForIssues(recentIds);
   }, [activeTab, project.id, projectIssueKeySignature]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Surface any failed sync mutations for this project (e.g. GitHub FORBIDDEN) directly on the page
+  const projectSyncErrors = useLiveQuery(
+    () =>
+      db.mutations
+        .filter(
+          (m) =>
+            m.status === 'error' &&
+            (m.entityKey === project.id || m.payload.projectId === project.id)
+        )
+        .toArray(),
+    [project.id]
+  );
 
   // Activity feed across all issues linked to this project
   const allProjectComments = useLiveQuery(
@@ -633,6 +649,56 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Inline Sync Error Banner (surfaces FORBIDDEN / permission errors immediately without DevTools) */}
+      {projectSyncErrors && projectSyncErrors.length > 0 && (
+        <div className="px-4 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--danger-soft)]/70 flex items-center justify-between gap-3 flex-wrap shrink-0">
+          <div className="flex items-start gap-2 min-w-0 flex-1 text-[12px] text-[var(--danger)]">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-0.5">
+              <div className="font-medium">{projectSyncErrors[0].description} failed to sync</div>
+              {projectSyncErrors[0].lastError && (
+                <div className="text-[11.5px] opacity-90">{projectSyncErrors[0].lastError}</div>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {projectSyncErrors[0].helpUrl && (
+              <a
+                href={projectSyncErrors[0].helpUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="h-[26px] px-2.5 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1"
+              >
+                <span>Approve on GitHub</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => void syncEngine.retryMutation(projectSyncErrors[0].id)}
+              className="h-[26px] px-2.5 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCw className="w-3 h-3" />
+              <span>Retry</span>
+            </button>
+            <button
+              type="button"
+              title="Discard failed edit"
+              onClick={async () => {
+                const failed = projectSyncErrors[0];
+                const isTempCreate =
+                  failed.op === 'create_project' && project.id.startsWith('temp-proj');
+                await syncEngine.discardMutation(failed.id);
+                if (isTempCreate) onBack();
+              }}
+              className="w-[26px] h-[26px] flex items-center justify-center rounded-[6px] text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Row 2: Sub-tabs (Overview | Activity | Issues) + Toolbar Controls */}
       <div className="h-[44px] px-5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3 shrink-0">

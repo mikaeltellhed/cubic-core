@@ -208,16 +208,17 @@ export async function graphqlRequest<T>(
           Math.max(1000, hit.pausedUntil - Date.now())
         );
       }
-      if (!body.data) {
+      if (!body.data || isMutation) {
+        const rawMsg = body.errors[0]?.message ?? 'GitHub GraphQL request failed.';
         const message =
-          code === 'INSUFFICIENT_SCOPES' || code === 'FORBIDDEN'
-            ? 'Grant Projects access on GitHub to sync GitHub Projects v2.'
-            : body.errors[0]?.message ?? 'GitHub GraphQL query failed.';
-        throw new GitHubGraphqlError(message, code, res.status);
+          code === 'INSUFFICIENT_SCOPES'
+            ? `${rawMsg} — Grant Projects (Read & write) access on GitHub.`
+            : rawMsg;
+        throw new GitHubGraphqlError(message, code, code === 'FORBIDDEN' || code === 'INSUFFICIENT_SCOPES' ? 403 : res.status);
       }
       if (code === 'INSUFFICIENT_SCOPES') {
         throw new GitHubGraphqlError(
-          'Grant Projects access on GitHub to sync GitHub Projects v2.',
+          body.errors[0]?.message ?? 'Grant Projects access on GitHub to sync GitHub Projects v2.',
           'INSUFFICIENT_SCOPES',
           403
         );

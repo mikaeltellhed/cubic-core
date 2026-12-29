@@ -496,6 +496,12 @@ export const githubApi = {
           nodeId: inst.account!.node_id ? String(inst.account!.node_id) : undefined,
           installationId: inst.id,
           hasProjectsPermission: Boolean(inst.permissions?.organization_projects),
+          projectsPermission:
+            inst.permissions?.organization_projects === 'write'
+              ? 'write'
+              : inst.permissions?.organization_projects === 'read'
+                ? 'read'
+                : 'none',
         }));
     } catch {
       // PATs do not support /user/installations; callers fall back gracefully to repos/viewer
