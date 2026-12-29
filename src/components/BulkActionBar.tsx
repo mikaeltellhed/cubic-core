@@ -67,7 +67,7 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
       </span>
       <span className="w-[1px] h-4 bg-[var(--border-default)] mx-1" />
 
-      {/* GitHub State */}
+      {/* Native GitHub Issue Status */}
       <div className="relative">
         <button
           type="button"
@@ -75,7 +75,7 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
           className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-[6px] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
         >
           <CheckCircle2 className="w-3.5 h-3.5" />
-          <span>State</span>
+          <span>Status</span>
         </button>
         {openMenu === 'state' && (
           <div className="absolute bottom-[calc(100%+8px)] left-0 w-[168px] py-1 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">

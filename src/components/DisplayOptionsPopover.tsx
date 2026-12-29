@@ -105,7 +105,7 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
                 value={display.groupBy}
                 onChange={(groupBy) => onChange({ ...display, groupBy })}
                 options={[
-                  { value: 'state', label: 'State' },
+                  { value: 'state', label: 'Status' },
                   { value: 'type', label: 'Type' },
                   { value: 'priority', label: 'Priority' },
                   { value: 'assignee', label: 'Assignee' },

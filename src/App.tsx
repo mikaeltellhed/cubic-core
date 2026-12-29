@@ -59,7 +59,7 @@ import type {
   IssueNativeState,
 } from './types/github';
 import { DEFAULT_DISPLAY, DEFAULT_FILTERS } from './types/github';
-import { getIssuePriority } from './utils/priority';
+import { getIssueNativeState, getIssuePriority } from './utils/priority';
 import { buildAppUrl, parseAppUrl, type ProjectSlug } from './utils/router';
 
 export function App() {
@@ -86,7 +86,7 @@ export function App() {
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
-  const [createDefaultState, setCreateDefaultState] = useState<IssueNativeState>('open');
+  const [createDefaultState, setCreateDefaultState] = useState<IssueNativeState>('todo');
   const [createProjectCtx, setCreateProjectCtx] = useState<{
     projectId: string | null;
     statusOptionId?: string | null;
@@ -564,10 +564,15 @@ export function App() {
       );
     }
 
-    // Apply tab presets on all_issues (native Open / Closed / All)
+    // Apply tab presets on all_issues (100% native GitHub Issue Statuses)
     if (nav.type === 'all_issues') {
-      if (activeTab === 'open') {
-        list = list.filter((i) => i.state === 'open');
+      if (activeTab === 'active') {
+        list = list.filter((i) => {
+          const s = getIssueNativeState(i);
+          return s === 'todo' || s === 'in_progress' || s === 'in_review';
+        });
+      } else if (activeTab === 'backlog') {
+        list = list.filter((i) => getIssueNativeState(i) === 'backlog');
       } else if (activeTab === 'closed') {
         list = list.filter((i) => i.state === 'closed');
       }
@@ -585,10 +590,15 @@ export function App() {
           i.title.toLowerCase().includes(q) ||
           i.body.toLowerCase().includes(q) ||
           `#${i.number}`.includes(q) ||
+          (i.issueStatus?.name.toLowerCase().includes(q) ?? false) ||
           (i.issueType?.name.toLowerCase().includes(q) ?? false) ||
           i.labels.some((l) => l.toLowerCase().includes(q)) ||
           i.assignees.some((a) => a.login.toLowerCase().includes(q))
       );
+    }
+
+    if (filters.statuses.length > 0) {
+      list = list.filter((i) => filters.statuses.includes(getIssueNativeState(i)));
     }
 
     if (filters.types.length > 0) {
@@ -713,7 +723,7 @@ export function App() {
         return { type: 'projects' };
       }
       if (curr.type === 'all_issues') {
-        return { type: 'all_issues', repo: 'all', tab: curr.tab ?? 'open' };
+        return { type: 'all_issues', repo: 'all', tab: curr.tab ?? 'active' };
       }
       return curr;
     });
@@ -818,7 +828,7 @@ export function App() {
 
       if (key === 'c' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
-        setCreateDefaultState('open');
+        setCreateDefaultState('todo');
         setCreateProjectCtx({
           projectId: nav.type === 'projects' && nav.projectId ? nav.projectId : null,
         });
@@ -937,7 +947,7 @@ export function App() {
         failedMutationsCount={failedMutationsCount}
         onOpenCommandPalette={() => setCommandOpen(true)}
         onOpenNewIssue={() => {
-          setCreateDefaultState('open');
+          setCreateDefaultState('todo');
           setCreateProjectCtx({ projectId: null });
           setCreateOpen(true);
         }}
@@ -1014,7 +1024,7 @@ export function App() {
                         statusValue,
                         nativeState,
                       }) => {
-                        setCreateDefaultState(nativeState ?? 'open');
+                        setCreateDefaultState(nativeState ?? 'todo');
                         setCreateProjectCtx({ projectId, statusOptionId, statusValue });
                         setCreateOpen(true);
                       }}
@@ -1083,7 +1093,7 @@ export function App() {
                       rateBudgets={rateBudgets}
                       onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
                       onCreateIssueInMilestone={({ repoFullName, milestoneNumber, nativeState }) => {
-                        setCreateDefaultState(nativeState ?? 'open');
+                        setCreateDefaultState(nativeState ?? 'todo');
                         setCreateProjectCtx({ projectId: null });
                         setCreateMilestoneCtx({ repoFullName, milestoneNumber });
                         setCreateOpen(true);
@@ -1157,7 +1167,7 @@ export function App() {
                 onFocusId={setFocusedId}
                 onOpenIssue={(id) => setOpenIssueId(id)}
                 onCreateIssue={(state) => {
-                  setCreateDefaultState(state ?? 'open');
+                  setCreateDefaultState(state ?? 'todo');
                   setCreateProjectCtx({ projectId: null });
                   setCreateOpen(true);
                 }}
@@ -1189,7 +1199,7 @@ export function App() {
             onOpenIssue={(id) => setOpenIssueId(id)}
             onOpenProject={handleOpenProject}
             onNewIssue={() => {
-              setCreateDefaultState('open');
+              setCreateDefaultState('todo');
               setCreateProjectCtx({ projectId: null });
               setCreateOpen(true);
             }}

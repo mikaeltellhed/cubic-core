@@ -92,9 +92,12 @@ function statusIconForOptionName(name: string): React.ReactNode {
 
 function nativeStateForOptionName(name: string): IssueNativeState {
   const lower = name.toLowerCase();
+  if (lower.includes('progress') || lower.includes('doing')) return 'in_progress';
+  if (lower.includes('review') || lower.includes('qa')) return 'in_review';
   if (lower.includes('done') || lower.includes('complete') || lower.includes('shipped')) return 'done';
-  if (lower.includes('cancel') || lower.includes('won') || lower.includes('drop')) return 'canceled';
-  return 'open';
+  if (lower.includes('cancel') || lower.includes('won') || lower.includes('drop') || lower.includes('not planned')) return 'canceled';
+  if (lower.includes('backlog') || lower.includes('draft') || lower.includes('icebox')) return 'backlog';
+  return 'todo';
 }
 
 interface ProjectStatusGroup {
@@ -442,7 +445,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           label: 'No status',
           icon: <StatusIcon status="backlog" size={14} />,
           statusOptionId: null,
-          nativeState: 'open',
+          nativeState: 'backlog',
           items: uncategorized,
         });
       }

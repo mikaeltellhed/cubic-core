@@ -531,7 +531,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     if (alsoChangeState === 'close') {
       await syncEngine.updateIssueLocal(issue.id, { nativeState: 'done' });
     } else if (alsoChangeState === 'reopen') {
-      await syncEngine.updateIssueLocal(issue.id, { nativeState: 'open' });
+      await syncEngine.updateIssueLocal(issue.id, { nativeState: 'todo' });
     }
   };
 
@@ -913,7 +913,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                             onClick={(e) => {
                               e.stopPropagation();
                               void syncEngine.updateIssueLocal(child.id, {
-                                nativeState: child.state === 'open' ? 'done' : 'open',
+                                nativeState: child.state === 'open' ? 'done' : 'todo',
                               });
                             }}
                             className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer shrink-0"
@@ -1376,10 +1376,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
           <div className="space-y-2">
             <div className="text-[12px] font-medium text-[var(--text-muted)]">Properties</div>
             <div className="space-y-0.5">
-              {/* Native GitHub State */}
+              {/* Native GitHub Issue Status */}
               <SelectMenu
-                ariaLabel="Issue state"
-                searchPlaceholder="Change state…"
+                ariaLabel="Issue status"
+                searchPlaceholder="Change status…"
                 shortcutKey="S"
                 showIndexShortcuts
                 showChevron={false}
@@ -1998,13 +1998,14 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
 
             <div className="pt-2 space-y-1.5 text-[11.5px] text-[var(--text-muted)]">
               <div className="flex justify-between">
-                <span>GitHub state</span>
+                <span>GitHub status</span>
                 <span className="text-[var(--text-secondary)]">
-                  {issue.state === 'open'
-                    ? 'Open'
-                    : issue.state_reason === 'not_planned'
-                      ? 'Closed (not planned)'
-                      : 'Closed (completed)'}
+                  {issue.issueStatus?.name ??
+                    (issue.state === 'open'
+                      ? 'Open'
+                      : issue.state_reason === 'not_planned'
+                        ? 'Closed (not planned)'
+                        : 'Closed (completed)')}
                 </span>
               </div>
               <div className="flex justify-between">

@@ -45,7 +45,7 @@ import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 import { IssueRow } from './IssueRow';
 import { LiveSyncIndicator } from './LiveSyncIndicator';
 
-export type IssueTab = 'all' | 'open' | 'closed';
+export type IssueTab = 'all' | 'active' | 'backlog' | 'closed';
 
 interface IssueListViewProps {
   title: string;
@@ -147,6 +147,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   };
 
   const activeFilterCount =
+    filters.statuses.length +
     filters.states.length +
     filters.types.length +
     filters.priorities.length +
@@ -339,7 +340,8 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
           {showTabs &&
             (
               [
-                ['open', 'Open'],
+                ['active', 'Active'],
+                ['backlog', 'Backlog'],
                 ['closed', 'Closed'],
                 ['all', 'All'],
               ] as [IssueTab, string][]

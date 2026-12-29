@@ -4,11 +4,11 @@ import { syncEngine } from '../services/syncEngine';
 import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, IssueNativeState } from '../types/github';
 import { parseTaskStats } from '../utils/markdown';
 import {
+  BOARD_NATIVE_STATE_ORDER,
   getIssueNativeState,
   getIssuePriority,
   githubColorToHex,
   NATIVE_STATE_META,
-  NATIVE_STATE_ORDER,
 } from '../utils/priority';
 import { getEffectiveSubIssueCounts } from '../utils/subIssues';
 import { AvatarStack, PriorityIcon, StatusIcon, SubIssueProgressPill } from './Icons';
@@ -45,7 +45,9 @@ export const BoardView: React.FC<BoardViewProps> = ({
     return map;
   }, [issues]);
 
-  const columns: IssueNativeState[] = NATIVE_STATE_ORDER;
+  const columns: IssueNativeState[] = display.showClosed
+    ? BOARD_NATIVE_STATE_ORDER
+    : BOARD_NATIVE_STATE_ORDER.filter((s) => s !== 'done' && s !== 'canceled');
 
   const grouped = new Map<IssueNativeState, GitHubIssue[]>();
   for (const col of columns) grouped.set(col, []);

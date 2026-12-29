@@ -48,7 +48,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   onClose,
   repos,
   defaultRepo,
-  defaultState = 'open',
+  defaultState = 'todo',
   defaultMilestoneNumber = null,
   defaultProjectId = null,
   defaultProjectStatusOptionId = null,
@@ -261,8 +261,8 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
         {/* Capsule Property Pills Row */}
         <div className="px-5 pb-4 flex items-center flex-wrap gap-1.5">
           <SelectMenu
-            ariaLabel="State"
-            searchPlaceholder="Change state…"
+            ariaLabel="Status"
+            searchPlaceholder="Change status…"
             showChevron={false}
             variant="pill"
             menuWidth={185}

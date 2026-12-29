@@ -20,11 +20,14 @@ import type {
   GitHubMilestone,
   GitHubUser,
   IssueFilterState,
+  IssueNativeState,
   PriorityLevel,
 } from '../types/github';
 import { DEFAULT_FILTERS } from '../types/github';
 import {
   githubColorToHex,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
   PRIORITY_META,
   PRIORITY_ORDER,
 } from '../utils/priority';
@@ -43,7 +46,7 @@ interface FilterBarProps {
   onFilterMenuOpenChange?: (open: boolean) => void;
 }
 
-type PickerCategory = 'menu' | 'state' | 'type' | 'priority' | 'label' | 'assignee' | 'milestone';
+type PickerCategory = 'menu' | 'status' | 'state' | 'type' | 'priority' | 'label' | 'assignee' | 'milestone';
 
 export const FilterMenuButton: React.FC<{
   open: boolean;
@@ -119,7 +122,8 @@ export const FilterMenuButton: React.FC<{
   const q = menuSearch.trim().toLowerCase();
 
   const rootItems: { id: PickerCategory | 'locked' | 'comments'; label: string; icon: React.ReactNode; hasSub?: boolean }[] = [
-    { id: 'state', label: 'State', icon: <CircleDot className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true },
+    { id: 'status', label: 'Status', icon: <StatusIcon status="in_progress" size={14} />, hasSub: true },
+    { id: 'state', label: 'GitHub state', icon: <CircleDot className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true },
     ...(uniqueTypes.length > 0
       ? [{ id: 'type' as const, label: 'Type', icon: <Shapes className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true }]
       : []),
@@ -200,6 +204,31 @@ export const FilterMenuButton: React.FC<{
                     )}
                   </button>
                 ))}
+
+            {category === 'status' && (
+              <>
+                <SubHeader title="Status" onBack={() => setCategory('menu')} />
+                {NATIVE_STATE_ORDER.filter(
+                  (s) => !q || NATIVE_STATE_META[s].label.toLowerCase().includes(q)
+                ).map((s: IssueNativeState) => {
+                  const active = filters.statuses.includes(s);
+                  return (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => onChange({ ...filters, statuses: toggleInArray(filters.statuses, s) })}
+                      className="w-full flex items-center justify-between px-2.5 h-[31px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <StatusIcon status={NATIVE_STATE_META[s].iconKind} size={14} />
+                        <span>{NATIVE_STATE_META[s].label}</span>
+                      </span>
+                      {active && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                    </button>
+                  );
+                })}
+              </>
+            )}
 
             {category === 'state' && (
               <>
@@ -413,6 +442,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
 
   const hasActiveFilters =
     filters.search.trim() !== '' ||
+    filters.statuses.length > 0 ||
     filters.states.length > 0 ||
     filters.types.length > 0 ||
     filters.priorities.length > 0 ||
@@ -435,6 +465,14 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   return (
     <div className="min-h-[38px] px-5 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap bg-[var(--bg-canvas)]">
       <div className="flex items-center gap-1.5 flex-wrap">
+        {filters.statuses.length > 0 && (
+          <SegmentedChip
+            field="Status"
+            op="is"
+            value={filters.statuses.map((s) => NATIVE_STATE_META[s].label).join(', ')}
+            onRemove={() => onChange({ ...filters, statuses: [] })}
+          />
+        )}
         {filters.states.length > 0 && (
           <SegmentedChip
             field="State"

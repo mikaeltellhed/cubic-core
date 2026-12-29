@@ -36,7 +36,7 @@ import type { SettingsTab } from './SettingsView';
 export type NavSection =
   | { type: 'inbox' }
   | { type: 'my_issues' }
-  | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'open' | 'closed' }
+  | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'closed' }
   | { type: 'projects'; projectId?: string; owner?: string; repo?: string }
   | { type: 'milestones'; repo?: string | 'all'; milestoneId?: string }
   | { type: 'labels'; repo?: string | 'all' }
@@ -401,7 +401,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => {
                   onSelectRepo('all');
-                  onNavigate({ type: 'all_issues', repo: 'all', tab: 'open' });
+                  onNavigate({ type: 'all_issues', repo: 'all', tab: 'active' });
                 }}
                 className={navItemClass(nav.type === 'all_issues' && activeRepo === 'all')}
               >
@@ -531,7 +531,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onSelectOrg(owner);
                 }
                 onSelectRepo(fullName);
-                onNavigate({ type: 'all_issues', repo: fullName, tab: 'open' });
+                onNavigate({ type: 'all_issues', repo: fullName, tab: 'active' });
               }}
               onOpenSettings={() => onNavigate({ type: 'settings', tab: 'github' })}
             />
@@ -572,7 +572,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           type="button"
                           onClick={() => {
                             onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'open' });
+                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'active' });
                           }}
                           className={navItemClass(isActiveRepo)}
                         >

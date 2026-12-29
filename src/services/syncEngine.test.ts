@@ -70,19 +70,44 @@ describe('Markdown task lists', () => {
   });
 });
 
-describe('Native GitHub issue state, types & priority field mapping', () => {
-  it('maps native GitHub states (Open, Completed, Not planned) cleanly without mutating labels', () => {
-    const open = applyNativeStateToIssue('open');
-    expect(open).toEqual({ state: 'open', state_reason: 'reopened' });
-    expect(getIssueNativeState(open)).toBe('open');
+describe('Native GitHub issue status, types & priority field mapping', () => {
+  it('maps native GitHub Issue Statuses (Backlog, Todo, In progress, In review, Done, Not planned) without mutating labels', () => {
+    const inProg = applyNativeStateToIssue('in_progress');
+    expect(inProg).toEqual({
+      state: 'open',
+      state_reason: null,
+      issueStatus: { name: 'In progress', category: 'started' },
+    });
+    expect(getIssueNativeState(inProg)).toBe('in_progress');
+
+    const inRev = applyNativeStateToIssue('in_review');
+    expect(inRev.issueStatus).toEqual({ name: 'In review', category: 'started' });
+    expect(getIssueNativeState(inRev)).toBe('in_review');
+
+    const backlog = applyNativeStateToIssue('backlog');
+    expect(backlog.issueStatus).toEqual({ name: 'Backlog', category: 'backlog' });
+    expect(getIssueNativeState(backlog)).toBe('backlog');
 
     const done = applyNativeStateToIssue('done');
-    expect(done).toEqual({ state: 'closed', state_reason: 'completed' });
+    expect(done).toEqual({
+      state: 'closed',
+      state_reason: 'completed',
+      issueStatus: { name: 'Done', category: 'completed' },
+    });
     expect(getIssueNativeState(done)).toBe('done');
 
     const canceled = applyNativeStateToIssue('canceled');
-    expect(canceled).toEqual({ state: 'closed', state_reason: 'not_planned' });
+    expect(canceled).toEqual({
+      state: 'closed',
+      state_reason: 'not_planned',
+      issueStatus: { name: 'Not planned', category: 'not_planned' },
+    });
     expect(getIssueNativeState(canceled)).toBe('canceled');
+
+    // Graceful fallback when a repository does not have GitHub Issue Statuses enabled
+    expect(getIssueNativeState({ state: 'open', state_reason: null, issueStatus: null })).toBe('todo');
+    expect(getIssueNativeState({ state: 'closed', state_reason: 'completed', issueStatus: null })).toBe('done');
+    expect(getIssueNativeState({ state: 'closed', state_reason: 'not_planned', issueStatus: null })).toBe('canceled');
   });
 
   it('derives priority strictly from the native GitHub Priority Issue Field (never from labels)', () => {
@@ -270,8 +295,9 @@ describe('Local-first IndexedDB Sync Engine', () => {
       title: 'Offline optimistic issue',
       body: '- [ ] Sync me later',
       issueType: { name: 'Task', color: 'GREEN' },
-      nativeState: 'open',
+      nativeState: 'in_progress',
     });
+    expect(created.issueStatus?.name).toBe('In progress');
 
     expect(created.number).toBeLessThan(0);
     expect(created.syncStatus).toBe('pending');
@@ -336,6 +362,7 @@ describe('Native GitHub Sub-issues parsing, nesting & optimistic mutations', () 
         title: 'Child task',
         body: '',
         state: 'open',
+        status: { id: 8, name: 'In review', category: 'started' },
         created_at: '2026-01-01T00:00:00Z',
         updated_at: '2026-01-02T00:00:00Z',
         parent_issue_url: 'https://api.github.com/repos/acme/app/issues/142',
@@ -345,6 +372,8 @@ describe('Native GitHub Sub-issues parsing, nesting & optimistic mutations', () 
     );
 
     expect(mapped.nodeId).toBe('I_kwDO123');
+    expect(mapped.issueStatus).toEqual({ id: 8, name: 'In review', category: 'started' });
+    expect(getIssueNativeState(mapped)).toBe('in_review');
     expect(mapped.parentIssueKey).toBe('acme/app#142');
     expect(mapped.parentIssueNumber).toBe(142);
     expect(mapped.subIssuesSummary).toEqual({ total: 11, completed: 4, percentCompleted: 36 });

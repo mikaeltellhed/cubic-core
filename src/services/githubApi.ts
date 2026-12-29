@@ -3,6 +3,7 @@ import type {
   GitHubComment,
   GitHubIssue,
   GitHubIssueFieldDef,
+  GitHubIssueStatusCategory,
   GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
@@ -281,6 +282,42 @@ export function parseParentIssueUrl(
   }
 }
 
+function mapRawIssueFieldValues(rawList: unknown[]): IssueFieldValueEntry[] {
+  return rawList
+    .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && typeof (v as Record<string, unknown>).issue_field_id === 'number'))
+    .map((v) => {
+      const dt = String(v.data_type ?? 'text') as IssueFieldDataType;
+      const singleOpt = v.single_select_option as
+        | { id?: number; name?: string; color?: string }
+        | undefined;
+      const multiOpts = Array.isArray(v.multi_select_options)
+        ? (v.multi_select_options as { id?: number; name?: string; color?: string }[])
+        : undefined;
+      let normalizedVal: string | number | string[] | null = null;
+      if (dt === 'single_select') {
+        normalizedVal = singleOpt?.name ?? (v.value != null ? String(v.value) : null);
+      } else if (dt === 'multi_select') {
+        normalizedVal = multiOpts
+          ? multiOpts.map((o) => String(o.name ?? '')).filter(Boolean)
+          : Array.isArray(v.value)
+            ? (v.value as unknown[]).map(String)
+            : [];
+      } else if (dt === 'number') {
+        normalizedVal = typeof v.value === 'number' ? v.value : v.value != null ? Number(v.value) : null;
+      } else {
+        normalizedVal = v.value != null ? String(v.value) : null;
+      }
+      return {
+        fieldId: Number(v.issue_field_id),
+        fieldName: String(v.issue_field_name ?? ''),
+        dataType: dt,
+        value: normalizedVal,
+        optionId: singleOpt?.id,
+        optionColor: singleOpt?.color,
+      };
+    });
+}
+
 export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIssue): GitHubIssue {
   const hasParentField = raw && typeof raw === 'object' && 'parent_issue_url' in raw;
   const parsedParent = hasParentField ? parseParentIssueUrl(raw.parent_issue_url) : null;
@@ -326,6 +363,18 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
       ? raw.labels.map((l: any) => (typeof l === 'string' ? l : l.name))
       : [],
     milestoneNumber: raw.milestone ? raw.milestone.number : null,
+    issueStatus:
+      raw.status && typeof raw.status === 'object' && raw.status.name
+        ? {
+            id: typeof raw.status.id === 'number' ? raw.status.id : undefined,
+            name: String(raw.status.name),
+            category: raw.status.category
+              ? (String(raw.status.category) as GitHubIssueStatusCategory)
+              : undefined,
+          }
+        : 'status' in raw
+          ? null
+          : existing?.issueStatus ?? null,
     issueType:
       raw.type && typeof raw.type === 'object' && raw.type.name
         ? {
@@ -336,7 +385,13 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
         : 'type' in raw
           ? null
           : existing?.issueType ?? null,
-    issueFieldValues: existing?.issueFieldValues,
+    issueFieldValues: Array.isArray(raw.issue_field_values)
+      ? raw.issue_field_values.length > 0
+        ? mapRawIssueFieldValues(raw.issue_field_values)
+        : existing?.issueFieldsLoadedAt
+          ? existing.issueFieldValues
+          : []
+      : existing?.issueFieldValues,
     issueFieldsLoadedAt: existing?.issueFieldsLoadedAt,
     parentIssueKey,
     parentIssueNumber,
@@ -771,6 +826,7 @@ export const githubApi = {
       assignees?: string[];
       milestone?: number | null;
       type?: string | null;
+      status?: string | null;
     }
   ): Promise<Record<string, unknown>> {
     const body: Record<string, unknown> = {
@@ -781,6 +837,7 @@ export const githubApi = {
     if (payload.assignees?.length) body.assignees = payload.assignees;
     if (payload.milestone) body.milestone = payload.milestone;
     if (payload.type) body.type = payload.type;
+    if (payload.status) body.status = payload.status;
     const { data } = await ghRequest<Record<string, unknown>>(`/repos/${owner}/${repo}/issues`, token, {
       method: 'POST',
       body,
@@ -799,6 +856,7 @@ export const githubApi = {
       body?: string;
       state?: IssueState;
       state_reason?: IssueStateReason;
+      status?: string | null;
       labels?: string[];
       assignees?: string[];
       milestone?: number | null;
@@ -1560,39 +1618,7 @@ export const githubApi = {
     if (res.notModified) {
       return { url, values: [], notModified: true, etag: res.etag, startedAt: res.startedAt };
     }
-    const values: IssueFieldValueEntry[] = (res.data ?? [])
-      .filter((v) => Boolean(v && typeof v.issue_field_id === 'number'))
-      .map((v) => {
-        const dt = String(v.data_type ?? 'text') as IssueFieldDataType;
-        const singleOpt = v.single_select_option as
-          | { id?: number; name?: string; color?: string }
-          | undefined;
-        const multiOpts = Array.isArray(v.multi_select_options)
-          ? (v.multi_select_options as { id?: number; name?: string; color?: string }[])
-          : undefined;
-        let normalizedVal: string | number | string[] | null = null;
-        if (dt === 'single_select') {
-          normalizedVal = singleOpt?.name ?? (v.value != null ? String(v.value) : null);
-        } else if (dt === 'multi_select') {
-          normalizedVal = multiOpts
-            ? multiOpts.map((o) => String(o.name ?? '')).filter(Boolean)
-            : Array.isArray(v.value)
-              ? (v.value as unknown[]).map(String)
-              : [];
-        } else if (dt === 'number') {
-          normalizedVal = typeof v.value === 'number' ? v.value : v.value != null ? Number(v.value) : null;
-        } else {
-          normalizedVal = v.value != null ? String(v.value) : null;
-        }
-        return {
-          fieldId: Number(v.issue_field_id),
-          fieldName: String(v.issue_field_name ?? ''),
-          dataType: dt,
-          value: normalizedVal,
-          optionId: singleOpt?.id,
-          optionColor: singleOpt?.color,
-        };
-      });
+    const values = mapRawIssueFieldValues(res.data ?? []);
     return { url, values, notModified: false, etag: res.etag, startedAt: res.startedAt };
   },
 

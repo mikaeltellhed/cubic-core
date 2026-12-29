@@ -2,12 +2,12 @@
 
 > Cubic (https://cubicissues.dev) is an open-source, local-first GitHub Issues client. Full documentation: https://docs.cubicissues.dev
 
-## Zero Custom Label Conventions
+## 100% Native GitHub Primitives (Zero Label Hacks)
 
 Cubic uses 100% native GitHub data structures and invents zero proprietary `status:*` or `priority:*` label hacks:
 
-- **Issue State**: Native GitHub `state` (`open` | `closed`) + `state_reason` (`completed` | `not_planned`) -> **Open**, **Completed**, **Not planned**.
-- **Workflow Stages**: Native **GitHub Projects v2** `Status` single-select field (`Todo`, `In Progress`, `Done`, or custom columns) via GraphQL (`updateProjectV2ItemFieldValue`).
+- **Native Issue Statuses**: Reads and writes GitHub's native `.status` field on issues (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`) via `POST`/`PATCH /repos/{owner}/{repo}/issues` with `{"status": "..."}`, automatically staying in sync with GitHub's PR automations (draft PR -> In progress, ready PR -> In review, closed -> Done) and Projects v2 "Sync with issue status". Falls back gracefully to `state` + `state_reason` on repos without Issue Statuses enabled.
+- **GitHub Projects v2**: Columns map directly to each Project's native `Status` single-select field via GraphQL (`updateProjectV2ItemFieldValue`).
 - **Issue Types**: Native GitHub Issue Types (`GET /orgs/{org}/issue-types`, `issue.type`) such as `Bug`, `Feature`, `Task`.
 - **Issue Fields**: Native GitHub Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, and custom fields) via REST API version `2026-03-10` (`/orgs/{org}/issue-fields`, `/repos/{owner}/{repo}/issues/{number}/issue-field-values`).
 - **Sub-issues**: Native GitHub Sub-issues REST API (`/repos/{owner}/{repo}/issues/{number}/sub_issues`).
@@ -15,9 +15,9 @@ Cubic uses 100% native GitHub data structures and invents zero proprietary `stat
 
 ## Agent Guidelines (`gh` CLI)
 
-1. Keep active issues `open`; close finished issues with `gh issue close <n> --reason completed` and canceled issues with `gh issue close <n> --reason "not planned"`.
-2. Update multi-stage workflow status on the GitHub Project v2 `Status` field rather than adding `status:*` labels.
-3. Link PRs with `Closes #<issue>` in the PR body and reference PRs in issue comments as `#<pr>`.
+1. Link PRs with `Closes #<issue>` so GitHub automatically updates native issue status (`In progress` on draft PR, `In review` on ready PR, `Done` on close).
+2. To set status manually, run `gh api --method PATCH repos/{owner}/{repo}/issues/<n> -f status="In progress"` (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`) — never add synthetic `status:*` labels.
+3. Close finished issues with `gh issue close <n> --reason completed` and canceled issues with `gh issue close <n> --reason "not planned"`.
 4. Use native Issue Types and Issue Fields when configured on the organization.
 
 ## Documentation Links

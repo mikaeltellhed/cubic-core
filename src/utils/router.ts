@@ -17,15 +17,15 @@ export interface ParsedRoute {
   repoParam: string | 'all' | null;
 }
 
-const VALID_ISSUE_TABS = new Set<IssueTab>(['all', 'open', 'closed']);
+const VALID_ISSUE_TABS = new Set<IssueTab>(['all', 'active', 'backlog', 'closed']);
 const VALID_SETTINGS_TABS = new Set<SettingsTab>(['general', 'github', 'sync']);
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
 
 function normalizeIssueTab(raw?: string): IssueTab {
-  if (!raw) return 'open';
+  if (!raw) return 'active';
   if (VALID_ISSUE_TABS.has(raw as IssueTab)) return raw as IssueTab;
-  if (raw === 'active' || raw === 'backlog' || raw === 'triage') return 'open';
-  return 'open';
+  if (raw === 'open' || raw === 'triage') return 'active';
+  return 'active';
 }
 
 const RESERVED_TOP_SEGMENTS = new Set([
@@ -59,8 +59,8 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
     .map(decodeSafe);
 
   const fallback: ParsedRoute = {
-    nav: { type: 'all_issues', repo: 'all', tab: 'open' },
-    activeTab: 'open',
+    nav: { type: 'all_issues', repo: 'all', tab: 'active' },
+    activeTab: 'active',
     openIssueId: null,
     projectSlug: null,
     orgParam,
@@ -266,8 +266,8 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
     }
 
     return {
-      nav: { type: 'all_issues', repo: repoFullName, tab: 'open' },
-      activeTab: 'open',
+      nav: { type: 'all_issues', repo: repoFullName, tab: 'active' },
+      activeTab: 'active',
       openIssueId: null,
       projectSlug: null,
       orgParam: null,
@@ -354,12 +354,12 @@ export function buildAppUrl(params: {
     case 'all_issues': {
       const repo = nav.repo && nav.repo !== 'all' ? nav.repo : activeRepo;
       if (repo && repo !== 'all' && repo.includes('/')) {
-        return activeTab === 'open' ? `/${repo}/issues` : `/${repo}/issues/${activeTab}`;
+        return activeTab === 'active' ? `/${repo}/issues` : `/${repo}/issues/${activeTab}`;
       }
-      if (activeTab === 'open' && (!activeOrg || activeOrg === 'all')) {
+      if (activeTab === 'active' && (!activeOrg || activeOrg === 'all')) {
         return '/';
       }
-      const base = activeTab === 'open' ? '/issues' : `/issues/${activeTab}`;
+      const base = activeTab === 'active' ? '/issues' : `/issues/${activeTab}`;
       return appendOrgQuery(base, activeOrg);
     }
   }

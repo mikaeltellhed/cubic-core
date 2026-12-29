@@ -6,10 +6,30 @@ export type SyncStatus = 'synced' | 'pending' | 'error';
 export type PriorityLevel = 0 | 1 | 2 | 3 | 4;
 // 0 = No priority, 1 = Urgent, 2 = High, 3 = Medium, 4 = Low (backed by native GitHub Priority Issue Field)
 
-/** Pure native GitHub issue state (no label hacks) */
-export type IssueNativeState = 'open' | 'done' | 'canceled';
+/** Native GitHub Issue Statuses (Nov 2026 planning statuses + graceful open/closed fallback) */
+export type IssueNativeState =
+  | 'backlog'
+  | 'todo'
+  | 'in_progress'
+  | 'in_review'
+  | 'done'
+  | 'canceled';
 
-/** Visual icon variants used for GitHub Projects v2 native Status columns & native issue states */
+export type GitHubIssueStatusCategory =
+  | 'backlog'
+  | 'planned'
+  | 'started'
+  | 'completed'
+  | 'not_planned'
+  | 'duplicate';
+
+export interface GitHubIssueStatus {
+  id?: number;
+  name: string;
+  category?: GitHubIssueStatusCategory;
+}
+
+/** Visual icon variants used for native GitHub Issue Statuses & Projects v2 Status columns */
 export type StatusIconKind =
   | 'open'
   | 'triage'
@@ -253,6 +273,7 @@ export interface GitHubIssue {
   assignees: GitHubUser[];
   labels: string[]; // label names
   milestoneNumber: number | null;
+  issueStatus?: GitHubIssueStatus | null;
   issueType?: { id?: number; name: string; color?: string } | null;
   issueFieldValues?: IssueFieldValueEntry[];
   issueFieldsLoadedAt?: string;
@@ -425,6 +446,7 @@ export interface SavedView {
 
 export interface IssueFilterState {
   search: string;
+  statuses: IssueNativeState[];
   states: ('open' | 'closed' | 'completed' | 'not_planned')[];
   types: string[];
   priorities: PriorityLevel[];
@@ -517,6 +539,7 @@ export interface AppSettings {
 
 export const DEFAULT_FILTERS: IssueFilterState = {
   search: '',
+  statuses: [],
   states: [],
   types: [],
   priorities: [],

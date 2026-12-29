@@ -622,13 +622,11 @@ class SyncEngine {
     const tempNumber = this.nextTempNumber();
 
     const finalLabels = [...(input.labels ?? [])];
-    let state: IssueState = 'open';
-    let state_reason: IssueStateReason = null;
-    if (input.nativeState) {
-      const mapped = applyNativeStateToIssue(input.nativeState);
-      state = mapped.state;
-      state_reason = mapped.state_reason;
-    }
+    const targetNativeState: IssueNativeState = input.nativeState ?? 'todo';
+    const mappedState = applyNativeStateToIssue(targetNativeState);
+    const state: IssueState = mappedState.state;
+    const state_reason: IssueStateReason = mappedState.state_reason;
+    const issueStatus = mappedState.issueStatus;
 
     let parentIssueNumber: number | null = null;
     if (input.parentIssueKey) {
@@ -650,6 +648,7 @@ class SyncEngine {
       assignees: input.assignees ?? [],
       labels: finalLabels,
       milestoneNumber: input.milestoneNumber ?? null,
+      issueStatus,
       issueType: input.issueType ?? null,
       issueFieldValues: input.issueFieldValues?.length ? input.issueFieldValues : undefined,
       parentIssueKey: input.parentIssueKey ?? null,
@@ -688,6 +687,7 @@ class SyncEngine {
         assignees: issue.assignees.map((a) => a.login),
         milestone: issue.milestoneNumber,
         type: issue.issueType?.name ?? null,
+        status: issue.issueStatus?.name ?? null,
         state: issue.state,
         state_reason: issue.state_reason,
         parentIssueKey: input.parentIssueKey ?? null,
@@ -744,7 +744,7 @@ class SyncEngine {
       labels: draft.labels,
       assignees: draft.assignees,
       issueType: draft.issueType,
-      nativeState: draft.nativeState ?? 'open',
+      nativeState: draft.nativeState ?? 'todo',
       parentIssueKey: parent.id,
     });
   }
@@ -847,11 +847,13 @@ class SyncEngine {
     const nextLabels = patch.labels !== undefined ? [...patch.labels] : [...current.labels];
     let nextState = patch.state ?? current.state;
     let nextReason = patch.state_reason !== undefined ? patch.state_reason : current.state_reason;
+    let nextIssueStatus = current.issueStatus ?? null;
 
     if (patch.nativeState !== undefined) {
       const mapped = applyNativeStateToIssue(patch.nativeState);
       nextState = mapped.state;
       nextReason = mapped.state_reason;
+      nextIssueStatus = mapped.issueStatus;
     }
 
     const nextIssueType =
@@ -866,6 +868,7 @@ class SyncEngine {
       labels: nextLabels,
       assignees: patch.assignees !== undefined ? patch.assignees : current.assignees,
       milestoneNumber: patch.milestoneNumber !== undefined ? patch.milestoneNumber : current.milestoneNumber,
+      issueStatus: nextIssueStatus,
       issueType: nextIssueType,
       closed_at: nextState === 'closed' ? current.closed_at ?? now : null,
       updated_at: now,
@@ -906,14 +909,22 @@ class SyncEngine {
       apiPayload.body = updated.body;
       changes.push('description');
     }
-    if (nextState !== current.state || nextReason !== current.state_reason) {
+    if (patch.nativeState !== undefined) {
+      const targetStatusName = NATIVE_STATE_META[patch.nativeState].githubName;
+      if (targetStatusName !== current.issueStatus?.name) {
+        apiPayload.status = targetStatusName;
+      }
+      if (nextState !== current.state || nextReason !== current.state_reason) {
+        apiPayload.state = updated.state;
+        if (updated.state_reason) apiPayload.state_reason = updated.state_reason;
+      }
+      if (apiPayload.status || apiPayload.state) {
+        changes.push(`status → ${NATIVE_STATE_META[patch.nativeState].label}`);
+      }
+    } else if (nextState !== current.state || nextReason !== current.state_reason) {
       apiPayload.state = updated.state;
       if (updated.state_reason) apiPayload.state_reason = updated.state_reason;
-      changes.push(
-        patch.nativeState
-          ? `state → ${NATIVE_STATE_META[patch.nativeState].label}`
-          : `state → ${updated.state}`
-      );
+      changes.push(`state → ${updated.state}`);
     }
     if (patch.labels !== undefined) {
       apiPayload.labels = updated.labels;
@@ -2341,6 +2352,7 @@ class SyncEngine {
           assignees: (mut.payload.assignees as string[]) ?? [],
           milestone: (mut.payload.milestone as number | null) ?? null,
           type: (mut.payload.type as string | null | undefined) ?? undefined,
+          status: (mut.payload.status as string | null | undefined) ?? undefined,
         });
         const mapped = mapRawIssue(raw, repo.fullName, existingLocal);
         mapped.ackedAt = Date.now();

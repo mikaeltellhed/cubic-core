@@ -21,7 +21,7 @@ import {
   mapRawTimelineEvent,
 } from '../githubApi';
 
-export const MAPPER_VERSION = 4;
+export const MAPPER_VERSION = 5;
 
 export function makeHttpCacheKey(actorId: number | null | undefined, canonicalUrl: string): string {
   return `${actorId ?? 'anon'}:v${MAPPER_VERSION}:${canonicalUrl}`;
@@ -75,6 +75,12 @@ export function overlayPendingMutations(
       }
       if ('state_reason' in p) {
         merged.state_reason = (p.state_reason as IssueStateReason) ?? null;
+      }
+      if (typeof p.status === 'string' && p.status.trim()) {
+        merged.issueStatus = {
+          name: p.status,
+          category: merged.issueStatus?.category,
+        };
       }
       if ('milestone' in p) {
         merged.milestoneNumber = (p.milestone as number | null) ?? null;
@@ -150,6 +156,7 @@ export function issuesSemanticallyEqual(a: GitHubIssue | undefined, b: GitHubIss
     a.locked === b.locked &&
     a.active_lock_reason === b.active_lock_reason &&
     a.milestoneNumber === b.milestoneNumber &&
+    (a.issueStatus?.name ?? null) === (b.issueStatus?.name ?? null) &&
     (a.issueType?.name ?? null) === (b.issueType?.name ?? null) &&
     JSON.stringify(a.issueFieldValues ?? []) === JSON.stringify(b.issueFieldValues ?? []) &&
     a.commentsCount === b.commentsCount &&

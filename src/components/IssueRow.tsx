@@ -249,7 +249,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
             title={
               projectStatusControl
                 ? `Project status: ${projectStatusControl.label}`
-                : `State: ${NATIVE_STATE_META[nativeState].label}`
+                : `Status: ${NATIVE_STATE_META[nativeState].label}`
             }
             className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
           >
