@@ -129,8 +129,8 @@ Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](w
 
 1. **Create a GitHub App** with Homepage `https://cubic.yourdomain.com` and Callback URL `https://cubic.yourdomain.com/api/auth/callback`, keep **User-to-server token expiration** enabled, and grant **Issues (Read & write)**, **Metadata (Read-only)**, **Organization Projects (Read & write)**, and optionally **Pull requests (Read-only)** & **Issue fields (Read & write)**.
 2. **Deploy pinned to a release tag** (no need to track `main`!):
-   - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch in your fork at any release tag (e.g. `v0.1.0`), set **Build command** `pnpm build`, **Deploy command** `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git merge --ff-only v0.2.0 && git push`.
-   - **Or direct CLI deploy (no fork):** `git clone --depth 1 --branch v0.1.0 https://github.com/mikaeltellhed/cubic-issues.git`, `pnpm install && pnpm build`, `npx wrangler deploy --var GITHUB_CLIENT_ID:<your-client-id>`.
+   - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch in your fork at any release tag (e.g. `v0.2.0`), set **Build command** `pnpm build`, **Deploy command** `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git merge --ff-only v0.3.0 && git push`.
+   - **Or direct CLI deploy (no fork):** `git clone --depth 1 --branch v0.2.0 https://github.com/mikaeltellhed/cubic-issues.git`, `pnpm install && pnpm build`, `npx wrangler deploy --var GITHUB_CLIENT_ID:<your-client-id>`.
 3. **Add runtime secrets** in **Worker → Settings → Variables and Secrets** (`GITHUB_CLIENT_SECRET` and `SESSION_SECRET` from `openssl rand -base64 32`).
 4. **Attach `cubic.yourdomain.com`** under **Worker → Settings → Domains & Routes → + Add → Custom Domain** (Cloudflare handles DNS + TLS automatically).
 
