@@ -393,6 +393,7 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
           : []
       : existing?.issueFieldValues,
     issueFieldsLoadedAt: existing?.issueFieldsLoadedAt,
+    linkedPullRequests: existing?.linkedPullRequests,
     parentIssueKey,
     parentIssueNumber,
     subIssuesSummary,
@@ -494,6 +495,8 @@ export function mapRawTimelineEvent(
             title: raw.source.issue.title,
             state: raw.source.issue.state,
             isPullRequest: Boolean(raw.source.issue.pull_request),
+            isDraft: Boolean(raw.source.issue.draft),
+            merged: Boolean(raw.source.issue.pull_request?.merged_at),
             html_url: raw.source.issue.html_url,
           },
         }

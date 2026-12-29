@@ -107,6 +107,8 @@ class SyncEngine {
   private repoPollInFlight = new Set<string>();
   private metadataPollInFlight = new Set<string>();
   private ownerSchemaSyncedAt = new Map<string, number>();
+  private repoLinkedPrsSyncedAt = new Map<string, number>();
+  private repoLinkedPrsForbiddenUntil = new Map<string, number>();
   private issuePollInFlight = new Set<string>();
   private lastIssueProjectCheckAt = new Map<string, number>();
   private lastTimelinePageFull = new Map<string, boolean>();
@@ -407,6 +409,8 @@ class SyncEngine {
     this.repoPollInFlight.clear();
     this.metadataPollInFlight.clear();
     this.ownerSchemaSyncedAt.clear();
+    this.repoLinkedPrsSyncedAt.clear();
+    this.repoLinkedPrsForbiddenUntil.clear();
     this.issuePollInFlight.clear();
     this.lastIssueProjectCheckAt.clear();
     this.lastTimelinePageFull.clear();
@@ -3302,12 +3306,18 @@ class SyncEngine {
         signal: options.signal,
       });
 
+      // Quietly refresh official GraphQL linked pull requests for this issue (1-point query; skips on forbidden cooldown)
+      const prsChanged = await this.syncIssueLinkedPullRequests(issueId, {
+        signal: options.signal,
+      });
+
       const changed =
         issueChangedCount > 0 ||
         newCommentIds.length > 0 ||
         updatedCommentIds.length > 0 ||
         newTimelineCount > 0 ||
-        fieldsChanged;
+        fieldsChanged ||
+        prsChanged;
       if (changed) {
         const allCommentIds = Array.from(new Set([...newCommentIds, ...updatedCommentIds]));
         this.emitRemoteUpdate([issueId], allCommentIds);
@@ -3622,6 +3632,8 @@ class SyncEngine {
         isViewerPersonal ? 'User' : 'Organization',
         false
       );
+      // Quietly batch-sync official linked PRs for recent repo issues (1 GraphQL point, 2m TTL)
+      void this.syncRepoLinkedPullRequests(fullName, false);
     } catch {
       // Non-fatal
     } finally {
@@ -3765,6 +3777,91 @@ class SyncEngine {
     } catch {
       return false;
     }
+  }
+
+  /** Batch-sync official linked pull requests for recent issues in a repo (1 GraphQL point, 2m TTL) */
+  async syncRepoLinkedPullRequests(repoFullName: string, force = false): Promise<void> {
+    const key = repoFullName.toLowerCase();
+    const now = Date.now();
+    if (!force && (this.repoLinkedPrsForbiddenUntil.get(key) ?? 0) > now) return;
+    if (!force && now - (this.repoLinkedPrsSyncedAt.get(key) ?? 0) < 120_000) return;
+
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    const repo = await db.repos.get(repoFullName);
+    if (!repo || repo.isDemo) return;
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) return;
+
+    this.repoLinkedPrsSyncedAt.set(key, now);
+    const res = await githubGraphql.fetchRepoLinkedPullRequests(repo.owner, repo.name, token);
+    if (res.forbidden) {
+      this.repoLinkedPrsForbiddenUntil.set(key, Date.now() + 600_000);
+      return;
+    }
+    if (res.byIssueNumber.size === 0) return;
+
+    const actorId = settings.viewer?.id ?? null;
+    await db.transaction('rw', [db.issues, db.settings], async () => {
+      const cur = await db.settings.get('singleton');
+      if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
+      for (const [issueNumber, prs] of res.byIssueNumber.entries()) {
+        const issueKey = `${repo.fullName}#${issueNumber}`;
+        const existing = await db.issues.get(issueKey);
+        if (!existing) continue;
+        if (JSON.stringify(existing.linkedPullRequests ?? []) !== JSON.stringify(prs)) {
+          await db.issues.update(issueKey, { linkedPullRequests: prs });
+        }
+      }
+    });
+  }
+
+  /** Sync official GraphQL linked pull requests for a single issue */
+  async syncIssueLinkedPullRequests(
+    issueId: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<boolean> {
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return false;
+    }
+    const issue = await db.issues.get(issueId);
+    if (!issue || issue.number <= 0) return false;
+    const repo = await db.repos.get(issue.repoFullName);
+    if (!repo || repo.isDemo) return false;
+
+    const key = repo.fullName.toLowerCase();
+    if ((this.repoLinkedPrsForbiddenUntil.get(key) ?? 0) > Date.now()) return false;
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) return false;
+
+    const res = await githubGraphql.fetchIssueLinkedPullRequests(
+      repo.owner,
+      repo.name,
+      issue.number,
+      token,
+      { signal: options.signal }
+    );
+    if (res.forbidden) {
+      this.repoLinkedPrsForbiddenUntil.set(key, Date.now() + 600_000);
+      return false;
+    }
+    if (res.prs === null) return false;
+
+    let changed = false;
+    const actorId = settings.viewer?.id ?? null;
+    await db.transaction('rw', [db.issues, db.settings], async () => {
+      const cur = await db.settings.get('singleton');
+      if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
+      const latest = await db.issues.get(issueId);
+      if (!latest) return;
+      if (JSON.stringify(latest.linkedPullRequests ?? []) !== JSON.stringify(res.prs)) {
+        changed = true;
+        await db.issues.update(issueId, { linkedPullRequests: res.prs ?? [] });
+      }
+    });
+    return changed;
   }
 
   /** Trigger a conditional 0-cost ETag metadata refresh (milestones + labels) for one or all repos */
@@ -4239,6 +4336,7 @@ class SyncEngine {
         void this.prefetchSubIssues(issueId, force);
       }
       void this.syncIssueFieldValues(issueId, { force });
+      void this.syncIssueLinkedPullRequests(issueId);
     } catch {
       // Silent prefetch failure — user still sees cached content
     } finally {

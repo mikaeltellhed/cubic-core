@@ -47,6 +47,7 @@ import type {
   GitHubTimelineEvent,
   GitHubUser,
   IssueFieldValueEntry,
+  LinkedPullRequest,
   LockReason,
   ProjectFieldDef,
   RateBudgetRecord,
@@ -67,6 +68,7 @@ import {
   PriorityIcon,
   ProgressRing,
   ProjectCubeIcon,
+  PullRequestIcon,
   StatusIcon,
   SubIssueProgressPill,
   UserAvatar,
@@ -471,6 +473,39 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const issueProjectItems = projectItems.filter((pi) => pi.issueKey === issue.id);
   const projectById = new Map(projects.map((p) => [p.id, p]));
   const assignedProjectIds = new Set(issueProjectItems.map((pi) => pi.projectId));
+
+  // Merge official GraphQL linked PRs with REST timeline cross-referenced PRs (fallback when PR scope not yet granted)
+  const linkedPullRequests: LinkedPullRequest[] = (() => {
+    const byNum = new Map<number, LinkedPullRequest>();
+    for (const pr of issue.linkedPullRequests ?? []) {
+      byNum.set(pr.number, pr);
+    }
+    for (const ev of timelineEvents ?? []) {
+      const src = ev.source?.issue;
+      if (
+        ev.event === 'cross-referenced' &&
+        src?.isPullRequest &&
+        typeof src.number === 'number' &&
+        typeof src.html_url === 'string' &&
+        /^https:\/\/github\.com\//i.test(src.html_url) &&
+        !byNum.has(src.number)
+      ) {
+        const state: LinkedPullRequest['state'] = src.merged
+          ? 'merged'
+          : src.state === 'closed'
+            ? 'closed'
+            : 'open';
+        byNum.set(src.number, {
+          number: src.number,
+          title: src.title || `Pull request #${src.number}`,
+          state,
+          isDraft: state === 'open' ? Boolean(src.isDraft) : false,
+          url: src.html_url,
+        });
+      }
+    }
+    return Array.from(byNum.values());
+  })();
   const filteredProjects = projects.filter(
     (p) =>
       !projectSearch.trim() ||
@@ -1969,6 +2004,48 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               </div>
             )}
           </div>
+
+          {/* Linked Pull Requests Section (GraphQL official + REST timeline fallback) */}
+          {linkedPullRequests.length > 0 && (
+            <div className="space-y-2">
+              <span className="text-[12px] font-medium text-[var(--text-muted)] block">
+                Pull requests
+              </span>
+              <div className="space-y-0.5">
+                {linkedPullRequests.map((pr) => {
+                  const statusLabel =
+                    pr.state === 'merged'
+                      ? 'Merged'
+                      : pr.state === 'closed'
+                        ? 'Closed'
+                        : pr.isDraft
+                          ? 'Draft'
+                          : 'Open';
+                  return (
+                    <a
+                      key={pr.number}
+                      href={pr.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={`${statusLabel} · #${pr.number} ${pr.title}`}
+                      className="group flex items-center justify-between gap-2 -mx-2.5 px-2.5 h-[30px] rounded-[7px] hover:bg-[var(--bg-hover)] transition-colors"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={14} />
+                        <span className="font-mono-tabular text-[12px] text-[var(--text-muted)] shrink-0">
+                          #{pr.number}
+                        </span>
+                        <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                          {pr.title}
+                        </span>
+                      </span>
+                      <ExternalLink className="w-3 h-3 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* GitHub Conversation Controls */}
           <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">

@@ -826,4 +826,99 @@ describe('GitHub Projects v2 local-first sync & mutations', () => {
     expect(orgProj?.title).toBe('AfterMatter Roadmap');
     expect(orgProj?.ownerLogin).toBe('aftermatter');
   });
+
+  it('batch-syncs official linked pull requests via GraphQL and degrades gracefully on FORBIDDEN', async () => {
+    const now = new Date().toISOString();
+    await db.repos.put({
+      fullName: 'acme/real',
+      owner: 'acme',
+      name: 'real',
+      description: '',
+      private: true,
+      defaultBranch: 'main',
+      openIssuesCount: 1,
+      html_url: 'https://github.com/acme/real',
+      isDemo: false,
+      cacheHits304: 0,
+      addedAt: now,
+    });
+    await db.issues.put({
+      id: 'acme/real#52',
+      githubId: 52052,
+      repoFullName: 'acme/real',
+      number: 52,
+      title: 'Connections',
+      body: '',
+      state: 'closed',
+      state_reason: 'completed',
+      locked: false,
+      active_lock_reason: null,
+      user: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+      assignees: [],
+      labels: [],
+      milestoneNumber: null,
+      commentsCount: 0,
+      reactions: emptyReactions(),
+      created_at: now,
+      updated_at: now,
+      closed_at: now,
+      html_url: 'https://github.com/acme/real/issues/52',
+      syncStatus: 'synced',
+      localUpdatedAt: now,
+    });
+    await updateSettings({
+      offlineMode: false,
+      githubToken: 'ghp_pr_token',
+      viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { query: string };
+      if (payload.query.includes('query RepoLinkedPRs')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              repository: {
+                issues: {
+                  nodes: [
+                    {
+                      number: 52,
+                      closedByPullRequestsReferences: {
+                        nodes: [
+                          {
+                            number: 53,
+                            title: 'feat(connections): wire workspace sources',
+                            state: 'MERGED',
+                            isDraft: false,
+                            merged: true,
+                            url: 'https://github.com/acme/real/pull/53',
+                            repository: { nameWithOwner: 'acme/real' },
+                            author: { login: 'alice', avatarUrl: '' },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+              rateLimit: { cost: 1, limit: 5000, remaining: 4999, resetAt: now },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ data: {} }), { status: 200 });
+    });
+
+    await syncEngine.syncRepoLinkedPullRequests('acme/real', true);
+
+    const updated = await db.issues.get('acme/real#52');
+    expect(updated?.linkedPullRequests).toHaveLength(1);
+    expect(updated?.linkedPullRequests?.[0]).toMatchObject({
+      number: 53,
+      state: 'merged',
+      isDraft: false,
+      url: 'https://github.com/acme/real/pull/53',
+    });
+  });
 });

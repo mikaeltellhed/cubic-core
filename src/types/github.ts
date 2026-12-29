@@ -82,6 +82,17 @@ export interface IssueFieldValueEntry {
   optionColor?: string;
 }
 
+export interface LinkedPullRequest {
+  number: number;
+  title: string;
+  state: 'open' | 'closed' | 'merged';
+  isDraft?: boolean;
+  url: string;
+  repoFullName?: string;
+  authorLogin?: string;
+  authorAvatarUrl?: string;
+}
+
 export type ReactionContent =
   | '+1'
   | '-1'
@@ -277,6 +288,7 @@ export interface GitHubIssue {
   issueType?: { id?: number; name: string; color?: string } | null;
   issueFieldValues?: IssueFieldValueEntry[];
   issueFieldsLoadedAt?: string;
+  linkedPullRequests?: LinkedPullRequest[];
   parentIssueKey?: string | null; // `${repoFullName}#${parentNumber}`
   parentIssueNumber?: number | null;
   subIssuesSummary?: SubIssuesSummary;
@@ -332,6 +344,8 @@ export interface GitHubTimelineEvent {
       title: string;
       state: string;
       isPullRequest?: boolean;
+      isDraft?: boolean;
+      merged?: boolean;
       html_url: string;
     };
   };
@@ -478,6 +492,7 @@ export interface DisplayOptions {
   showClosed: boolean;
   showSubIssues: boolean;
   showProject: boolean;
+  showPullRequests?: boolean;
   showType: boolean;
   showId: boolean;
   showPriority: boolean;
@@ -559,6 +574,7 @@ export const DEFAULT_DISPLAY: DisplayOptions = {
   showClosed: true,
   showSubIssues: true,
   showProject: true,
+  showPullRequests: true,
   showType: true,
   showId: true,
   showPriority: true,

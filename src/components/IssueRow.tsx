@@ -26,6 +26,7 @@ import {
   PriorityIcon,
   ProgressRing,
   ProjectCubeIcon,
+  PullRequestIcon,
   StatusIcon,
   SubIssueBranchLine,
   SubIssueProgressPill,
@@ -324,6 +325,43 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
 
         {/* Right Metadata Cluster */}
         <div className={`flex items-center gap-2 shrink-0 ${isContextParent ? 'opacity-75' : ''}`}>
+          {/* Linked Pull Requests Pill(s) */}
+          {display.showPullRequests !== false &&
+            issue.linkedPullRequests &&
+            issue.linkedPullRequests.length > 0 && (
+              <div className="hidden sm:flex items-center gap-1">
+                {issue.linkedPullRequests.slice(0, 2).map((pr) => {
+                  const statusLabel =
+                    pr.state === 'merged'
+                      ? 'Merged'
+                      : pr.state === 'closed'
+                        ? 'Closed'
+                        : pr.isDraft
+                          ? 'Draft'
+                          : 'Open';
+                  return (
+                    <a
+                      key={`${pr.repoFullName ?? issue.repoFullName}#${pr.number}`}
+                      href={pr.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      title={`${statusLabel} PR #${pr.number}: ${pr.title}`}
+                      className="inline-flex items-center gap-1 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] font-mono-tabular text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                    >
+                      <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={12} />
+                      <span>#{pr.number}</span>
+                    </a>
+                  );
+                })}
+                {issue.linkedPullRequests.length > 2 && (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    +{issue.linkedPullRequests.length - 2}
+                  </span>
+                )}
+              </div>
+            )}
+
           {/* Native Sub-issues Progress Pill (clickable to expand/collapse nested children) */}
           {effectiveSubCounts.total > 0 && (
             <SubIssueProgressPill

@@ -11,7 +11,7 @@ import {
   NATIVE_STATE_META,
 } from '../utils/priority';
 import { getEffectiveSubIssueCounts } from '../utils/subIssues';
-import { AvatarStack, PriorityIcon, StatusIcon, SubIssueProgressPill } from './Icons';
+import { AvatarStack, PriorityIcon, PullRequestIcon, StatusIcon, SubIssueProgressPill } from './Icons';
 
 interface BoardViewProps {
   issues: GitHubIssue[];
@@ -175,6 +175,23 @@ export const BoardView: React.FC<BoardViewProps> = ({
                             </span>
                           );
                         })}
+
+                      {display.showPullRequests !== false &&
+                        issue.linkedPullRequests &&
+                        issue.linkedPullRequests.slice(0, 2).map((pr) => (
+                          <a
+                            key={pr.number}
+                            href={pr.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            title={`PR #${pr.number}: ${pr.title}`}
+                            className="inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] text-[11px] font-mono-tabular text-[var(--text-secondary)]"
+                          >
+                            <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={11} />
+                            <span>#{pr.number}</span>
+                          </a>
+                        ))}
 
                       {display.showMilestone && milestone && (
                         <span className="inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] max-w-[115px]">

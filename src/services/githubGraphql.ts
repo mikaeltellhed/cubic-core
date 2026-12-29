@@ -2,6 +2,7 @@ import type {
   GitHubIssue,
   GitHubProject,
   GitHubProjectItem,
+  LinkedPullRequest,
   ProjectFieldDef,
   ProjectFieldOption,
   ProjectIterationOption,
@@ -1094,4 +1095,195 @@ export const githubGraphql = {
       login: owner.login,
     };
   },
+
+  /**
+   * 1-point batch GraphQL query fetching official GitHub linked pull requests
+   * (`closedByPullRequestsReferences`) for the 100 most recently updated issues in a repo.
+   * Requires `Pull requests: Read-only` on private repos; gracefully returns `forbidden: true` otherwise.
+   */
+  async fetchRepoLinkedPullRequests(
+    owner: string,
+    repo: string,
+    token: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<{ byIssueNumber: Map<number, LinkedPullRequest[]>; forbidden: boolean }> {
+    const query = `
+      query RepoLinkedPRs($owner: String!, $repo: String!) {
+        repository(owner: $owner, name: $repo) {
+          issues(first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) {
+            nodes {
+              number
+              closedByPullRequestsReferences(first: 6, includeClosedPrs: true) {
+                nodes {
+                  number
+                  title
+                  state
+                  isDraft
+                  merged
+                  url
+                  repository { nameWithOwner }
+                  author { login avatarUrl }
+                }
+              }
+            }
+          }
+        }
+        rateLimit { limit remaining resetAt cost }
+      }
+    `;
+    let sawForbidden = false;
+    try {
+      const data = await graphqlRequest<{
+        repository?: {
+          issues?: {
+            nodes?: {
+              number?: number;
+              closedByPullRequestsReferences?: {
+                nodes?: {
+                  number?: number;
+                  title?: string;
+                  state?: string;
+                  isDraft?: boolean;
+                  merged?: boolean;
+                  url?: string;
+                  repository?: { nameWithOwner?: string };
+                  author?: { login?: string; avatarUrl?: string };
+                }[];
+              };
+            }[];
+          };
+        };
+      }>(query, { owner, repo }, token, GITHUB_GRAPHQL_ENDPOINT, {
+        signal: options.signal,
+        onPartialErrors: (errs) => {
+          if (errs.some((e) => (e.type ?? '').toUpperCase() === 'FORBIDDEN' || (e.message ?? '').toLowerCase().includes('resource not accessible'))) {
+            sawForbidden = true;
+          }
+        },
+      });
+      const byIssueNumber = new Map<number, LinkedPullRequest[]>();
+      for (const issueNode of data.repository?.issues?.nodes ?? []) {
+        if (typeof issueNode?.number !== 'number') continue;
+        const prs = mapLinkedPrNodes(issueNode.closedByPullRequestsReferences?.nodes);
+        byIssueNumber.set(issueNode.number, prs);
+      }
+      return { byIssueNumber, forbidden: sawForbidden && byIssueNumber.size === 0 };
+    } catch (err) {
+      if (
+        err instanceof GitHubGraphqlError &&
+        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES' || err.code === 'UNAUTHORIZED')
+      ) {
+        return { byIssueNumber: new Map(), forbidden: true };
+      }
+      return { byIssueNumber: new Map(), forbidden: false };
+    }
+  },
+
+  /** 1-point GraphQL query fetching official linked PRs for a single issue */
+  async fetchIssueLinkedPullRequests(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<{ prs: LinkedPullRequest[] | null; forbidden: boolean }> {
+    const query = `
+      query IssueLinkedPRs($owner: String!, $repo: String!, $number: Int!) {
+        repository(owner: $owner, name: $repo) {
+          issue(number: $number) {
+            closedByPullRequestsReferences(first: 10, includeClosedPrs: true) {
+              nodes {
+                number
+                title
+                state
+                isDraft
+                merged
+                url
+                repository { nameWithOwner }
+                author { login avatarUrl }
+              }
+            }
+          }
+        }
+        rateLimit { limit remaining resetAt cost }
+      }
+    `;
+    let sawForbidden = false;
+    try {
+      const data = await graphqlRequest<{
+        repository?: {
+          issue?: {
+            closedByPullRequestsReferences?: {
+              nodes?: {
+                number?: number;
+                title?: string;
+                state?: string;
+                isDraft?: boolean;
+                merged?: boolean;
+                url?: string;
+                repository?: { nameWithOwner?: string };
+                author?: { login?: string; avatarUrl?: string };
+              }[];
+            };
+          };
+        };
+      }>(query, { owner, repo, number }, token, GITHUB_GRAPHQL_ENDPOINT, {
+        signal: options.signal,
+        onPartialErrors: (errs) => {
+          if (errs.some((e) => (e.type ?? '').toUpperCase() === 'FORBIDDEN' || (e.message ?? '').toLowerCase().includes('resource not accessible'))) {
+            sawForbidden = true;
+          }
+        },
+      });
+      const nodes = data.repository?.issue?.closedByPullRequestsReferences?.nodes;
+      if (!nodes) return { prs: null, forbidden: sawForbidden };
+      return { prs: mapLinkedPrNodes(nodes), forbidden: false };
+    } catch (err) {
+      if (
+        err instanceof GitHubGraphqlError &&
+        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES' || err.code === 'UNAUTHORIZED')
+      ) {
+        return { prs: null, forbidden: true };
+      }
+      return { prs: null, forbidden: false };
+    }
+  },
 };
+
+function mapLinkedPrNodes(
+  nodes?: {
+    number?: number;
+    title?: string;
+    state?: string;
+    isDraft?: boolean;
+    merged?: boolean;
+    url?: string;
+    repository?: { nameWithOwner?: string };
+    author?: { login?: string; avatarUrl?: string };
+  }[]
+): LinkedPullRequest[] {
+  if (!Array.isArray(nodes)) return [];
+  const list: LinkedPullRequest[] = [];
+  for (const pr of nodes) {
+    if (!pr || typeof pr.number !== 'number' || !pr.url) continue;
+    if (!/^https:\/\/github\.com\//i.test(pr.url)) continue;
+    const rawState = String(pr.state ?? 'OPEN').toUpperCase();
+    const state: LinkedPullRequest['state'] =
+      pr.merged || rawState === 'MERGED'
+        ? 'merged'
+        : rawState === 'CLOSED'
+          ? 'closed'
+          : 'open';
+    list.push({
+      number: pr.number,
+      title: String(pr.title ?? `Pull request #${pr.number}`),
+      state,
+      isDraft: state === 'open' ? Boolean(pr.isDraft) : false,
+      url: pr.url,
+      repoFullName: pr.repository?.nameWithOwner,
+      authorLogin: pr.author?.login,
+      authorAvatarUrl: pr.author?.avatarUrl,
+    });
+  }
+  return list;
+}

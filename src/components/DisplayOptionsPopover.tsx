@@ -13,6 +13,7 @@ const PROPERTY_CHIPS: { key: keyof DisplayOptions; label: string }[] = [
   { key: 'showType', label: 'Type' },
   { key: 'showId', label: 'ID' },
   { key: 'showLabels', label: 'Labels' },
+  { key: 'showPullRequests', label: 'PRs' },
   { key: 'showProject', label: 'Project' },
   { key: 'showMilestone', label: 'Milestone' },
   { key: 'showTasks', label: 'Tasks' },

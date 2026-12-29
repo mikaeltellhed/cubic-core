@@ -159,6 +159,7 @@ export function issuesSemanticallyEqual(a: GitHubIssue | undefined, b: GitHubIss
     (a.issueStatus?.name ?? null) === (b.issueStatus?.name ?? null) &&
     (a.issueType?.name ?? null) === (b.issueType?.name ?? null) &&
     JSON.stringify(a.issueFieldValues ?? []) === JSON.stringify(b.issueFieldValues ?? []) &&
+    JSON.stringify(a.linkedPullRequests ?? []) === JSON.stringify(b.linkedPullRequests ?? []) &&
     a.commentsCount === b.commentsCount &&
     a.updated_at === b.updated_at &&
     a.parentIssueKey === b.parentIssueKey &&

@@ -1,5 +1,6 @@
 import React from 'react';
-import type { GitHubUser, PriorityLevel, StatusIconKind } from '../types/github';
+import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from 'lucide-react';
+import type { GitHubUser, LinkedPullRequest, PriorityLevel, StatusIconKind } from '../types/github';
 
 export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ size = 20, className = '' }) => (
   <svg
@@ -246,6 +247,24 @@ export function getProjectAccentColor(seed: string): string {
   }
   return PROJECT_ACCENT_COLORS[Math.abs(hash) % PROJECT_ACCENT_COLORS.length];
 }
+
+export const PullRequestIcon: React.FC<{
+  state: LinkedPullRequest['state'];
+  isDraft?: boolean;
+  size?: number;
+  className?: string;
+}> = ({ state, isDraft, size = 13, className = '' }) => {
+  if (state === 'merged') {
+    return <GitMerge size={size} className={`shrink-0 text-[#8b5cf6] ${className}`} aria-hidden="true" />;
+  }
+  if (state === 'closed') {
+    return <GitPullRequestClosed size={size} className={`shrink-0 text-[var(--danger)] ${className}`} aria-hidden="true" />;
+  }
+  if (isDraft) {
+    return <GitPullRequestDraft size={size} className={`shrink-0 text-[var(--text-muted)] ${className}`} aria-hidden="true" />;
+  }
+  return <GitPullRequest size={size} className={`shrink-0 text-[var(--success)] ${className}`} aria-hidden="true" />;
+};
 
 export const ProjectCubeIcon: React.FC<{
   size?: number;
