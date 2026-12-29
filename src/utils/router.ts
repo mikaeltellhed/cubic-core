@@ -17,9 +17,16 @@ export interface ParsedRoute {
   repoParam: string | 'all' | null;
 }
 
-const VALID_ISSUE_TABS = new Set<IssueTab>(['all', 'active', 'backlog', 'triage', 'closed']);
+const VALID_ISSUE_TABS = new Set<IssueTab>(['all', 'open', 'closed']);
 const VALID_SETTINGS_TABS = new Set<SettingsTab>(['general', 'github', 'sync']);
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+
+function normalizeIssueTab(raw?: string): IssueTab {
+  if (!raw) return 'open';
+  if (VALID_ISSUE_TABS.has(raw as IssueTab)) return raw as IssueTab;
+  if (raw === 'active' || raw === 'backlog' || raw === 'triage') return 'open';
+  return 'open';
+}
 
 const RESERVED_TOP_SEGMENTS = new Set([
   'inbox',
@@ -52,8 +59,8 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
     .map(decodeSafe);
 
   const fallback: ParsedRoute = {
-    nav: { type: 'all_issues', repo: 'all', tab: 'active' },
-    activeTab: 'active',
+    nav: { type: 'all_issues', repo: 'all', tab: 'open' },
+    activeTab: 'open',
     openIssueId: null,
     projectSlug: null,
     orgParam,
@@ -89,8 +96,7 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
   }
 
   if (first === 'issues') {
-    const tab: IssueTab =
-      second && VALID_ISSUE_TABS.has(second as IssueTab) ? (second as IssueTab) : 'active';
+    const tab = normalizeIssueTab(second);
     return {
       nav: { type: 'all_issues', repo: 'all', tab },
       activeTab: tab,
@@ -201,8 +207,7 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
           repoParam: repoFullName,
         };
       }
-      const tab: IssueTab =
-        fourth && VALID_ISSUE_TABS.has(fourth as IssueTab) ? (fourth as IssueTab) : 'active';
+      const tab = normalizeIssueTab(fourth);
       return {
         nav: { type: 'all_issues', repo: repoFullName, tab },
         activeTab: tab,
@@ -261,8 +266,8 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
     }
 
     return {
-      nav: { type: 'all_issues', repo: repoFullName, tab: 'active' },
-      activeTab: 'active',
+      nav: { type: 'all_issues', repo: repoFullName, tab: 'open' },
+      activeTab: 'open',
       openIssueId: null,
       projectSlug: null,
       orgParam: null,
@@ -349,12 +354,12 @@ export function buildAppUrl(params: {
     case 'all_issues': {
       const repo = nav.repo && nav.repo !== 'all' ? nav.repo : activeRepo;
       if (repo && repo !== 'all' && repo.includes('/')) {
-        return activeTab === 'active' ? `/${repo}/issues` : `/${repo}/issues/${activeTab}`;
+        return activeTab === 'open' ? `/${repo}/issues` : `/${repo}/issues/${activeTab}`;
       }
-      if (activeTab === 'active' && (!activeOrg || activeOrg === 'all')) {
+      if (activeTab === 'open' && (!activeOrg || activeOrg === 'all')) {
         return '/';
       }
-      const base = activeTab === 'active' ? '/issues' : `/issues/${activeTab}`;
+      const base = activeTab === 'open' ? '/issues' : `/issues/${activeTab}`;
       return appendOrgQuery(base, activeOrg);
     }
   }

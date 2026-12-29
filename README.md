@@ -80,8 +80,10 @@ flowchart LR
 - **Instant Local-First Architecture (IndexedDB)**: Zero-spinner navigation, hover/focus pre-warming of issue comments & timeline events, and instant full-text search across all connected repositories.
 - **Transparent Background Sync**: Every edit commits locally first and syncs directly to `api.github.com` asynchronously with rapid-edit coalescing, temporary-to-canonical `#number` remapping, exponential backoff, and offline queueing.
 - **Smart Adaptive Live Sync (0-Cost ETag Polling)**: Keeps issues, comments, sub-issues, and GitHub Projects v2 updating in near-realtime as teammates or coding agents interact with GitHub — without burning your 5,000 req/hr quota. Uses stable-URL `ETag` (`If-None-Match`) probes with `cache: 'no-store'` (`304 Not Modified` = 0 primary quota), automatic multi-page ascending catch-up when >50 issues change, a 1-point GraphQL heartbeat across up to 50 background repos, 5-state adaptive cadence (`Burst` / `Active` / `Idle` / `Hidden` / `Offline`), single-leader cross-tab coordination (`navigator.locks` + `BroadcastChannel`), separate REST & GraphQL quota budgets with 25% reserve headroom + secondary rate-limit backoff, and transactional field-level rebase so live updates never clobber local drafts or pending edits.
-- **Complete GitHub Issues Parity**:
-  - Open, Closed (`completed`), and Closed (`not_planned`) states + workflow status mapping (`Triage`, `Backlog`, `Todo`, `In Progress`, `In Review`, `Done`, `Canceled`)
+- **Complete Native GitHub Issues Parity (Zero Label Hacks)**:
+  - Native **Open**, **Completed** (`completed`), and **Not planned** (`not_planned`) states — every repository label is displayed as-is with zero invented `status:*` / `priority:*` conventions
+  - **Native GitHub Issue Types**: Syncs organization Issue Types (`Bug`, `Feature`, `Task`, custom types) with pill badges, grouping, filtering, and instant editing
+  - **Native GitHub Issue Fields**: Syncs organization & account Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, custom text/number/date/single-select fields) directly via the `2026-03-10` GitHub REST API
   - Multi-repository workspaces & unified views
   - **Native GitHub Sub-issues**: Nested parent/child issue trees with curved connectors, dimmed context parents across status groups, interactive circular progress pills (`◐ done/total`), collapsible Sub-issues section with 0ms inline creation and existing-issue linking, clickable parent breadcrumbs, and instant live progress recomputation
   - **GitHub Projects v2**: Direct browser-to-GitHub GraphQL sync for user, org, and repo-linked Projects v2 — dedicated Projects table, Project Detail (`Overview` & `Issues` tabs) grouped by Project Status with drag-and-drop status updates, nested sub-issues, collapsible `Properties` & `Progress` breakdown (`Scope` vs `Completed` by Assignees & Labels), project pills on issue rows, and project assignment in Issue Detail & Create Issue modal
@@ -102,11 +104,11 @@ flowchart LR
   - `V` — Switch List / Board layout · `/` — Focus filter · `?` — Keyboard shortcuts
   - `G` then `I` / `M` / `A` / `P` / `O` / `L` / `S` — Quick navigation chords (Inbox, My Issues, All Issues, Projects, Milestones, Labels, Settings)
 
-## Workflow Statuses, Priorities & Coding Agents
+## 100% Native GitHub Model & Coding Agents
 
-Because Cubic stores zero issue data on its own servers, workflow statuses and priorities map directly onto native GitHub Issue state and lightweight labels (`status:triage`, `status:backlog`, `status:in-progress`, `status:in-review`, `priority:urgent`–`priority:low`), while plain open issues default to **Todo** and closed issues map to **Done** (`completed`) or **Canceled** (`not_planned`). Inside **GitHub Projects v2**, columns map directly to the project's native `Status` field.
+Because Cubic stores zero issue data on its own servers, it maps directly onto **native GitHub primitives** — `Open` / `Completed` / `Not planned` states, **native Issue Types**, **native Issue Fields** (Priority, Effort, Dates), **native Sub-issues**, and **GitHub Projects v2** `Status` columns — without inventing or hiding any custom labels.
 
-Teammates on GitHub.com and AI coding agents using `gh` stay 100% in sync with zero lock-in — see [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions) (or [docs/workflow-conventions.md](docs/workflow-conventions.md)) for the full mapping table, `gh` CLI commands, and a ready-to-paste `AGENTS.md` / `CLAUDE.md` snippet (also published at `https://cubicissues.dev/llms.txt`).
+Teammates on GitHub.com and AI coding agents using `gh` stay 100% in sync with zero lock-in — see [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions) (or [docs/workflow-conventions.md](docs/workflow-conventions.md)) for the full API reference, `gh` CLI commands, and a ready-to-paste `AGENTS.md` / `CLAUDE.md` snippet (also published at `https://cubicissues.dev/llms.txt`).
 
 ## Run Locally
 

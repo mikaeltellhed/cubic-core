@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   AlertCircle,
   BookOpen,
   Check,
@@ -37,7 +36,7 @@ import type { SettingsTab } from './SettingsView';
 export type NavSection =
   | { type: 'inbox' }
   | { type: 'my_issues' }
-  | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'triage' | 'closed' }
+  | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'open' | 'closed' }
   | { type: 'projects'; projectId?: string; owner?: string; repo?: string }
   | { type: 'milestones'; repo?: string | 'all'; milestoneId?: string }
   | { type: 'labels'; repo?: string | 'all' }
@@ -57,7 +56,6 @@ interface SidebarProps {
   savedViews: SavedView[];
   settings: AppSettings;
   inboxUnreadCount: number;
-  triageCountsByRepo: Record<string, number>;
   pendingMutationsCount: number;
   failedMutationsCount: number;
   onOpenCommandPalette: () => void;
@@ -80,7 +78,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   savedViews,
   settings,
   inboxUnreadCount,
-  triageCountsByRepo,
   pendingMutationsCount,
   failedMutationsCount,
   onOpenCommandPalette,
@@ -404,7 +401,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => {
                   onSelectRepo('all');
-                  onNavigate({ type: 'all_issues', repo: 'all', tab: 'active' });
+                  onNavigate({ type: 'all_issues', repo: 'all', tab: 'open' });
                 }}
                 className={navItemClass(nav.type === 'all_issues' && activeRepo === 'all')}
               >
@@ -534,7 +531,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   onSelectOrg(owner);
                 }
                 onSelectRepo(fullName);
-                onNavigate({ type: 'all_issues', repo: fullName, tab: 'active' });
+                onNavigate({ type: 'all_issues', repo: fullName, tab: 'open' });
               }}
               onOpenSettings={() => onNavigate({ type: 'settings', tab: 'github' })}
             />
@@ -544,7 +541,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="mt-0.5 space-y-1">
               {repos.map((repo) => {
                 const isExpanded = expandedRepos[repo.fullName] ?? true;
-                const triageCount = triageCountsByRepo[repo.fullName] ?? 0;
                 const isActiveRepo = nav.type === 'all_issues' && activeRepo === repo.fullName;
 
                 return (
@@ -576,29 +572,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           type="button"
                           onClick={() => {
                             onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'triage' });
+                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'open' });
                           }}
-                          className={navItemClass(isActiveRepo && nav.tab === 'triage')}
-                        >
-                          <span className="flex items-center gap-2">
-                            <Activity className="w-[13.5px] h-[13.5px] text-[var(--status-triage)]" />
-                            <span>Triage</span>
-                          </span>
-                          {triageCount > 0 && (
-                            <span className="px-1.5 py-0.5 text-[11px] leading-none rounded-[4px] bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--border-subtle)] tabular-nums">
-                              {triageCount}
-                            </span>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'active' });
-                          }}
-                          className={navItemClass(
-                            isActiveRepo && (nav.tab === 'active' || nav.tab === 'all' || !nav.tab)
-                          )}
+                          className={navItemClass(isActiveRepo)}
                         >
                           <span className="flex items-center gap-2">
                             <CircleDot className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />

@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowDown,
   ArrowLeft,
+  Calendar,
   Check,
   CheckSquare,
   ChevronDown,
@@ -14,6 +15,7 @@ import {
   ExternalLink,
   GitCommit,
   GitPullRequest,
+  Hash,
   Link2,
   Loader2,
   Lock,
@@ -22,8 +24,10 @@ import {
   Plus,
   Quote,
   Search,
+  Shapes,
   Tag,
   Trash2,
+  Type,
   Unlink,
   Unlock,
   UserCircle2,
@@ -33,27 +37,27 @@ import { db } from '../db/database';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   GitHubComment,
+  GitHubIssueFieldDef,
+  GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
   GitHubProjectItem,
   GitHubTimelineEvent,
   GitHubUser,
+  IssueFieldValueEntry,
   LockReason,
-  PriorityLevel,
   ProjectFieldDef,
   RateBudgetRecord,
-  WorkflowStatus,
 } from '../types/github';
 import { parseTaskStats, toggleTaskInMarkdown } from '../utils/markdown';
 import {
-  getDisplayLabels,
-  getIssuePriority,
-  getIssueWorkflowStatus,
-  PRIORITY_META,
-  PRIORITY_ORDER,
-  WORKFLOW_STATUS_META,
-  WORKFLOW_STATUS_ORDER,
+  getIssueNativeState,
+  githubColorToHex,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
+  parsePriorityName,
+  projectStatusNameToIconKind,
 } from '../utils/priority';
 import { formatDueDate, formatFullDate, formatRelativeDate } from '../utils/time';
 import { buildIssueShareUrl } from '../utils/router';
@@ -79,6 +83,8 @@ interface IssueDetailViewProps {
   onOpenIssue: (issueId: string) => void;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueTypes?: GitHubIssueType[];
+  issueFields?: GitHubIssueFieldDef[];
   projects?: GitHubProject[];
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
@@ -103,6 +109,8 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   onOpenIssue,
   labels,
   milestones,
+  issueTypes = [],
+  issueFields = [],
   projects = [],
   projectItems = [],
   onOpenProject,
@@ -179,6 +187,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     message?: string;
   }>({ status: 'idle' });
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [typeMenuOpen, setTypeMenuOpen] = useState(false);
   const [priorityMenuOpen, setPriorityMenuOpen] = useState(false);
   const [milestoneMenuOpen, setMilestoneMenuOpen] = useState(false);
   const [lockMenuOpen, setLockMenuOpen] = useState(false);
@@ -210,6 +219,9 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
       if (k === 's') {
         e.preventDefault();
         setStatusMenuOpen(true);
+      } else if (k === 't') {
+        e.preventDefault();
+        setTypeMenuOpen(true);
       } else if (k === 'p') {
         e.preventDefault();
         setPriorityMenuOpen(true);
@@ -409,15 +421,23 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const prevId = currentIdx > 0 ? orderedIssueIds[currentIdx - 1] : null;
   const nextId = currentIdx >= 0 && currentIdx < orderedIssueIds.length - 1 ? orderedIssueIds[currentIdx + 1] : null;
 
-  const status = getIssueWorkflowStatus(issue);
-  const priority = getIssuePriority(issue.labels);
-  const displayLabels = getDisplayLabels(issue.labels);
+  const nativeState = getIssueNativeState(issue);
+  const displayLabels = issue.labels;
   const tasks = parseTaskStats(issue.body);
   const repoShort = issue.repoFullName.split('/')[1] ?? issue.repoFullName;
+  const ownerLogin = issue.repoFullName.split('/')[0]?.toLowerCase() ?? '';
 
-  const repoLabels = labels.filter(
-    (l) => l.repoFullName === issue.repoFullName && getDisplayLabels([l.name]).length > 0
+  const ownerIssueTypes = issueTypes.filter(
+    (t) => t.ownerLogin.toLowerCase() === ownerLogin && t.isEnabled !== false
   );
+  const ownerIssueFields = issueFields.filter(
+    (f) => f.ownerLogin.toLowerCase() === ownerLogin
+  );
+  const fieldValueById = new Map<number, IssueFieldValueEntry>(
+    (issue.issueFieldValues ?? []).map((v) => [v.fieldId, v])
+  );
+
+  const repoLabels = labels.filter((l) => l.repoFullName === issue.repoFullName);
   const filteredRepoLabels = repoLabels.filter((l) =>
     l.name.toLowerCase().includes(labelSearch.trim().toLowerCase())
   );
@@ -509,9 +529,9 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
       await db.drafts.delete(`comment::${issueId}`);
     }
     if (alsoChangeState === 'close') {
-      await syncEngine.updateIssueLocal(issue.id, { workflowStatus: 'done' });
+      await syncEngine.updateIssueLocal(issue.id, { nativeState: 'done' });
     } else if (alsoChangeState === 'reopen') {
-      await syncEngine.updateIssueLocal(issue.id, { workflowStatus: 'todo' });
+      await syncEngine.updateIssueLocal(issue.id, { nativeState: 'open' });
     }
   };
 
@@ -879,7 +899,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               {subIssuesOpen && (
                 <div className="space-y-1">
                   {cachedSubList.map((child) => {
-                    const childStatus = getIssueWorkflowStatus(child);
+                    const childState = getIssueNativeState(child);
                     return (
                       <div
                         key={child.id}
@@ -889,16 +909,16 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                         <div className="flex items-center gap-2.5 min-w-0">
                           <button
                             type="button"
-                            title={child.state === 'open' ? 'Mark sub-issue done' : 'Reopen sub-issue'}
+                            title={child.state === 'open' ? 'Mark sub-issue completed' : 'Reopen sub-issue'}
                             onClick={(e) => {
                               e.stopPropagation();
                               void syncEngine.updateIssueLocal(child.id, {
-                                workflowStatus: child.state === 'open' ? 'done' : 'todo',
+                                nativeState: child.state === 'open' ? 'done' : 'open',
                               });
                             }}
                             className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer shrink-0"
                           >
-                            <StatusIcon status={childStatus} size={14} />
+                            <StatusIcon status={NATIVE_STATE_META[childState].iconKind} size={14} />
                           </button>
                           <span className="font-mono-tabular text-[12px] text-[var(--text-muted)] shrink-0">
                             {child.number > 0 ? `#${child.number}` : 'NEW'}
@@ -1019,7 +1039,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                                   }}
                                   className="w-full flex items-center gap-2 px-2.5 h-[32px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
                                 >
-                                  <StatusIcon status={getIssueWorkflowStatus(cand)} size={13} />
+                                  <StatusIcon
+                                    status={NATIVE_STATE_META[getIssueNativeState(cand)].iconKind}
+                                    size={13}
+                                  />
                                   <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)] shrink-0">
                                     #{cand.number}
                                   </span>
@@ -1349,56 +1372,92 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
             </a>
           </div>
 
-          {/* Primary Properties (clean borderless rows, no chevrons) */}
+          {/* Primary Properties (100% Native GitHub: State, Type, Assignees) */}
           <div className="space-y-2">
             <div className="text-[12px] font-medium text-[var(--text-muted)]">Properties</div>
             <div className="space-y-0.5">
-              {/* Workflow Status */}
+              {/* Native GitHub State */}
               <SelectMenu
-                ariaLabel="Issue status"
-                searchPlaceholder="Change status…"
+                ariaLabel="Issue state"
+                searchPlaceholder="Change state…"
                 shortcutKey="S"
                 showIndexShortcuts
                 showChevron={false}
                 variant="ghost"
                 align="right"
-                menuWidth={232}
+                menuWidth={224}
                 open={statusMenuOpen}
                 onOpenChange={setStatusMenuOpen}
-                value={status}
-                onChange={(next) => void syncEngine.updateIssueLocal(issue.id, { workflowStatus: next })}
-                options={WORKFLOW_STATUS_ORDER.map((s) => ({
+                value={nativeState}
+                onChange={(next) => void syncEngine.updateIssueLocal(issue.id, { nativeState: next })}
+                options={NATIVE_STATE_ORDER.map((s) => ({
                   value: s,
-                  label: WORKFLOW_STATUS_META[s].label,
-                  icon: <StatusIcon status={s} size={15} />,
+                  label: NATIVE_STATE_META[s].label,
+                  icon: <StatusIcon status={NATIVE_STATE_META[s].iconKind} size={15} />,
                 }))}
               />
 
-              {/* Priority */}
-              <SelectMenu
-                ariaLabel="Issue priority"
-                searchPlaceholder="Set priority…"
-                shortcutKey="P"
-                showIndexShortcuts
-                showChevron={false}
-                variant="ghost"
-                align="right"
-                menuWidth={224}
-                open={priorityMenuOpen}
-                onOpenChange={setPriorityMenuOpen}
-                value={String(priority)}
-                onChange={(next) =>
-                  void syncEngine.updateIssueLocal(issue.id, {
-                    priority: Number(next) as PriorityLevel,
-                  })
-                }
-                options={PRIORITY_ORDER.map((p) => ({
-                  value: String(p),
-                  label: p === 0 ? 'Set priority' : PRIORITY_META[p].label,
-                  icon: <PriorityIcon priority={p} size={15} />,
-                  muted: p === 0,
-                }))}
-              />
+              {/* Native GitHub Issue Type */}
+              {(ownerIssueTypes.length > 0 || issue.issueType) && (
+                <SelectMenu
+                  ariaLabel="Issue type"
+                  searchPlaceholder="Set type…"
+                  shortcutKey="T"
+                  showIndexShortcuts
+                  showChevron={false}
+                  variant="ghost"
+                  align="right"
+                  menuWidth={224}
+                  open={typeMenuOpen}
+                  onOpenChange={setTypeMenuOpen}
+                  value={issue.issueType?.name ?? ''}
+                  onChange={(next) => {
+                    if (!next) {
+                      void syncEngine.updateIssueLocal(issue.id, { issueType: null });
+                    } else {
+                      const matched = ownerIssueTypes.find((t) => t.name === next);
+                      void syncEngine.updateIssueLocal(issue.id, {
+                        issueType: { id: matched?.githubId, name: next, color: matched?.color },
+                      });
+                    }
+                  }}
+                  options={[
+                    {
+                      value: '',
+                      label: 'Set type',
+                      icon: <Shapes className="w-[15px] h-[15px] text-[var(--text-muted)]" />,
+                      muted: true,
+                    },
+                    ...ownerIssueTypes.map((t) => ({
+                      value: t.name,
+                      label: t.name,
+                      icon: (
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: githubColorToHex(t.color) }}
+                        />
+                      ),
+                    })),
+                    ...(issue.issueType &&
+                    !ownerIssueTypes.some(
+                      (t) => t.name.toLowerCase() === issue.issueType!.name.toLowerCase()
+                    )
+                      ? [
+                          {
+                            value: issue.issueType.name,
+                            label: issue.issueType.name,
+                            icon: (
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: githubColorToHex(issue.issueType.color) }}
+                              />
+                            ),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              )}
 
               {/* Assignees (Portaled popover — never clipped!) */}
               <div>
@@ -1508,6 +1567,141 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Native GitHub Issue Fields (Priority, Effort, Dates, custom fields) */}
+          {ownerIssueFields.length > 0 && (
+            <div className="space-y-2">
+              <span className="text-[12px] font-medium text-[var(--text-muted)] block">Fields</span>
+              <div className="space-y-1">
+                {ownerIssueFields.map((field) => {
+                  const valEntry = fieldValueById.get(field.fieldId);
+                  const isPriorityField = field.name.toLowerCase() === 'priority';
+
+                  if (field.dataType === 'single_select') {
+                    const currentVal = typeof valEntry?.value === 'string' ? valEntry.value : '';
+                    return (
+                      <div key={field.id} className="flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-[var(--text-muted)] truncate max-w-[92px]">
+                          {field.name}
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <SelectMenu
+                            ariaLabel={field.name}
+                            searchPlaceholder={`Set ${field.name.toLowerCase()}…`}
+                            shortcutKey={isPriorityField ? 'P' : undefined}
+                            showChevron={false}
+                            variant="ghost"
+                            align="right"
+                            menuWidth={210}
+                            open={isPriorityField ? priorityMenuOpen : undefined}
+                            onOpenChange={isPriorityField ? setPriorityMenuOpen : undefined}
+                            value={currentVal}
+                            onChange={(next) =>
+                              void syncEngine.updateIssueFieldLocal(
+                                issue.id,
+                                field,
+                                next ? next : null
+                              )
+                            }
+                            options={[
+                              {
+                                value: '',
+                                label: `No ${field.name.toLowerCase()}`,
+                                icon: isPriorityField ? (
+                                  <PriorityIcon priority={0} size={14} />
+                                ) : undefined,
+                                muted: true,
+                              },
+                              ...(field.options ?? []).map((opt) => ({
+                                value: opt.name,
+                                label: opt.name,
+                                icon: isPriorityField ? (
+                                  <PriorityIcon priority={parsePriorityName(opt.name)} size={14} />
+                                ) : (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: githubColorToHex(opt.color) }}
+                                  />
+                                ),
+                              })),
+                            ]}
+                          />
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (field.dataType === 'date') {
+                    const dateStr =
+                      typeof valEntry?.value === 'string' ? valEntry.value.slice(0, 10) : '';
+                    return (
+                      <div key={field.id} className="flex items-center justify-between gap-2 h-[30px]">
+                        <span className="text-[12px] text-[var(--text-muted)] truncate max-w-[92px]">
+                          {field.name}
+                        </span>
+                        <div className="flex-1 flex items-center justify-end gap-1 min-w-0">
+                          <Calendar className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+                          <input
+                            type="date"
+                            aria-label={field.name}
+                            value={dateStr}
+                            onChange={(e) =>
+                              void syncEngine.updateIssueFieldLocal(
+                                issue.id,
+                                field,
+                                e.target.value || null
+                              )
+                            }
+                            className="bg-transparent border-none outline-none text-[12px] text-[var(--text-primary)] cursor-pointer max-w-[126px]"
+                          />
+                          {dateStr && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void syncEngine.updateIssueFieldLocal(issue.id, field, null)
+                              }
+                              title={`Clear ${field.name}`}
+                              className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (field.dataType === 'number' || field.dataType === 'text') {
+                    const strVal =
+                      valEntry?.value !== null && valEntry?.value !== undefined
+                        ? String(valEntry.value)
+                        : '';
+                    return (
+                      <InlineIssueFieldInput
+                        key={`${issue.id}:${field.id}:${strVal}`}
+                        field={field}
+                        initialValue={strVal}
+                        onCommit={(val) => {
+                          if (val === '') {
+                            void syncEngine.updateIssueFieldLocal(issue.id, field, null);
+                          } else if (field.dataType === 'number') {
+                            const num = Number(val);
+                            if (!Number.isNaN(num)) {
+                              void syncEngine.updateIssueFieldLocal(issue.id, field, num);
+                            }
+                          } else {
+                            void syncEngine.updateIssueFieldLocal(issue.id, field, val);
+                          }
+                        }}
+                      />
+                    );
+                  }
+
+                  return null;
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Labels Section (Portaled to the left of Add label — zero clipping!) */}
           <div className="space-y-2.5">
@@ -1931,17 +2125,40 @@ const TimelineEventRow: React.FC<{
   );
 };
 
-function projectStatusToWorkflow(name?: string | null): WorkflowStatus {
-  const lower = (name ?? '').trim().toLowerCase();
-  if (!lower) return 'backlog';
-  if (lower.includes('done') || lower.includes('complete') || lower.includes('shipped')) return 'done';
-  if (lower.includes('cancel') || lower.includes("won't") || lower.includes('wont')) return 'canceled';
-  if (lower.includes('review') || lower.includes('qa') || lower.includes('verify')) return 'in_review';
-  if (lower.includes('progress') || lower.includes('doing') || lower.includes('active')) return 'in_progress';
-  if (lower.includes('triage')) return 'triage';
-  if (lower.includes('backlog') || lower.includes('icebox')) return 'backlog';
-  return 'todo';
-}
+const InlineIssueFieldInput: React.FC<{
+  field: GitHubIssueFieldDef;
+  initialValue: string;
+  onCommit: (val: string) => void;
+}> = ({ field, initialValue, onCommit }) => {
+  const [draft, setDraft] = useState(initialValue);
+  const Icon = field.dataType === 'number' ? Hash : Type;
+  return (
+    <div className="flex items-center justify-between gap-2 h-[30px]">
+      <span className="text-[12px] text-[var(--text-muted)] truncate max-w-[92px]">
+        {field.name}
+      </span>
+      <div className="flex-1 flex items-center gap-1 min-w-0">
+        <Icon className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+        <input
+          type={field.dataType === 'number' ? 'number' : 'text'}
+          aria-label={field.name}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            if (draft !== initialValue) onCommit(draft.trim());
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur();
+            }
+          }}
+          placeholder={`Set ${field.name.toLowerCase()}…`}
+          className="w-full bg-transparent border-none outline-none text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] text-right"
+        />
+      </div>
+    </div>
+  );
+};
 
 const ProjectSidebarRow: React.FC<{
   project: GitHubProject;
@@ -1954,7 +2171,7 @@ const ProjectSidebarRow: React.FC<{
   const actionBtnRef = useRef<HTMLButtonElement>(null);
 
   const statusLabel = item.statusValue || 'No status';
-  const statusWorkflow = projectStatusToWorkflow(item.statusValue);
+  const statusIconKind = projectStatusNameToIconKind(item.statusValue);
   const options = statusField?.options ?? [];
 
   return (
@@ -1980,7 +2197,7 @@ const ProjectSidebarRow: React.FC<{
             aria-label={`Project status: ${statusLabel}`}
             className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
           >
-            <StatusIcon status={statusWorkflow} size={13.5} />
+            <StatusIcon status={statusIconKind} size={13.5} />
           </button>
         )}
 
@@ -2031,7 +2248,7 @@ const ProjectSidebarRow: React.FC<{
                       className="w-full flex items-center justify-between gap-2 px-2.5 h-[28px] rounded-[6px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
                       <span className="flex items-center gap-2 min-w-0">
-                        <StatusIcon status={projectStatusToWorkflow(opt.name)} size={13} />
+                        <StatusIcon status={projectStatusNameToIconKind(opt.name)} size={13} />
                         <span className="truncate">{opt.name}</span>
                       </span>
                       {isSelected && <Check className="w-3 h-3 text-[var(--accent-fg)] shrink-0" />}

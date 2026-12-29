@@ -10,6 +10,7 @@ interface DisplayOptionsPopoverProps {
 
 const PROPERTY_CHIPS: { key: keyof DisplayOptions; label: string }[] = [
   { key: 'showPriority', label: 'Priority' },
+  { key: 'showType', label: 'Type' },
   { key: 'showId', label: 'ID' },
   { key: 'showLabels', label: 'Labels' },
   { key: 'showProject', label: 'Project' },
@@ -104,8 +105,8 @@ export const DisplayOptionsPopover: React.FC<DisplayOptionsPopoverProps> = ({ di
                 value={display.groupBy}
                 onChange={(groupBy) => onChange({ ...display, groupBy })}
                 options={[
-                  { value: 'status', label: 'Status' },
-                  { value: 'state', label: 'GitHub State' },
+                  { value: 'state', label: 'State' },
+                  { value: 'type', label: 'Type' },
                   { value: 'priority', label: 'Priority' },
                   { value: 'assignee', label: 'Assignee' },
                   { value: 'milestone', label: 'Milestone' },

@@ -5,6 +5,8 @@ import type {
   DraftRecord,
   GitHubComment,
   GitHubIssue,
+  GitHubIssueFieldDef,
+  GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
@@ -26,6 +28,8 @@ export class CubicDatabase extends Dexie {
   timeline!: EntityTable<GitHubTimelineEvent, 'id'>;
   labels!: EntityTable<GitHubLabel, 'id'>;
   milestones!: EntityTable<GitHubMilestone, 'id'>;
+  issueTypes!: EntityTable<GitHubIssueType, 'id'>;
+  issueFields!: EntityTable<GitHubIssueFieldDef, 'id'>;
   projects!: EntityTable<GitHubProject, 'id'>;
   projectItems!: EntityTable<GitHubProjectItem, 'id'>;
   collaborators!: EntityTable<CollaboratorRecord, 'id'>;
@@ -106,6 +110,29 @@ export class CubicDatabase extends Dexie {
             if (!issue.serverUpdatedAt) issue.serverUpdatedAt = issue.updated_at;
           });
       });
+
+    this.version(4).stores({
+      repos: 'fullName, isDemo, lastSyncedAt',
+      issues:
+        'id, repoFullName, number, state, updated_at, localUpdatedAt, milestoneNumber, parentIssueKey, syncStatus, [repoFullName+state], [repoFullName+number]',
+      comments: 'id, repoFullName, issueKey, issueNumber, created_at, syncStatus',
+      timeline: 'id, repoFullName, issueKey, created_at',
+      labels: 'id, repoFullName, name, syncStatus',
+      milestones: 'id, repoFullName, number, state, syncStatus',
+      issueTypes: 'id, ownerLogin, name',
+      issueFields: 'id, ownerLogin, fieldId, name',
+      projects: 'id, ownerLogin, number, closed, updatedAt',
+      projectItems: 'id, projectId, issueKey, [projectId+issueKey]',
+      collaborators: 'id, repoFullName',
+      mutations: 'id, repoFullName, entityKey, status, createdAt, *affectedKeys',
+      savedViews: 'id, repoFullName, createdAt',
+      readState: 'issueKey, lastReadAt',
+      drafts: 'key, updatedAt',
+      settings: 'id',
+      httpCache: 'key, scope, repoFullName, checkedAt',
+      rateBudgets: 'resource',
+      syncLeases: 'name, expiresAt',
+    });
   }
 }
 
@@ -155,6 +182,8 @@ export async function clearAllWorkspaceData(): Promise<void> {
       db.timeline,
       db.labels,
       db.milestones,
+      db.issueTypes,
+      db.issueFields,
       db.projects,
       db.projectItems,
       db.collaborators,
@@ -174,6 +203,8 @@ export async function clearAllWorkspaceData(): Promise<void> {
         db.timeline.clear(),
         db.labels.clear(),
         db.milestones.clear(),
+        db.issueTypes.clear(),
+        db.issueFields.clear(),
         db.projects.clear(),
         db.projectItems.clear(),
         db.collaborators.clear(),

@@ -4,6 +4,8 @@ import { db } from '../db/database';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   GitHubIssue,
+  GitHubIssueFieldDef,
+  GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
@@ -12,7 +14,7 @@ import type {
   RateBudgetRecord,
   ReadStateRecord,
 } from '../types/github';
-import { getIssueWorkflowStatus } from '../utils/priority';
+import { getIssueNativeState, NATIVE_STATE_META } from '../utils/priority';
 import { formatRelativeDate } from '../utils/time';
 import { StatusIcon, UserAvatar } from './Icons';
 import { IssueDetailView } from './IssueDetailView';
@@ -22,6 +24,8 @@ interface InboxViewProps {
   readStates: ReadStateRecord[];
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueTypes?: GitHubIssueType[];
+  issueFields?: GitHubIssueFieldDef[];
   projects?: GitHubProject[];
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
@@ -37,6 +41,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
   readStates,
   labels,
   milestones,
+  issueTypes = [],
+  issueFields = [],
   projects = [],
   projectItems = [],
   onOpenProject,
@@ -194,7 +200,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
                         <Trash2 className="w-3 h-3" />
                       </button>
                       <span className="group-hover:hidden">
-                        <StatusIcon status={getIssueWorkflowStatus(issue)} size={14} />
+                        <StatusIcon status={NATIVE_STATE_META[getIssueNativeState(issue)].iconKind} size={14} />
                       </span>
                     </div>
                     <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
@@ -218,6 +224,8 @@ export const InboxView: React.FC<InboxViewProps> = ({
             onOpenIssue={(id) => setSelectedId(id)}
             labels={labels}
             milestones={milestones}
+            issueTypes={issueTypes}
+            issueFields={issueFields}
             projects={projects}
             projectItems={projectItems}
             onOpenProject={onOpenProject}

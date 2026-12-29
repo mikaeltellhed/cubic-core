@@ -14,24 +14,27 @@ import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   DisplayOptions,
   GitHubIssue,
+  GitHubIssueFieldDef,
+  GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
   GitHubProjectItem,
   GitHubUser,
   IssueFilterState,
+  IssueNativeState,
   PriorityLevel,
   RateBudgetRecord,
   RepoRecord,
-  WorkflowStatus,
 } from '../types/github';
 import {
+  getIssueNativeState,
   getIssuePriority,
-  getIssueWorkflowStatus,
+  githubColorToHex,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
   PRIORITY_META,
   PRIORITY_ORDER,
-  WORKFLOW_STATUS_META,
-  WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { buildNestedGroupRows, getEffectiveSubIssueCounts } from '../utils/subIssues';
 import { BoardView } from './BoardView';
@@ -42,7 +45,7 @@ import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 import { IssueRow } from './IssueRow';
 import { LiveSyncIndicator } from './LiveSyncIndicator';
 
-export type IssueTab = 'all' | 'active' | 'backlog' | 'triage' | 'closed';
+export type IssueTab = 'all' | 'open' | 'closed';
 
 interface IssueListViewProps {
   title: string;
@@ -56,6 +59,8 @@ interface IssueListViewProps {
   showRepoPrefix: boolean;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueTypes?: GitHubIssueType[];
+  issueFields?: GitHubIssueFieldDef[];
   projects?: GitHubProject[];
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
@@ -70,7 +75,7 @@ interface IssueListViewProps {
   focusedId: string | null;
   onFocusId: (issueId: string) => void;
   onOpenIssue: (issueId: string) => void;
-  onCreateIssue: (defaultStatus?: WorkflowStatus) => void;
+  onCreateIssue: (defaultState?: IssueNativeState) => void;
   onSyncNow: () => void;
   isSyncing: boolean;
   syncRuntime?: SyncRuntimeState;
@@ -87,7 +92,7 @@ interface IssueGroup {
   key: string;
   label: string;
   icon?: React.ReactNode;
-  createStatus?: WorkflowStatus;
+  createState?: IssueNativeState;
   items: GitHubIssue[];
 }
 
@@ -102,6 +107,8 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   showRepoPrefix,
   labels,
   milestones,
+  issueTypes = [],
+  issueFields = [],
   projects = [],
   projectItems = [],
   onOpenProject,
@@ -141,7 +148,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
 
   const activeFilterCount =
     filters.states.length +
-    filters.statuses.length +
+    filters.types.length +
     filters.priorities.length +
     filters.labels.length +
     filters.assignees.length +
@@ -151,6 +158,15 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
 
   const labelColorMap = useMemo(() => new Map(labels.map((l) => [l.id, l])), [labels]);
   const milestoneMap = useMemo(() => new Map(milestones.map((m) => [m.id, m])), [milestones]);
+  const priorityFieldByOwner = useMemo(() => {
+    const map = new Map<string, GitHubIssueFieldDef>();
+    for (const f of issueFields) {
+      if (f.dataType === 'single_select' && f.name.toLowerCase() === 'priority') {
+        map.set(f.ownerLogin.toLowerCase(), f);
+      }
+    }
+    return map;
+  }, [issueFields]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const issuePool = allIssues ?? issues;
@@ -195,25 +211,41 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
       return [{ key: 'all', label: 'Issues', items: issues }];
     }
 
-    if (display.groupBy === 'status') {
-      return WORKFLOW_STATUS_ORDER.map((status) => ({
-        key: status,
-        label: WORKFLOW_STATUS_META[status].label,
-        icon: <StatusIcon status={status} size={14} />,
-        createStatus: status,
-        items: issues.filter((i) => getIssueWorkflowStatus(i) === status),
+    if (display.groupBy === 'state') {
+      return NATIVE_STATE_ORDER.map((s) => ({
+        key: s,
+        label: NATIVE_STATE_META[s].label,
+        icon: <StatusIcon status={NATIVE_STATE_META[s].iconKind} size={14} />,
+        createState: s,
+        items: issues.filter((i) => getIssueNativeState(i) === s),
       })).filter((g) => g.items.length > 0);
     }
 
-    if (display.groupBy === 'state') {
-      const open = issues.filter((i) => i.state === 'open');
-      const completed = issues.filter((i) => i.state === 'closed' && i.state_reason !== 'not_planned');
-      const notPlanned = issues.filter((i) => i.state === 'closed' && i.state_reason === 'not_planned');
-      return [
-        { key: 'open', label: 'Open', icon: <StatusIcon status="todo" size={14} />, createStatus: 'todo' as WorkflowStatus, items: open },
-        { key: 'completed', label: 'Closed (Completed)', icon: <StatusIcon status="done" size={14} />, createStatus: 'done' as WorkflowStatus, items: completed },
-        { key: 'not_planned', label: 'Closed (Not Planned)', icon: <StatusIcon status="canceled" size={14} />, createStatus: 'canceled' as WorkflowStatus, items: notPlanned },
-      ].filter((g) => g.items.length > 0);
+    if (display.groupBy === 'type') {
+      const map = new Map<string, { label: string; color?: string; items: GitHubIssue[] }>();
+      for (const issue of issues) {
+        const key = issue.issueType?.name ?? '__none__';
+        if (!map.has(key)) {
+          map.set(key, {
+            label: issue.issueType?.name ?? 'No type',
+            color: issue.issueType?.color,
+            items: [],
+          });
+        }
+        map.get(key)!.items.push(issue);
+      }
+      return Array.from(map.entries()).map(([key, val]) => ({
+        key,
+        label: val.label,
+        icon:
+          key !== '__none__' ? (
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: githubColorToHex(val.color) }}
+            />
+          ) : undefined,
+        items: val.items,
+      }));
     }
 
     if (display.groupBy === 'priority') {
@@ -221,7 +253,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
         key: `p-${p}`,
         label: PRIORITY_META[p].label,
         icon: <PriorityIcon priority={p} size={14} />,
-        items: issues.filter((i) => getIssuePriority(i.labels) === p),
+        items: issues.filter((i) => getIssuePriority(i) === p),
       })).filter((g) => g.items.length > 0);
     }
 
@@ -271,7 +303,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
     // Group by primary label
     const byLabel = new Map<string, GitHubIssue[]>();
     for (const issue of issues) {
-      const firstLabel = issue.labels.find((l) => !l.startsWith('status:') && !l.startsWith('priority:')) ?? 'No label';
+      const firstLabel = issue.labels[0] ?? 'No label';
       if (!byLabel.has(firstLabel)) byLabel.set(firstLabel, []);
       byLabel.get(firstLabel)!.push(issue);
     }
@@ -307,11 +339,9 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
           {showTabs &&
             (
               [
-                ['all', 'All issues'],
-                ['active', 'Active'],
-                ['backlog', 'Backlog'],
-                ['triage', 'Triage'],
+                ['open', 'Open'],
                 ['closed', 'Closed'],
+                ['all', 'All'],
               ] as [IssueTab, string][]
             ).map(([tabKey, tabLabel]) => {
               const active = activeTab === tabKey;
@@ -370,6 +400,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
             onChange={onChangeFilters}
             labels={labels}
             milestones={milestones}
+            issueTypes={issueTypes}
             collaborators={collaborators}
             activeCount={activeFilterCount}
           />
@@ -420,6 +451,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
         onChange={onChangeFilters}
         labels={labels}
         milestones={milestones}
+        issueTypes={issueTypes}
         collaborators={collaborators}
         searchInputRef={searchInputRef}
         onSaveView={onSaveView}
@@ -433,7 +465,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
           labelColorMap={labelColorMap}
           milestoneMap={milestoneMap}
           onOpenIssue={onOpenIssue}
-          onCreateInStatus={(status) => onCreateIssue(status)}
+          onCreateInStatus={(state) => onCreateIssue(state)}
         />
       ) : (
         <div role="table" aria-label="Issues list" className="flex-1 overflow-y-auto pb-16">
@@ -482,7 +514,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => onCreateIssue(group.createStatus)}
+                        onClick={() => onCreateIssue(group.createState)}
                         title={`Add issue to ${group.label}`}
                         aria-label={`Add issue to ${group.label}`}
                         className="w-6 h-6 flex items-center justify-center rounded-[5px] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -503,6 +535,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
                     }).map((row) => {
                       const idx = runningRowIdx++;
                       const counts = getEffectiveSubIssueCounts(row.issue, childrenByParent);
+                      const ownerKey = row.issue.repoFullName.split('/')[0]?.toLowerCase() ?? '';
                       return (
                         <IssueRow
                           key={row.key}
@@ -514,6 +547,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
                           milestoneMap={milestoneMap}
                           project={primaryProjectByIssueKey.get(row.issue.id)}
                           onOpenProject={onOpenProject}
+                          priorityField={priorityFieldByOwner.get(ownerKey)}
                           isSubIssue={row.isSubIssue}
                           isLastSubIssue={row.isLastSubIssue}
                           isContextParent={row.isContextParent}

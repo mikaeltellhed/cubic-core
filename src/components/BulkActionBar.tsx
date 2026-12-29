@@ -1,16 +1,10 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Milestone, Signal, Tag, Users, X } from 'lucide-react';
+import { CheckCircle2, Milestone, Tag, Users, X } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine } from '../services/syncEngine';
-import type { GitHubLabel, GitHubMilestone, GitHubUser, PriorityLevel, WorkflowStatus } from '../types/github';
-import {
-  getDisplayLabels,
-  PRIORITY_META,
-  PRIORITY_ORDER,
-  WORKFLOW_STATUS_META,
-  WORKFLOW_STATUS_ORDER,
-} from '../utils/priority';
-import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
+import type { GitHubLabel, GitHubMilestone, GitHubUser, IssueNativeState } from '../types/github';
+import { NATIVE_STATE_META, NATIVE_STATE_ORDER } from '../utils/priority';
+import { StatusIcon, UserAvatar } from './Icons';
 
 interface BulkActionBarProps {
   selectedIds: string[];
@@ -20,7 +14,7 @@ interface BulkActionBarProps {
   collaborators: GitHubUser[];
 }
 
-type BulkMenu = 'status' | 'priority' | 'label' | 'assignee' | 'milestone' | null;
+type BulkMenu = 'state' | 'label' | 'assignee' | 'milestone' | null;
 
 export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   selectedIds,
@@ -34,22 +28,12 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   if (selectedIds.length === 0) return null;
 
   const uniqueLabels = Array.from(
-    new Map(
-      labels
-        .filter((l) => getDisplayLabels([l.name]).length > 0)
-        .map((l) => [l.name.toLowerCase(), l])
-    ).values()
+    new Map(labels.map((l) => [l.name.toLowerCase(), l])).values()
   );
 
-  const applyStatus = async (status: WorkflowStatus) => {
+  const applyState = async (nativeState: IssueNativeState) => {
     setOpenMenu(null);
-    await syncEngine.bulkUpdateIssuesLocal(selectedIds, { workflowStatus: status });
-    onClear();
-  };
-
-  const applyPriority = async (priority: PriorityLevel) => {
-    setOpenMenu(null);
-    await syncEngine.bulkUpdateIssuesLocal(selectedIds, { priority });
+    await syncEngine.bulkUpdateIssuesLocal(selectedIds, { nativeState });
     onClear();
   };
 
@@ -83,54 +67,27 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
       </span>
       <span className="w-[1px] h-4 bg-[var(--border-default)] mx-1" />
 
-      {/* Status */}
+      {/* GitHub State */}
       <div className="relative">
         <button
           type="button"
-          onClick={() => setOpenMenu(openMenu === 'status' ? null : 'status')}
+          onClick={() => setOpenMenu(openMenu === 'state' ? null : 'state')}
           className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-[6px] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
         >
           <CheckCircle2 className="w-3.5 h-3.5" />
-          <span>Status</span>
+          <span>State</span>
         </button>
-        {openMenu === 'status' && (
+        {openMenu === 'state' && (
           <div className="absolute bottom-[calc(100%+8px)] left-0 w-[168px] py-1 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
-            {WORKFLOW_STATUS_ORDER.map((s) => (
+            {NATIVE_STATE_ORDER.map((s) => (
               <button
                 key={s}
                 type="button"
-                onClick={() => void applyStatus(s)}
+                onClick={() => void applyState(s)}
                 className="w-full flex items-center gap-2 px-3 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
               >
-                <StatusIcon status={s} size={13} />
-                <span>{WORKFLOW_STATUS_META[s].label}</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Priority */}
-      <div className="relative">
-        <button
-          type="button"
-          onClick={() => setOpenMenu(openMenu === 'priority' ? null : 'priority')}
-          className="flex items-center gap-1.5 h-[28px] px-2.5 rounded-[6px] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-        >
-          <Signal className="w-3.5 h-3.5" />
-          <span>Priority</span>
-        </button>
-        {openMenu === 'priority' && (
-          <div className="absolute bottom-[calc(100%+8px)] left-0 w-[156px] py-1 rounded-[8px] bg-[var(--bg-elevated)] border border-[var(--border-default)] shadow-[var(--shadow-popover)]">
-            {PRIORITY_ORDER.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => void applyPriority(p)}
-                className="w-full flex items-center gap-2 px-3 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <PriorityIcon priority={p} size={13} />
-                <span>{PRIORITY_META[p].label}</span>
+                <StatusIcon status={NATIVE_STATE_META[s].iconKind} size={13} />
+                <span>{NATIVE_STATE_META[s].label}</span>
               </button>
             ))}
           </div>

@@ -43,9 +43,15 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
   });
 
   it('parses and builds repo-scoped issues, milestones, labels, and projects', () => {
+    expect(parseAppUrl('/acme/app/issues/closed')).toMatchObject({
+      nav: { type: 'all_issues', repo: 'acme/app', tab: 'closed' },
+      activeTab: 'closed',
+      openIssueId: null,
+    });
+    // Legacy workflow tab URLs degrade gracefully to native open tab
     expect(parseAppUrl('/acme/app/issues/triage')).toMatchObject({
-      nav: { type: 'all_issues', repo: 'acme/app', tab: 'triage' },
-      activeTab: 'triage',
+      nav: { type: 'all_issues', repo: 'acme/app', tab: 'open' },
+      activeTab: 'open',
       openIssueId: null,
     });
 
@@ -125,8 +131,8 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
 
     expect(
       buildAppUrl({
-        nav: { type: 'all_issues', repo: 'all', tab: 'active' },
-        activeTab: 'active',
+        nav: { type: 'all_issues', repo: 'all', tab: 'open' },
+        activeTab: 'open',
         openIssueId: null,
         activeOrg: 'all',
         activeRepo: 'all',

@@ -56,10 +56,10 @@ import type {
   GitHubAccountOwner,
   GitHubIssue,
   IssueFilterState,
-  WorkflowStatus,
+  IssueNativeState,
 } from './types/github';
 import { DEFAULT_DISPLAY, DEFAULT_FILTERS } from './types/github';
-import { getIssuePriority, getIssueWorkflowStatus } from './utils/priority';
+import { getIssuePriority } from './utils/priority';
 import { buildAppUrl, parseAppUrl, type ProjectSlug } from './utils/router';
 
 export function App() {
@@ -86,7 +86,7 @@ export function App() {
 
   const [commandOpen, setCommandOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
-  const [createDefaultStatus, setCreateDefaultStatus] = useState<WorkflowStatus>('todo');
+  const [createDefaultState, setCreateDefaultState] = useState<IssueNativeState>('open');
   const [createProjectCtx, setCreateProjectCtx] = useState<{
     projectId: string | null;
     statusOptionId?: string | null;
@@ -245,6 +245,8 @@ export function App() {
   const allIssues = useLiveQuery(() => db.issues.toArray(), []) ?? [];
   const allLabels = useLiveQuery(() => db.labels.toArray(), []) ?? [];
   const allMilestones = useLiveQuery(() => db.milestones.toArray(), []) ?? [];
+  const allIssueTypes = useLiveQuery(() => db.issueTypes.toArray(), []) ?? [];
+  const allIssueFields = useLiveQuery(() => db.issueFields.toArray(), []) ?? [];
   const allProjects = useLiveQuery(() => db.projects.toArray(), []) ?? [];
   const allProjectItems = useLiveQuery(() => db.projectItems.toArray(), []) ?? [];
   const allCollaborators = useLiveQuery(() => db.collaborators.toArray(), []) ?? [];
@@ -504,6 +506,22 @@ export function App() {
     [allProjects, activeOrg]
   );
 
+  const scopedIssueTypes = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? allIssueTypes
+        : allIssueTypes.filter((t) => t.ownerLogin.toLowerCase() === activeOrg.toLowerCase()),
+    [allIssueTypes, activeOrg]
+  );
+
+  const scopedIssueFields = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? allIssueFields
+        : allIssueFields.filter((f) => f.ownerLogin.toLowerCase() === activeOrg.toLowerCase()),
+    [allIssueFields, activeOrg]
+  );
+
   const uniqueCollaborators = useMemo(() => {
     const map = new Map<string, (typeof allCollaborators)[number]['user']>();
     for (const c of allCollaborators) {
@@ -520,7 +538,7 @@ export function App() {
     return Array.from(map.values());
   }, [allCollaborators, activeOrg, activeRepo]);
 
-  // Compute unread Inbox count and per-repo Triage counts
+  // Compute unread Inbox count
   const readMap = useMemo(() => new Map(readStates.map((r) => [r.issueKey, r])), [readStates]);
   const inboxUnreadCount = useMemo(() => {
     return scopedIssues.filter((i) => {
@@ -530,16 +548,6 @@ export function App() {
       return i.updated_at > rec.lastReadAt;
     }).length;
   }, [scopedIssues, readMap]);
-
-  const triageCountsByRepo = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const i of scopedIssues) {
-      if (getIssueWorkflowStatus(i) === 'triage') {
-        counts[i.repoFullName] = (counts[i.repoFullName] ?? 0) + 1;
-      }
-    }
-    return counts;
-  }, [scopedIssues]);
 
   // Filter & Sort Issues locally in < 2ms
   const filteredIssues = useMemo<GitHubIssue[]>(() => {
@@ -556,23 +564,16 @@ export function App() {
       );
     }
 
-    // Apply tab presets on all_issues
+    // Apply tab presets on all_issues (native Open / Closed / All)
     if (nav.type === 'all_issues') {
-      if (activeTab === 'active') {
-        list = list.filter((i) => {
-          const s = getIssueWorkflowStatus(i);
-          return s === 'todo' || s === 'in_progress' || s === 'in_review';
-        });
-      } else if (activeTab === 'backlog') {
-        list = list.filter((i) => getIssueWorkflowStatus(i) === 'backlog');
-      } else if (activeTab === 'triage') {
-        list = list.filter((i) => getIssueWorkflowStatus(i) === 'triage');
+      if (activeTab === 'open') {
+        list = list.filter((i) => i.state === 'open');
       } else if (activeTab === 'closed') {
         list = list.filter((i) => i.state === 'closed');
       }
     }
 
-    if (!display.showClosed && activeTab !== 'closed') {
+    if (!display.showClosed && activeTab !== 'closed' && activeTab !== 'all') {
       list = list.filter((i) => i.state === 'open');
     }
 
@@ -584,13 +585,20 @@ export function App() {
           i.title.toLowerCase().includes(q) ||
           i.body.toLowerCase().includes(q) ||
           `#${i.number}`.includes(q) ||
+          (i.issueType?.name.toLowerCase().includes(q) ?? false) ||
           i.labels.some((l) => l.toLowerCase().includes(q)) ||
           i.assignees.some((a) => a.login.toLowerCase().includes(q))
       );
     }
 
-    if (filters.statuses.length > 0) {
-      list = list.filter((i) => filters.statuses.includes(getIssueWorkflowStatus(i)));
+    if (filters.types.length > 0) {
+      list = list.filter((i) =>
+        filters.types.some((t) =>
+          t === '__none__'
+            ? !i.issueType
+            : i.issueType?.name.toLowerCase() === t.toLowerCase()
+        )
+      );
     }
 
     if (filters.states.length > 0) {
@@ -606,7 +614,7 @@ export function App() {
     }
 
     if (filters.priorities.length > 0) {
-      list = list.filter((i) => filters.priorities.includes(getIssuePriority(i.labels)));
+      list = list.filter((i) => filters.priorities.includes(getIssuePriority(i)));
     }
 
     if (filters.labels.length > 0) {
@@ -642,8 +650,8 @@ export function App() {
         case 'created':
           return a.created_at.localeCompare(b.created_at) * dir;
         case 'priority': {
-          const pa = getIssuePriority(a.labels) || 99;
-          const pb = getIssuePriority(b.labels) || 99;
+          const pa = getIssuePriority(a) || 99;
+          const pb = getIssuePriority(b) || 99;
           return (pa - pb) * (display.orderDir === 'desc' ? 1 : -1);
         }
         case 'comments':
@@ -705,7 +713,7 @@ export function App() {
         return { type: 'projects' };
       }
       if (curr.type === 'all_issues') {
-        return { type: 'all_issues', repo: 'all', tab: curr.tab ?? 'active' };
+        return { type: 'all_issues', repo: 'all', tab: curr.tab ?? 'open' };
       }
       return curr;
     });
@@ -810,7 +818,7 @@ export function App() {
 
       if (key === 'c' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
-        setCreateDefaultStatus('todo');
+        setCreateDefaultState('open');
         setCreateProjectCtx({
           projectId: nav.type === 'projects' && nav.projectId ? nav.projectId : null,
         });
@@ -925,12 +933,11 @@ export function App() {
         savedViews={savedViews}
         settings={settings}
         inboxUnreadCount={inboxUnreadCount}
-        triageCountsByRepo={triageCountsByRepo}
         pendingMutationsCount={pendingMutationsCount}
         failedMutationsCount={failedMutationsCount}
         onOpenCommandPalette={() => setCommandOpen(true)}
         onOpenNewIssue={() => {
-          setCreateDefaultStatus('todo');
+          setCreateDefaultState('open');
           setCreateProjectCtx({ projectId: null });
           setCreateOpen(true);
         }}
@@ -951,6 +958,8 @@ export function App() {
                 onOpenIssue={(id) => setOpenIssueId(id)}
                 labels={allLabels}
                 milestones={allMilestones}
+                issueTypes={allIssueTypes}
+                issueFields={allIssueFields}
                 projects={allProjects}
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
@@ -966,6 +975,8 @@ export function App() {
                 readStates={readStates}
                 labels={scopedLabels}
                 milestones={scopedMilestones}
+                issueTypes={scopedIssueTypes}
+                issueFields={scopedIssueFields}
                 projects={scopedProjects}
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
@@ -988,6 +999,7 @@ export function App() {
                       allIssues={allIssues}
                       labels={allLabels}
                       milestones={allMilestones}
+                      issueFields={allIssueFields}
                       display={display}
                       onChangeDisplay={setDisplay}
                       onBack={() => handleNavigate({ type: 'projects', owner: nav.owner })}
@@ -1000,9 +1012,9 @@ export function App() {
                         projectId,
                         statusOptionId,
                         statusValue,
-                        workflowStatus,
+                        nativeState,
                       }) => {
-                        setCreateDefaultStatus(workflowStatus ?? 'todo');
+                        setCreateDefaultState(nativeState ?? 'open');
                         setCreateProjectCtx({ projectId, statusOptionId, statusValue });
                         setCreateOpen(true);
                       }}
@@ -1058,6 +1070,7 @@ export function App() {
                       allIssues={allIssues}
                       labels={allLabels}
                       milestones={allMilestones}
+                      issueFields={allIssueFields}
                       projects={allProjects}
                       projectItems={allProjectItems}
                       display={display}
@@ -1069,8 +1082,8 @@ export function App() {
                       livePollingEnabled={settings.livePollingEnabled !== false}
                       rateBudgets={rateBudgets}
                       onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
-                      onCreateIssueInMilestone={({ repoFullName, milestoneNumber, workflowStatus }) => {
-                        setCreateDefaultStatus(workflowStatus ?? 'todo');
+                      onCreateIssueInMilestone={({ repoFullName, milestoneNumber, nativeState }) => {
+                        setCreateDefaultState(nativeState ?? 'open');
                         setCreateProjectCtx({ projectId: null });
                         setCreateMilestoneCtx({ repoFullName, milestoneNumber });
                         setCreateOpen(true);
@@ -1125,6 +1138,8 @@ export function App() {
                 showRepoPrefix={activeRepo === 'all' && scopedRepos.length > 1}
                 labels={scopedLabels}
                 milestones={scopedMilestones}
+                issueTypes={scopedIssueTypes}
+                issueFields={scopedIssueFields}
                 projects={scopedProjects}
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
@@ -1141,8 +1156,8 @@ export function App() {
                 focusedId={focusedId}
                 onFocusId={setFocusedId}
                 onOpenIssue={(id) => setOpenIssueId(id)}
-                onCreateIssue={(status) => {
-                  setCreateDefaultStatus(status ?? 'todo');
+                onCreateIssue={(state) => {
+                  setCreateDefaultState(state ?? 'open');
                   setCreateProjectCtx({ projectId: null });
                   setCreateOpen(true);
                 }}
@@ -1174,7 +1189,7 @@ export function App() {
             onOpenIssue={(id) => setOpenIssueId(id)}
             onOpenProject={handleOpenProject}
             onNewIssue={() => {
-              setCreateDefaultStatus('todo');
+              setCreateDefaultState('open');
               setCreateProjectCtx({ projectId: null });
               setCreateOpen(true);
             }}
@@ -1211,13 +1226,15 @@ export function App() {
                 ? activeRepo
                 : scopedRepos[0]?.fullName ?? repos[0]?.fullName ?? '')
             }
-            defaultStatus={createDefaultStatus}
+            defaultState={createDefaultState}
             defaultMilestoneNumber={createMilestoneCtx.milestoneNumber}
             defaultProjectId={createProjectCtx.projectId}
             defaultProjectStatusOptionId={createProjectCtx.statusOptionId}
             defaultProjectStatusValue={createProjectCtx.statusValue}
             labels={allLabels}
             milestones={allMilestones}
+            issueTypes={allIssueTypes}
+            issueFields={allIssueFields}
             projects={scopedProjects}
             collaborators={uniqueCollaborators}
             onCreated={(id) => setOpenIssueId(id)}

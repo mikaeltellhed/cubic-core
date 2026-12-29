@@ -1,5 +1,5 @@
 import React from 'react';
-import type { GitHubUser, PriorityLevel, WorkflowStatus } from '../types/github';
+import type { GitHubUser, PriorityLevel, StatusIconKind } from '../types/github';
 
 export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ size = 20, className = '' }) => (
   <svg
@@ -28,12 +28,19 @@ export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ siz
   </svg>
 );
 
-export const StatusIcon: React.FC<{ status: WorkflowStatus; size?: number; className?: string }> = ({
+export const StatusIcon: React.FC<{ status: StatusIconKind; size?: number; className?: string }> = ({
   status,
   size = 14,
   className = '',
 }) => {
   switch (status) {
+    case 'open':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Open">
+          <circle cx="8" cy="8" r="5.8" stroke="#22c55e" strokeWidth="1.5" />
+          <circle cx="8" cy="8" r="2" fill="#22c55e" />
+        </svg>
+      );
     case 'triage':
       return (
         <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Triage">

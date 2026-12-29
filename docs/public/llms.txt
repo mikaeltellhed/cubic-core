@@ -1,43 +1,28 @@
-# Cubic — GitHub Issue Workflow Conventions
+# Cubic — Native GitHub Issues & Projects v2 Model
 
 > Cubic (https://cubicissues.dev) is an open-source, local-first GitHub Issues client. Full documentation: https://docs.cubicissues.dev
 
-## Workflow Statuses (Issues & Milestones)
+## Zero Custom Label Conventions
 
-GitHub Issues natively have `state` (`open` | `closed`) and `state_reason` (`completed` | `not_planned`). Cubic maps intermediate workflow states onto `status:*` labels. Maintain at most one `status:*` label per issue.
+Cubic uses 100% native GitHub data structures and invents zero proprietary `status:*` or `priority:*` label hacks:
 
-- **Triage**: `state: open`, label `status:triage`
-- **Backlog**: `state: open`, label `status:backlog`
-- **Todo**: `state: open`, no `status:*` label (default for open issues)
-- **In Progress**: `state: open`, label `status:in-progress` (also recognizes `in progress`)
-- **In Review**: `state: open`, label `status:in-review` (also recognizes `in review`)
-- **Done**: `state: closed`, `state_reason: completed` (remove any `status:*` label)
-- **Canceled**: `state: closed`, `state_reason: not_planned` (remove any `status:*` label)
+- **Issue State**: Native GitHub `state` (`open` | `closed`) + `state_reason` (`completed` | `not_planned`) -> **Open**, **Completed**, **Not planned**.
+- **Workflow Stages**: Native **GitHub Projects v2** `Status` single-select field (`Todo`, `In Progress`, `Done`, or custom columns) via GraphQL (`updateProjectV2ItemFieldValue`).
+- **Issue Types**: Native GitHub Issue Types (`GET /orgs/{org}/issue-types`, `issue.type`) such as `Bug`, `Feature`, `Task`.
+- **Issue Fields**: Native GitHub Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, and custom fields) via REST API version `2026-03-10` (`/orgs/{org}/issue-fields`, `/repos/{owner}/{repo}/issues/{number}/issue-field-values`).
+- **Sub-issues**: Native GitHub Sub-issues REST API (`/repos/{owner}/{repo}/issues/{number}/sub_issues`).
+- **Labels**: Displayed completely as-is with zero hidden or reserved labels.
 
-## Priorities
+## Agent Guidelines (`gh` CLI)
 
-Maintain at most one `priority:*` label per issue (omit for no priority):
-
-- **Urgent**: `priority:urgent` (also recognizes `p0`, `urgent`, `critical`)
-- **High**: `priority:high` (also recognizes `p1`, `high`)
-- **Medium**: `priority:medium` (also recognizes `p2`, `medium`)
-- **Low**: `priority:low` (also recognizes `p3`, `low`)
-
-## GitHub Projects v2
-
-Inside a GitHub Project v2 view, columns map directly to the Project's native `Status` single-select field via GraphQL rather than `status:*` labels.
-
-## Agent Transition Rules (`gh` CLI)
-
-1. Starting work: inspect current labels, add `status:in-progress`, and remove any other `status:*` label present.
-2. Opening a PR / awaiting review: swap `status:in-progress` -> `status:in-review` and link the PR (`#<pr>` in a comment or `Closes #<issue>` in the PR body).
-3. Returning to Todo: remove any `status:*` label while keeping the issue `open`.
-4. Completing work: remove any `status:*` label and run `gh issue close <n> --reason completed`.
-5. Canceling work: remove any `status:*` label and run `gh issue close <n> --reason "not planned"`.
+1. Keep active issues `open`; close finished issues with `gh issue close <n> --reason completed` and canceled issues with `gh issue close <n> --reason "not planned"`.
+2. Update multi-stage workflow status on the GitHub Project v2 `Status` field rather than adding `status:*` labels.
+3. Link PRs with `Closes #<issue>` in the PR body and reference PRs in issue comments as `#<pr>`.
+4. Use native Issue Types and Issue Fields when configured on the organization.
 
 ## Documentation Links
 
 - Full Docs: https://docs.cubicissues.dev
-- Workflow & Coding Agents Guide: https://docs.cubicissues.dev/workflow-conventions
+- Native GitHub Model & Agents Guide: https://docs.cubicissues.dev/workflow-conventions
 - Security & Privacy: https://docs.cubicissues.dev/security-and-privacy
 - Self-Hosting: https://docs.cubicissues.dev/self-hosting

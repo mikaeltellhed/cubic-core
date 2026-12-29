@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { FolderGit2, Pencil, Plus, RefreshCw, Search, Tag, Trash2, X } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { GitHubIssue, GitHubLabel, RepoRecord } from '../types/github';
-import { getDisplayLabels } from '../utils/priority';
 import { ConfirmModal } from './ConfirmModal';
 import { ModalDialog } from './ModalDialog';
 import { SelectMenu } from './SelectMenu';
@@ -68,7 +67,6 @@ export const LabelsView: React.FC<LabelsViewProps> = ({
     .filter((l) =>
       activeRepo === 'all' ? true : l.repoFullName.toLowerCase() === activeRepo.toLowerCase()
     )
-    .filter((l) => getDisplayLabels([l.name]).length > 0)
     .filter(
       (l) =>
         !search.trim() ||

@@ -6,6 +6,7 @@ import type {
   GitHubMilestone,
   GitHubTimelineEvent,
   HttpCacheRecord,
+  IssueFieldValueEntry,
   IssueState,
   IssueStateReason,
   LockReason,
@@ -20,7 +21,7 @@ import {
   mapRawTimelineEvent,
 } from '../githubApi';
 
-export const MAPPER_VERSION = 3;
+export const MAPPER_VERSION = 4;
 
 export function makeHttpCacheKey(actorId: number | null | undefined, canonicalUrl: string): string {
   return `${actorId ?? 'anon'}:v${MAPPER_VERSION}:${canonicalUrl}`;
@@ -78,6 +79,12 @@ export function overlayPendingMutations(
       if ('milestone' in p) {
         merged.milestoneNumber = (p.milestone as number | null) ?? null;
       }
+      if ('type' in p) {
+        const nextType = p.type as string | null;
+        merged.issueType = nextType
+          ? { name: nextType, color: (p.typeColor as string | undefined) ?? merged.issueType?.color }
+          : null;
+      }
       if (mut.labelDelta) {
         const removeSet = new Set(mut.labelDelta.remove.map((l) => l.toLowerCase()));
         const nextLabels = merged.labels.filter((l) => !removeSet.has(l.toLowerCase()));
@@ -99,6 +106,11 @@ export function overlayPendingMutations(
           }
         }
         merged.assignees = nextAssignees;
+      }
+    } else if (mut.op === 'update_issue_fields' && mut.entityKey === serverIssue.id) {
+      hasDirtyEdit = true;
+      if (Array.isArray(mut.payload.issueFieldValues)) {
+        merged.issueFieldValues = mut.payload.issueFieldValues as IssueFieldValueEntry[];
       }
     } else if (mut.op === 'lock_issue' && mut.entityKey === serverIssue.id) {
       hasDirtyEdit = true;
@@ -138,6 +150,8 @@ export function issuesSemanticallyEqual(a: GitHubIssue | undefined, b: GitHubIss
     a.locked === b.locked &&
     a.active_lock_reason === b.active_lock_reason &&
     a.milestoneNumber === b.milestoneNumber &&
+    (a.issueType?.name ?? null) === (b.issueType?.name ?? null) &&
+    JSON.stringify(a.issueFieldValues ?? []) === JSON.stringify(b.issueFieldValues ?? []) &&
     a.commentsCount === b.commentsCount &&
     a.updated_at === b.updated_at &&
     a.parentIssueKey === b.parentIssueKey &&

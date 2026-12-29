@@ -16,7 +16,7 @@ import {
   Tag,
 } from 'lucide-react';
 import type { AppSettings, GitHubIssue, GitHubProject } from '../types/github';
-import { getIssuePriority, getIssueWorkflowStatus } from '../utils/priority';
+import { getIssueNativeState, getIssuePriority, NATIVE_STATE_META } from '../utils/priority';
 import { getProjectAccentColor, PriorityIcon, ProjectCubeIcon, StatusIcon } from './Icons';
 import { ModalDialog } from './ModalDialog';
 
@@ -259,22 +259,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         );
       })
       .slice(0, q ? 12 : 6)
-      .map((issue) => ({
-        id: `issue-${issue.id}`,
-        group: 'Issues',
-        title: issue.title,
-        subtitle: `${issue.repoFullName.split('/')[1]} #${issue.number > 0 ? issue.number : 'NEW'}`,
-        icon: (
-          <span className="flex items-center gap-1.5">
-            <PriorityIcon priority={getIssuePriority(issue.labels)} size={13} />
-            <StatusIcon status={getIssueWorkflowStatus(issue)} size={13} />
-          </span>
-        ),
-        onSelect: () => {
-          onClose();
-          onOpenIssue(issue.id);
-        },
-      }));
+      .map((issue) => {
+        const prio = getIssuePriority(issue);
+        const stateKind = NATIVE_STATE_META[getIssueNativeState(issue)].iconKind;
+        return {
+          id: `issue-${issue.id}`,
+          group: 'Issues' as const,
+          title: issue.title,
+          subtitle: `${issue.repoFullName.split('/')[1]} #${issue.number > 0 ? issue.number : 'NEW'}`,
+          icon: (
+            <span className="flex items-center gap-1.5">
+              {prio > 0 && <PriorityIcon priority={prio} size={13} />}
+              <StatusIcon status={stateKind} size={13} />
+            </span>
+          ),
+          onSelect: () => {
+            onClose();
+            onOpenIssue(issue.id);
+          },
+        };
+      });
 
     const matchedProjects: CommandItem[] = projects
       .filter((p) => {

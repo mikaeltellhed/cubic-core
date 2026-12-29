@@ -27,19 +27,19 @@ import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   DisplayOptions,
   GitHubIssue,
+  GitHubIssueFieldDef,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
   GitHubProjectItem,
   GitHubUser,
+  IssueNativeState,
   RateBudgetRecord,
-  WorkflowStatus,
 } from '../types/github';
 import {
-  getDisplayLabels,
-  getIssueWorkflowStatus,
-  WORKFLOW_STATUS_META,
-  WORKFLOW_STATUS_ORDER,
+  getIssueNativeState,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
 } from '../utils/priority';
 import { buildMilestoneShareUrl } from '../utils/router';
 import { buildNestedGroupRows, getEffectiveSubIssueCounts } from '../utils/subIssues';
@@ -63,6 +63,7 @@ interface MilestoneDetailViewProps {
   allIssues: GitHubIssue[];
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueFields?: GitHubIssueFieldDef[];
   projects?: GitHubProject[];
   projectItems?: GitHubProjectItem[];
   display: DisplayOptions;
@@ -73,7 +74,7 @@ interface MilestoneDetailViewProps {
   onCreateIssueInMilestone: (opts: {
     repoFullName: string;
     milestoneNumber: number;
-    workflowStatus?: WorkflowStatus;
+    nativeState?: IssueNativeState;
   }) => void;
   syncRuntime?: SyncRuntimeState;
   livePollingEnabled?: boolean;
@@ -93,6 +94,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
   allIssues,
   labels,
   milestones,
+  issueFields = [],
   projects = [],
   projectItems = [],
   display,
@@ -328,7 +330,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
         }
       }
 
-      for (const lbl of getDisplayLabels(issue.labels)) {
+      for (const lbl of issue.labels) {
         const key = lbl.toLowerCase();
         const meta = labelColorMap.get(`${issue.repoFullName}::${key}`);
         const cur = labelMap.get(key) ?? {
@@ -384,16 +386,26 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
     });
   }, [milestoneIssues, assigneeFilter, labelFilter, searchQuery]);
 
-  // Group issues by workflow status
+  // Group issues by native GitHub state (Open / Completed / Not planned)
   const groups = useMemo(() => {
-    return WORKFLOW_STATUS_ORDER.map((ws) => ({
-      key: ws,
-      label: WORKFLOW_STATUS_META[ws].label,
-      icon: <StatusIcon status={ws} size={14} />,
-      workflowStatus: ws,
-      items: filteredIssues.filter((i) => getIssueWorkflowStatus(i) === ws),
+    return NATIVE_STATE_ORDER.map((ns) => ({
+      key: ns,
+      label: NATIVE_STATE_META[ns].label,
+      icon: <StatusIcon status={NATIVE_STATE_META[ns].iconKind} size={14} />,
+      nativeState: ns,
+      items: filteredIssues.filter((i) => getIssueNativeState(i) === ns),
     })).filter((g) => g.items.length > 0 || display.layout === 'board');
   }, [filteredIssues, display.layout]);
+
+  const ownerPriorityField = useMemo(() => {
+    const owner = milestone.repoFullName.split('/')[0]?.toLowerCase() ?? '';
+    return issueFields.find(
+      (f) =>
+        f.ownerLogin.toLowerCase() === owner &&
+        f.dataType === 'single_select' &&
+        f.name.toLowerCase() === 'priority'
+    );
+  }, [issueFields, milestone.repoFullName]);
 
   const candidateIssuesToAdd = useMemo(() => {
     const q = addExistingQuery.trim().toLowerCase();
@@ -407,12 +419,12 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
       .slice(0, 15);
   }, [allIssues, milestone.repoFullName, milestone.number, addExistingQuery]);
 
-  const handleDropOnGroup = (workflowStatus: WorkflowStatus) => {
+  const handleDropOnGroup = (nativeState: IssueNativeState) => {
     if (!draggedIssueId) return;
     const id = draggedIssueId;
     setDraggedIssueId(null);
     setDragOverGroupKey(null);
-    void syncEngine.updateIssueLocal(id, { workflowStatus });
+    void syncEngine.updateIssueLocal(id, { nativeState });
   };
 
   const handleToggleSubIssues = (parentId: string) => {
@@ -656,7 +668,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                         }}
                         className="w-full flex items-center gap-2 px-2.5 h-[32px] rounded-[7px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
-                        <StatusIcon status={getIssueWorkflowStatus(cand)} size={13} />
+                        <StatusIcon status={NATIVE_STATE_META[getIssueNativeState(cand)].iconKind} size={13} />
                         <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)] shrink-0">
                           #{cand.number}
                         </span>
@@ -961,7 +973,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                     }
                     onDrop={(e) => {
                       e.preventDefault();
-                      handleDropOnGroup(group.workflowStatus);
+                      handleDropOnGroup(group.nativeState);
                     }}
                     className={`w-[280px] shrink-0 flex flex-col rounded-[10px] border transition-colors h-full ${
                       isOver
@@ -985,7 +997,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                           onCreateIssueInMilestone({
                             repoFullName: milestone.repoFullName,
                             milestoneNumber: milestone.number,
-                            workflowStatus: group.workflowStatus,
+                            nativeState: group.nativeState,
                           })
                         }
                         title={`New issue in ${group.label}`}
@@ -1105,7 +1117,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                               onCreateIssueInMilestone({
                                 repoFullName: milestone.repoFullName,
                                 milestoneNumber: milestone.number,
-                                workflowStatus: group.workflowStatus,
+                                nativeState: group.nativeState,
                               })
                             }
                             title={`Create issue in ${group.label}`}
@@ -1130,6 +1142,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                                 milestoneMap={milestoneMap}
                                 project={primaryProjectByIssueKey.get(row.issue.id)}
                                 onOpenProject={onOpenProject}
+                                priorityField={ownerPriorityField}
                                 selected={false}
                                 focused={false}
                                 showRepoPrefix={false}

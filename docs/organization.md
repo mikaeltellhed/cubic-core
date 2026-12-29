@@ -7,7 +7,7 @@ Cubic supports GitHub's native hierarchy and planning primitives out of the boxâ
 Cubic reads and writes GitHub's native **Sub-issues** API directly:
 
 - **Inline issue trees:** Parent issues expand to show nested child sub-issues with curved tree connectors and live circular progress pills (`done/total`).
-- **Context rows across status groups:** When a child sub-issue has a different status than its parent (for example, the parent is `In Progress` while a child is `Backlog`), Cubic shows a dimmed parent row so you never lose hierarchy context.
+- **Context rows across groups:** When a child sub-issue is in a different state or project column than its parent (for example, the parent is `In Progress` while a child is `Todo`), Cubic shows a dimmed parent row so you never lose hierarchy context.
 - **0ms creation & linking:** Inside any issue, expand **Sub-issues** to create a new child issue inline or link an existing issue from the repository.
 - **Parent breadcrumbs:** Child issues show a clickable parent breadcrumb at the top of the detail view for instant navigation.
 

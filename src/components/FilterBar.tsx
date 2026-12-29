@@ -8,26 +8,25 @@ import {
   Lock,
   MessageSquare,
   Search,
+  Shapes,
   Signal,
   Tag,
   UserCircle2,
   X,
 } from 'lucide-react';
 import type {
+  GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
   GitHubUser,
   IssueFilterState,
   PriorityLevel,
-  WorkflowStatus,
 } from '../types/github';
 import { DEFAULT_FILTERS } from '../types/github';
 import {
-  getDisplayLabels,
+  githubColorToHex,
   PRIORITY_META,
   PRIORITY_ORDER,
-  WORKFLOW_STATUS_META,
-  WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { PriorityIcon, StatusIcon, UserAvatar } from './Icons';
 
@@ -36,6 +35,7 @@ interface FilterBarProps {
   onChange: (next: IssueFilterState) => void;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueTypes?: GitHubIssueType[];
   collaborators: GitHubUser[];
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   onSaveView?: (name: string) => void;
@@ -43,7 +43,7 @@ interface FilterBarProps {
   onFilterMenuOpenChange?: (open: boolean) => void;
 }
 
-type PickerCategory = 'menu' | 'status' | 'priority' | 'label' | 'assignee' | 'milestone' | 'state';
+type PickerCategory = 'menu' | 'state' | 'type' | 'priority' | 'label' | 'assignee' | 'milestone';
 
 export const FilterMenuButton: React.FC<{
   open: boolean;
@@ -52,9 +52,20 @@ export const FilterMenuButton: React.FC<{
   onChange: (next: IssueFilterState) => void;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueTypes?: GitHubIssueType[];
   collaborators: GitHubUser[];
   activeCount: number;
-}> = ({ open, onOpenChange, filters, onChange, labels, milestones, collaborators, activeCount }) => {
+}> = ({
+  open,
+  onOpenChange,
+  filters,
+  onChange,
+  labels,
+  milestones,
+  issueTypes = [],
+  collaborators,
+  activeCount,
+}) => {
   const [category, setCategory] = useState<PickerCategory>('menu');
   const [menuSearch, setMenuSearch] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
@@ -97,13 +108,21 @@ export const FilterMenuButton: React.FC<{
   const toggleInArray = <T,>(arr: T[], val: T): T[] =>
     arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val];
 
-  const displayLabels = labels.filter((l) => getDisplayLabels([l.name]).length > 0);
-  const uniqueLabels = Array.from(new Map(displayLabels.map((l) => [l.name.toLowerCase(), l])).values());
+  const uniqueLabels = Array.from(new Map(labels.map((l) => [l.name.toLowerCase(), l])).values());
+  const uniqueTypes = Array.from(
+    new Map(
+      issueTypes
+        .filter((t) => t.isEnabled !== false)
+        .map((t) => [t.name.toLowerCase(), t])
+    ).values()
+  );
   const q = menuSearch.trim().toLowerCase();
 
   const rootItems: { id: PickerCategory | 'locked' | 'comments'; label: string; icon: React.ReactNode; hasSub?: boolean }[] = [
-    { id: 'status', label: 'Status', icon: <StatusIcon status="backlog" size={14} />, hasSub: true },
-    { id: 'state', label: 'GitHub state', icon: <CircleDot className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true },
+    { id: 'state', label: 'State', icon: <CircleDot className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true },
+    ...(uniqueTypes.length > 0
+      ? [{ id: 'type' as const, label: 'Type', icon: <Shapes className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true }]
+      : []),
     { id: 'assignee', label: 'Assignee', icon: <UserCircle2 className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true },
     { id: 'priority', label: 'Priority', icon: <Signal className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true },
     { id: 'label', label: 'Labels', icon: <Tag className="w-3.5 h-3.5 text-[var(--text-muted)]" />, hasSub: true },
@@ -182,52 +201,69 @@ export const FilterMenuButton: React.FC<{
                   </button>
                 ))}
 
-            {category === 'status' && (
+            {category === 'state' && (
               <>
-                <SubHeader title="Status" onBack={() => setCategory('menu')} />
-                {WORKFLOW_STATUS_ORDER.filter(
-                  (s) => !q || WORKFLOW_STATUS_META[s].label.toLowerCase().includes(q)
-                ).map((s: WorkflowStatus) => {
-                  const active = filters.statuses.includes(s);
-                  return (
+                <SubHeader title="State" onBack={() => setCategory('menu')} />
+                {(
+                  [
+                    ['open', 'Open', 'open'],
+                    ['completed', 'Completed', 'done'],
+                    ['not_planned', 'Not planned', 'canceled'],
+                    ['closed', 'All closed', 'done'],
+                  ] as const
+                )
+                  .filter(([, label]) => !q || label.toLowerCase().includes(q))
+                  .map(([val, label, iconKind]) => (
                     <button
-                      key={s}
+                      key={val}
                       type="button"
-                      onClick={() => onChange({ ...filters, statuses: toggleInArray(filters.statuses, s) })}
+                      onClick={() => onChange({ ...filters, states: toggleInArray(filters.states, val) })}
                       className="w-full flex items-center justify-between px-2.5 h-[31px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
                       <span className="flex items-center gap-2.5">
-                        <StatusIcon status={s} size={14} />
-                        <span>{WORKFLOW_STATUS_META[s].label}</span>
+                        <StatusIcon status={iconKind} size={14} />
+                        <span>{label}</span>
                       </span>
-                      {active && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
+                      {filters.states.includes(val) && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
                     </button>
-                  );
-                })}
+                  ))}
               </>
             )}
 
-            {category === 'state' && (
+            {category === 'type' && (
               <>
-                <SubHeader title="GitHub state" onBack={() => setCategory('menu')} />
-                {(
-                  [
-                    ['open', 'Open'],
-                    ['closed', 'All Closed'],
-                    ['completed', 'Closed as completed'],
-                    ['not_planned', 'Closed as not planned'],
-                  ] as const
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => onChange({ ...filters, states: toggleInArray(filters.states, val) })}
-                    className="w-full flex items-center justify-between px-2.5 h-[31px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    <span>{label}</span>
-                    {filters.states.includes(val) && <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />}
-                  </button>
-                ))}
+                <SubHeader title="Type" onBack={() => setCategory('menu')} />
+                <button
+                  type="button"
+                  onClick={() => onChange({ ...filters, types: toggleInArray(filters.types, '__none__') })}
+                  className="w-full flex items-center justify-between px-2.5 h-[31px] rounded-[7px] text-[13px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <span>No type</span>
+                  {filters.types.includes('__none__') && (
+                    <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />
+                  )}
+                </button>
+                {uniqueTypes
+                  .filter((t) => !q || t.name.toLowerCase().includes(q))
+                  .map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onChange({ ...filters, types: toggleInArray(filters.types, t.name) })}
+                      className="w-full flex items-center justify-between px-2.5 h-[31px] rounded-[7px] text-[13px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2.5 truncate">
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: githubColorToHex(t.color) }}
+                        />
+                        <span className="truncate">{t.name}</span>
+                      </span>
+                      {filters.types.includes(t.name) && (
+                        <Check className="w-3.5 h-3.5 text-[var(--text-primary)]" />
+                      )}
+                    </button>
+                  ))}
               </>
             )}
 
@@ -378,7 +414,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   const hasActiveFilters =
     filters.search.trim() !== '' ||
     filters.states.length > 0 ||
-    filters.statuses.length > 0 ||
+    filters.types.length > 0 ||
     filters.priorities.length > 0 ||
     filters.labels.length > 0 ||
     filters.assignees.length > 0 ||
@@ -399,20 +435,30 @@ export const FilterBar: React.FC<FilterBarProps> = ({
   return (
     <div className="min-h-[38px] px-5 py-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap bg-[var(--bg-canvas)]">
       <div className="flex items-center gap-1.5 flex-wrap">
-        {filters.statuses.length > 0 && (
-          <SegmentedChip
-            field="Status"
-            op="is"
-            value={filters.statuses.map((s) => WORKFLOW_STATUS_META[s].label).join(', ')}
-            onRemove={() => onChange({ ...filters, statuses: [] })}
-          />
-        )}
         {filters.states.length > 0 && (
           <SegmentedChip
             field="State"
             op="is"
-            value={filters.states.join(', ')}
+            value={filters.states
+              .map((s) =>
+                s === 'open'
+                  ? 'Open'
+                  : s === 'completed'
+                    ? 'Completed'
+                    : s === 'not_planned'
+                      ? 'Not planned'
+                      : 'Closed'
+              )
+              .join(', ')}
             onRemove={() => onChange({ ...filters, states: [] })}
+          />
+        )}
+        {filters.types.length > 0 && (
+          <SegmentedChip
+            field="Type"
+            op="is"
+            value={filters.types.map((t) => (t === '__none__' ? 'No type' : t)).join(', ')}
+            onRemove={() => onChange({ ...filters, types: [] })}
           />
         )}
         {filters.priorities.length > 0 && (

@@ -1,119 +1,101 @@
-# Workflow Statuses, Priorities & Coding Agents
+# Native GitHub Model & Coding Agents
 
-Cubic stores **zero issue data on its own servers**. Every status, priority, sub-issue, milestone, and project state lives directly in GitHub using native GitHub fields and a lightweight, zero-lock-in label convention.
+Cubic stores **zero issue data on its own servers** and invents **zero proprietary label conventions**. Every issue state, issue type, issue field, sub-issue, milestone, and project status lives directly in native GitHub data structures.
 
-Because everything is plain GitHub Issues data, teammates using GitHub.com, CI workflows, and AI coding agents using the `gh` CLI all stay seamlessly in sync with Cubic.
-
----
-
-## Workflow Status Mapping (Issues & Milestones)
-
-Native GitHub Issues have `state` (`open` | `closed`) and `state_reason` (`completed` | `not_planned` | `reopened`). Cubic maps intermediate workflow states onto `status:*` labels and hides `status:*` / `priority:*` from regular label chips so your issue rows stay uncluttered.
-
-An issue should have **at most one** `status:*` label at a time.
-
-| Cubic Status | GitHub `state` | GitHub `state_reason` | Canonical Label | Also Recognized |
-|---|---|---|---|---|
-| **Triage** | `open` | — | `status:triage` | — |
-| **Backlog** | `open` | — | `status:backlog` | — |
-| **Todo** | `open` | — | *(none — default for open issues)* | `status:todo` |
-| **In Progress** | `open` | — | `status:in-progress` | `in progress` |
-| **In Review** | `open` | — | `status:in-review` | `in review` |
-| **Done** | `closed` | `completed` | *(clears `status:*` labels)* | — |
-| **Canceled** | `closed` | `not_planned` | *(clears `status:*` labels)* | — |
-
-### Zero Setup
-- Any existing open GitHub issue without a `status:*` label automatically appears as **Todo**.
-- Moving an issue into `Triage`, `Backlog`, `In Progress`, or `In Review` in Cubic automatically creates the corresponding `status:*` label in that repository via GitHub's API if it doesn't exist yet.
-- Closing an issue as **Done** or **Canceled** removes any `status:*` label so the issue stays clean if reopened later.
+Because everything uses standard GitHub Issues & Projects v2 APIs, teammates on GitHub.com, GitHub Actions, and AI coding agents using the `gh` CLI stay 100% in sync with Cubic automatically.
 
 ---
 
-## Priority Mapping
+## Native GitHub Issues Model
 
-Priorities follow the same zero-lock-in convention with **at most one** `priority:*` label per issue (no label = **No priority**):
+### 1. Issue State (`state` + `state_reason`)
 
-| Cubic Priority | Canonical Label | Also Recognized |
+Repository issue views and milestones use GitHub's three native issue states directly — no synthetic `status:*` labels are added or hidden:
+
+| Cubic State | GitHub `state` | GitHub `state_reason` |
 |---|---|---|
-| **Urgent** | `priority:urgent` | `p0`, `urgent`, `critical` |
-| **High** | `priority:high` | `p1`, `high` |
-| **Medium** | `priority:medium` | `p2`, `medium` |
-| **Low** | `priority:low` | `p3`, `low` |
-| **No priority** | *(none)* | — |
+| **Open** | `open` | — / `reopened` |
+| **Completed** | `closed` | `completed` |
+| **Not planned** | `closed` | `not_planned` |
 
-Label matching is case-insensitive (`src/utils/priority.ts`).
+### 2. Workflow Stages → GitHub Projects v2 (`Status` Field)
 
----
+For multi-stage workflows (`Todo`, `In Progress`, `In Review`, `Done`, or any custom columns your team defines), use **GitHub Projects v2**:
 
-## GitHub Projects v2 vs. Issue Labels
+- Inside any Project view in Cubic, issue rows and board columns group directly by that Project's native **Status** single-select field via GitHub's GraphQL API (`updateProjectV2ItemFieldValue`).
+- An issue can belong to multiple Projects and carry an independent Status in each one.
+- Empty status columns remain visible as drop targets so you can drag issues into any stage immediately.
 
-- **Repository Issues, Milestones & Workspace Views** use the GitHub `state` + `state_reason` + `status:*` label mapping above.
-- **GitHub Projects v2 Views** map columns directly to that Project's own native **Status** single-select field via GitHub's GraphQL API (`updateProjectV2ItemFieldValue`). Moving cards inside a Project updates the Project's `Status` field rather than `status:*` labels (falling back to the issue workflow status only if the Project has no `Status` field).
+### 3. Issue Types (Native)
+
+GitHub Organization **Issue Types** (`Bug`, `Feature`, `Task`, or custom org types) sync natively via `GET /orgs/{org}/issue-types` and the issue `type` field.
+
+- Shown as clean pills on issue rows, groupable via **Display → Grouping → Type**, filterable in the Filter menu, and editable in Issue Detail (`T` shortcut) and the New Issue modal.
+
+### 4. Issue Fields (Native — Priority, Effort, Dates & Custom Fields)
+
+GitHub's native **Issue Fields** (`Priority`, `Effort`, `Start date`, `Target date`, plus custom single-select, text, number, and date fields) sync via the `2026-03-10` GitHub REST API:
+
+- Schema: `GET /orgs/{org}/issue-fields` (and `GET /user/issue-fields`)
+- Values: `GET` / `POST /repos/{owner}/{repo}/issues/{number}/issue-field-values`
+- When your organization defines a **Priority** field, Cubic automatically lights up priority icons, quick-pickers, filtering, and sorting across lists and boards.
+- All other custom fields appear in the **Fields** section of the Issue Detail sidebar.
+- *Permission note:* On GitHub App installations, enable **Issue Fields: Read and write** (and approve the updated permission in your organization's installation settings) to sync native Issue Fields. Cubic degrades gracefully when this permission is not enabled.
+
+### 5. Labels & Sub-issues
+
+- **Labels:** Every repository label is displayed as-is — Cubic never reserves, creates, or hides special labels.
+- **Sub-issues:** Sync natively via GitHub's Sub-issues REST API (`parent_issue_url`, `sub_issues_summary`, `/sub_issues`).
 
 ---
 
 ## `gh` CLI Quick Reference
 
 ```bash
-# Move issue #42 to In Progress
-gh issue edit 42 --add-label "status:in-progress"
-# (Remove any previous status:* label currently on the issue)
+# Create an issue with a native Issue Type
+gh issue create --title "Fix OAuth refresh race" --body "..." --type "Bug"
 
-# Move issue #42 to In Review once a PR is open
-gh issue edit 42 --add-label "status:in-review" --remove-label "status:in-progress"
-
-# Move issue #42 back to Todo
-gh issue edit 42 --remove-label "status:in-progress"
-
-# Set priority to High
-gh issue edit 42 --add-label "priority:high"
-
-# Mark Done
-gh issue edit 42 --remove-label "status:in-review"
+# Close an issue as Completed
 gh issue close 42 --reason completed
 
-# Mark Canceled
-gh issue edit 42 --remove-label "status:in-progress"
+# Close an issue as Not planned
 gh issue close 42 --reason "not planned"
+
+# Reopen an issue
+gh issue reopen 42
+
+# Move an issue's Status inside a GitHub Project v2
+gh project item-edit --project-id <PROJECT_ID> --id <ITEM_ID> \
+  --field-id <STATUS_FIELD_ID> --single-select-option-id <OPTION_ID>
+
+# Set a native Issue Field value (e.g. Priority = High)
+gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" \
+  /repos/{owner}/{repo}/issues/42/issue-field-values \
+  --input - <<< '{"issue_field_values":[{"field_id":123,"value":"High"}]}'
 ```
 
 ---
 
 ## Snippet for AI Coding Agents (`AGENTS.md` / `CLAUDE.md`)
 
-Paste the block below into your repository's agent instructions so coding agents update statuses, priorities, and PR links in sync with Cubic:
+Paste the block below into your repository's agent instructions so coding agents work cleanly with native GitHub Issues, Projects v2, and Cubic:
 
 ````markdown
-## GitHub Issue Workflow (Cubic Conventions)
+## GitHub Issue Workflow
 
-We track work in GitHub Issues and manage it in Cubic. Follow these conventions when reading, creating, or updating issues (e.g. via `gh`).
+We track work natively in GitHub Issues and GitHub Projects v2 (viewed in Cubic — zero custom label hacks).
 
-### Workflow Status
-GitHub Issues only have `open` / `closed`, so intermediate workflow states are stored as `status:*` labels. Keep **at most one** `status:*` label on an issue at a time.
+### Issue State
+- Keep active work `open`.
+- Close finished work with `gh issue close <n> --reason completed`.
+- Close canceled / won't-do work with `gh issue close <n> --reason "not planned"`.
 
-| Status | GitHub State | `state_reason` | Label |
-|---|---|---|---|
-| **Triage** | `open` | — | `status:triage` |
-| **Backlog** | `open` | — | `status:backlog` |
-| **Todo** | `open` | — | *(none — default for open issues)* |
-| **In Progress** | `open` | — | `status:in-progress` |
-| **In Review** | `open` | — | `status:in-review` |
-| **Done** | `closed` | `completed` | *(remove any `status:*` label)* |
-| **Canceled** | `closed` | `not_planned` | *(remove any `status:*` label)* |
+### Project Status (GitHub Projects v2)
+- Multi-stage workflow status (`Todo`, `In Progress`, `Done`, etc.) lives on the issue's GitHub Project v2 **Status** field — do not invent `status:*` labels.
+- Link PRs using `Closes #<issue>` in the PR body and reference related PRs in issue comments as `#<pr-number>`.
 
-**Transition rules:**
-- **Starting work:** Add `status:in-progress` and remove any other `status:*` label currently on the issue.
-- **Opening a PR / awaiting review:** Swap `status:in-progress` → `status:in-review` and link the PR in a comment (`#<pr>`) or via `Closes #<issue>`.
-- **Moving back to Todo:** Remove any `status:*` label while keeping the issue `open`.
-- **Completing work:** Remove any `status:*` label and close with `--reason completed`.
-- **Canceling / won't do:** Remove any `status:*` label and close with `--reason "not planned"`.
-
-### Priority
-Use **at most one** `priority:*` label (omit for no priority):
-- `priority:urgent` · `priority:high` · `priority:medium` · `priority:low`
-
-### Other Notes
-- Inspect the issue's current labels before removing so you only pass labels present on the issue to `gh issue edit --remove-label`.
-- Use regular repo labels (e.g. `bug`, `ui`) and GitHub Milestones normally; reserve `status:*` and `priority:*` for workflow state and priority.
-- Reference issues in PRs with `Closes #<n>` / `Fixes #<n>` and link PRs in issue comments as `#<pr-number>`.
+### Issue Types, Fields & Labels
+- Set the native GitHub Issue Type (`Bug`, `Feature`, `Task`) when creating issues if the org defines Issue Types.
+- Use native GitHub Issue Fields (such as `Priority`, `Effort`, `Start date`, `Target date`) when configured on the org.
+- Use normal repository labels freely for categorization (e.g. `ui`, `backend`, `docs`).
 ````

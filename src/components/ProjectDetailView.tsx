@@ -28,16 +28,22 @@ import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   DisplayOptions,
   GitHubIssue,
+  GitHubIssueFieldDef,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
   GitHubProjectItem,
   GitHubUser,
+  IssueNativeState,
   ProjectFieldDef,
   RateBudgetRecord,
-  WorkflowStatus,
 } from '../types/github';
-import { getDisplayLabels, getIssueWorkflowStatus, WORKFLOW_STATUS_META, WORKFLOW_STATUS_ORDER } from '../utils/priority';
+import {
+  getIssueNativeState,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
+  projectStatusNameToIconKind,
+} from '../utils/priority';
 import { buildNestedGroupRows, getEffectiveSubIssueCounts } from '../utils/subIssues';
 import { formatDueDate, formatRelativeDate } from '../utils/time';
 import { buildProjectShareUrl } from '../utils/router';
@@ -63,6 +69,7 @@ interface ProjectDetailViewProps {
   allIssues: GitHubIssue[];
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueFields?: GitHubIssueFieldDef[];
   display: DisplayOptions;
   onChangeDisplay: (next: DisplayOptions) => void;
   onBack: () => void;
@@ -75,56 +82,19 @@ interface ProjectDetailViewProps {
     projectId: string;
     statusOptionId?: string | null;
     statusValue?: string | null;
-    workflowStatus?: WorkflowStatus;
+    nativeState?: IssueNativeState;
   }) => void;
 }
 
-const GITHUB_OPTION_COLOR: Record<string, string> = {
-  GRAY: '#6e7681',
-  BLUE: '#3b82f6',
-  GREEN: '#22c55e',
-  YELLOW: '#eab308',
-  ORANGE: '#f97316',
-  RED: '#ef4444',
-  PINK: '#ec4899',
-  PURPLE: '#8b5cf6',
-};
-
-function statusIconForOptionName(name: string, color?: string): React.ReactNode {
-  const lower = name.toLowerCase();
-  if (lower.includes('progress') || lower.includes('doing') || lower.includes('active')) {
-    return <StatusIcon status="in_progress" size={14} />;
-  }
-  if (lower.includes('review') || lower.includes('qa') || lower.includes('testing')) {
-    return <StatusIcon status="in_review" size={14} />;
-  }
-  if (lower.includes('done') || lower.includes('complete') || lower.includes('shipped')) {
-    return <StatusIcon status="done" size={14} />;
-  }
-  if (lower.includes('cancel') || lower.includes('won') || lower.includes('drop')) {
-    return <StatusIcon status="canceled" size={14} />;
-  }
-  if (lower.includes('backlog') || lower.includes('icebox')) {
-    return <StatusIcon status="backlog" size={14} />;
-  }
-  if (lower.includes('todo') || lower.includes('plan') || lower.includes('ready')) {
-    return <StatusIcon status="todo" size={14} />;
-  }
-  if (lower.includes('triage')) {
-    return <StatusIcon status="triage" size={14} />;
-  }
-  const dotColor = (color && GITHUB_OPTION_COLOR[color.toUpperCase()]) || 'var(--status-todo)';
-  return <span className="w-3 h-3 rounded-full border-[1.6px]" style={{ borderColor: dotColor }} />;
+function statusIconForOptionName(name: string): React.ReactNode {
+  return <StatusIcon status={projectStatusNameToIconKind(name)} size={14} />;
 }
 
-function workflowStatusForOptionName(name: string): WorkflowStatus {
+function nativeStateForOptionName(name: string): IssueNativeState {
   const lower = name.toLowerCase();
-  if (lower.includes('progress') || lower.includes('doing')) return 'in_progress';
-  if (lower.includes('review')) return 'in_review';
-  if (lower.includes('done') || lower.includes('complete')) return 'done';
-  if (lower.includes('cancel')) return 'canceled';
-  if (lower.includes('backlog')) return 'backlog';
-  return 'todo';
+  if (lower.includes('done') || lower.includes('complete') || lower.includes('shipped')) return 'done';
+  if (lower.includes('cancel') || lower.includes('won') || lower.includes('drop')) return 'canceled';
+  return 'open';
 }
 
 interface ProjectStatusGroup {
@@ -132,7 +102,7 @@ interface ProjectStatusGroup {
   label: string;
   icon: React.ReactNode;
   statusOptionId: string | null;
-  workflowStatus: WorkflowStatus;
+  nativeState: IssueNativeState;
   items: { item: GitHubProjectItem; issue: GitHubIssue }[];
 }
 
@@ -142,6 +112,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   allIssues,
   labels,
   milestones,
+  issueFields = [],
   display,
   onChangeDisplay,
   onBack,
@@ -389,7 +360,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         }
       }
 
-      for (const lbl of getDisplayLabels(issue.labels)) {
+      for (const lbl of issue.labels) {
         const key = lbl.toLowerCase();
         const meta = labelColorMap.get(`${issue.repoFullName}::${key}`);
         const cur = labelMap.get(key) ?? {
@@ -446,15 +417,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     });
   }, [resolvedEntries, assigneeFilter, labelFilter, searchQuery]);
 
-  // Group issues by Project Status field (falling back to workflow status when project has no Status field)
+  // Group issues by Project Status field (falling back to native GitHub state when project has no Status field)
   const groups = useMemo<ProjectStatusGroup[]>(() => {
     if (statusField && statusField.options && statusField.options.length > 0) {
       const mappedGroups: ProjectStatusGroup[] = statusField.options.map((opt) => ({
         key: opt.id,
         label: opt.name,
-        icon: statusIconForOptionName(opt.name, opt.color),
+        icon: statusIconForOptionName(opt.name),
         statusOptionId: opt.id,
-        workflowStatus: workflowStatusForOptionName(opt.name),
+        nativeState: nativeStateForOptionName(opt.name),
         items: filteredEntries.filter(
           (e) =>
             e.item.statusOptionId === opt.id ||
@@ -471,22 +442,32 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           label: 'No status',
           icon: <StatusIcon status="backlog" size={14} />,
           statusOptionId: null,
-          workflowStatus: 'backlog',
+          nativeState: 'open',
           items: uncategorized,
         });
       }
       return mappedGroups;
     }
 
-    return WORKFLOW_STATUS_ORDER.map((ws) => ({
-      key: ws,
-      label: WORKFLOW_STATUS_META[ws].label,
-      icon: <StatusIcon status={ws} size={14} />,
+    return NATIVE_STATE_ORDER.map((ns) => ({
+      key: ns,
+      label: NATIVE_STATE_META[ns].label,
+      icon: <StatusIcon status={NATIVE_STATE_META[ns].iconKind} size={14} />,
       statusOptionId: null,
-      workflowStatus: ws,
-      items: filteredEntries.filter((e) => getIssueWorkflowStatus(e.issue) === ws),
+      nativeState: ns,
+      items: filteredEntries.filter((e) => getIssueNativeState(e.issue) === ns),
     })).filter((g) => g.items.length > 0);
   }, [statusField, filteredEntries]);
+
+  const priorityFieldByOwner = useMemo(() => {
+    const map = new Map<string, GitHubIssueFieldDef>();
+    for (const f of issueFields) {
+      if (f.dataType === 'single_select' && f.name.toLowerCase() === 'priority') {
+        map.set(f.ownerLogin.toLowerCase(), f);
+      }
+    }
+    return map;
+  }, [issueFields]);
 
   const handleDropOnGroup = (group: ProjectStatusGroup) => {
     if (!draggedItemId) return;
@@ -505,7 +486,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           : null
       );
     } else {
-      void syncEngine.updateIssueLocal(entry.issue.id, { workflowStatus: group.workflowStatus });
+      void syncEngine.updateIssueLocal(entry.issue.id, { nativeState: group.nativeState });
     }
   };
 
@@ -812,7 +793,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                         }}
                         className="w-full flex items-center gap-2 px-2.5 h-[32px] rounded-[7px] text-left hover:bg-[var(--bg-hover)] cursor-pointer"
                       >
-                        <StatusIcon status={getIssueWorkflowStatus(cand)} size={13} />
+                        <StatusIcon status={NATIVE_STATE_META[getIssueNativeState(cand)].iconKind} size={13} />
                         <span className="font-mono-tabular text-[11.5px] text-[var(--text-muted)] shrink-0">
                           #{cand.number}
                         </span>
@@ -1140,7 +1121,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                             projectId: project.id,
                             statusOptionId: group.statusOptionId,
                             statusValue: group.label,
-                            workflowStatus: group.workflowStatus,
+                            nativeState: group.nativeState,
                           })
                         }
                         title={`Add issue to ${group.label}`}
@@ -1281,7 +1262,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                                 projectId: project.id,
                                 statusOptionId: group.statusOptionId,
                                 statusValue: group.label,
-                                workflowStatus: group.workflowStatus,
+                                nativeState: group.nativeState,
                               })
                             }
                             title={`Add issue to ${group.label}`}
@@ -1307,15 +1288,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                               statusField?.options?.length && pi && !row.isContextParent
                                 ? {
                                     label: pi.statusValue ?? group.label,
-                                    icon: statusIconForOptionName(
-                                      pi.statusValue ?? group.label,
-                                      statusField.options.find((o) => o.id === pi.statusOptionId)?.color
-                                    ),
+                                    icon: statusIconForOptionName(pi.statusValue ?? group.label),
                                     options: [
                                       ...statusField.options.map((opt) => ({
                                         id: opt.id,
                                         label: opt.name,
-                                        icon: statusIconForOptionName(opt.name, opt.color),
+                                        icon: statusIconForOptionName(opt.name),
                                         selected:
                                           pi.statusOptionId === opt.id ||
                                           (!pi.statusOptionId &&
@@ -1340,6 +1318,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                                     },
                                   }
                                 : undefined;
+                            const ownerKey = row.issue.repoFullName.split('/')[0]?.toLowerCase() ?? '';
                             return (
                               <div
                                 key={row.key}
@@ -1358,6 +1337,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                                   labelColorMap={labelColorMap}
                                   milestoneMap={milestoneMap}
                                   projectStatusControl={projectStatusControl}
+                                  priorityField={priorityFieldByOwner.get(ownerKey)}
                                   isSubIssue={row.isSubIssue}
                                   isLastSubIssue={row.isLastSubIssue}
                                   isContextParent={row.isContextParent}

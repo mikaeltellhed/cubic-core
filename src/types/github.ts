@@ -4,9 +4,14 @@ export type LockReason = 'off-topic' | 'too heated' | 'resolved' | 'spam';
 export type SyncStatus = 'synced' | 'pending' | 'error';
 
 export type PriorityLevel = 0 | 1 | 2 | 3 | 4;
-// 0 = No priority, 1 = Urgent, 2 = High, 3 = Medium, 4 = Low
+// 0 = No priority, 1 = Urgent, 2 = High, 3 = Medium, 4 = Low (backed by native GitHub Priority Issue Field)
 
-export type WorkflowStatus =
+/** Pure native GitHub issue state (no label hacks) */
+export type IssueNativeState = 'open' | 'done' | 'canceled';
+
+/** Visual icon variants used for GitHub Projects v2 native Status columns & native issue states */
+export type StatusIconKind =
+  | 'open'
   | 'triage'
   | 'backlog'
   | 'todo'
@@ -14,6 +19,48 @@ export type WorkflowStatus =
   | 'in_review'
   | 'done'
   | 'canceled';
+
+export type IssueFieldDataType = 'text' | 'date' | 'number' | 'single_select' | 'multi_select';
+
+export interface GitHubIssueType {
+  id: string; // `${ownerLogin.toLowerCase()}::${name.toLowerCase()}`
+  githubId?: number;
+  nodeId?: string;
+  ownerLogin: string;
+  name: string;
+  description?: string;
+  color?: string;
+  isEnabled?: boolean;
+}
+
+export interface IssueFieldOption {
+  id: number;
+  name: string;
+  description?: string;
+  color?: string;
+  priority?: number;
+}
+
+export interface GitHubIssueFieldDef {
+  id: string; // `${ownerLogin.toLowerCase()}::${fieldId}`
+  fieldId: number;
+  nodeId?: string;
+  ownerLogin: string;
+  ownerType: 'Organization' | 'User';
+  name: string;
+  description?: string;
+  dataType: IssueFieldDataType;
+  options?: IssueFieldOption[];
+}
+
+export interface IssueFieldValueEntry {
+  fieldId: number;
+  fieldName: string;
+  dataType: IssueFieldDataType;
+  value: string | number | string[] | null;
+  optionId?: number;
+  optionColor?: string;
+}
 
 export type ReactionContent =
   | '+1'
@@ -206,6 +253,9 @@ export interface GitHubIssue {
   assignees: GitHubUser[];
   labels: string[]; // label names
   milestoneNumber: number | null;
+  issueType?: { id?: number; name: string; color?: string } | null;
+  issueFieldValues?: IssueFieldValueEntry[];
+  issueFieldsLoadedAt?: string;
   parentIssueKey?: string | null; // `${repoFullName}#${parentNumber}`
   parentIssueNumber?: number | null;
   subIssuesSummary?: SubIssuesSummary;
@@ -275,6 +325,7 @@ export interface CollaboratorRecord {
 export type MutationOp =
   | 'create_issue'
   | 'update_issue'
+  | 'update_issue_fields'
   | 'lock_issue'
   | 'unlock_issue'
   | 'add_sub_issue'
@@ -324,7 +375,15 @@ export type SyncMode = 'burst' | 'active' | 'idle' | 'slow' | 'sleeping' | 'hidd
 
 export interface HttpCacheRecord {
   key: string; // `${actorId}:${mapperVersion}:${canonicalUrl}`
-  scope: 'repo_issues' | 'issue' | 'timeline' | 'comments' | 'sub_issues' | 'labels' | 'milestones';
+  scope:
+    | 'repo_issues'
+    | 'issue'
+    | 'issue_fields'
+    | 'timeline'
+    | 'comments'
+    | 'sub_issues'
+    | 'labels'
+    | 'milestones';
   repoFullName?: string;
   url: string;
   etag?: string;
@@ -367,7 +426,7 @@ export interface SavedView {
 export interface IssueFilterState {
   search: string;
   states: ('open' | 'closed' | 'completed' | 'not_planned')[];
-  statuses: WorkflowStatus[];
+  types: string[];
   priorities: PriorityLevel[];
   labels: string[];
   assignees: string[]; // '__unassigned__' or login
@@ -378,8 +437,8 @@ export interface IssueFilterState {
 }
 
 export type GroupByOption =
-  | 'status'
   | 'state'
+  | 'type'
   | 'priority'
   | 'assignee'
   | 'milestone'
@@ -397,6 +456,7 @@ export interface DisplayOptions {
   showClosed: boolean;
   showSubIssues: boolean;
   showProject: boolean;
+  showType: boolean;
   showId: boolean;
   showPriority: boolean;
   showLabels: boolean;
@@ -423,8 +483,8 @@ export interface DraftRecord {
   assignees?: string[];
   milestoneNumber?: number | null;
   projectId?: string | null;
-  priority?: PriorityLevel;
-  status?: WorkflowStatus;
+  issueType?: string | null;
+  nativeState?: IssueNativeState;
   updatedAt: string;
 }
 
@@ -458,7 +518,7 @@ export interface AppSettings {
 export const DEFAULT_FILTERS: IssueFilterState = {
   search: '',
   states: [],
-  statuses: [],
+  types: [],
   priorities: [],
   labels: [],
   assignees: [],
@@ -470,12 +530,13 @@ export const DEFAULT_FILTERS: IssueFilterState = {
 
 export const DEFAULT_DISPLAY: DisplayOptions = {
   layout: 'list',
-  groupBy: 'status',
+  groupBy: 'state',
   orderBy: 'updated',
   orderDir: 'desc',
   showClosed: true,
   showSubIssues: true,
   showProject: true,
+  showType: true,
   showId: true,
   showPriority: true,
   showLabels: true,

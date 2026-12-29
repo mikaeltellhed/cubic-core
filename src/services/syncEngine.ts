@@ -3,29 +3,25 @@ import type {
   GitHubAccountOwner,
   GitHubComment,
   GitHubIssue,
+  GitHubIssueFieldDef,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
   GitHubProjectItem,
   GitHubUser,
+  IssueFieldValueEntry,
+  IssueNativeState,
   IssueState,
   IssueStateReason,
   LockReason,
   MutationOp,
   MutationRecord,
-  PriorityLevel,
   ProjectFieldDef,
   ReactionContent,
   RepoRecord,
-  WorkflowStatus,
 } from '../types/github';
 import { emptyReactions } from '../types/github';
-import {
-  applyPriorityToLabels,
-  applyWorkflowStatusToIssue,
-  PRIORITY_META,
-  WORKFLOW_STATUS_META,
-} from '../utils/priority';
+import { applyNativeStateToIssue, NATIVE_STATE_META } from '../utils/priority';
 import { ensureFreshToken } from './authSession';
 import {
   githubApi,
@@ -110,6 +106,7 @@ class SyncEngine {
   private projectItemsInFlight = new Set<string>();
   private repoPollInFlight = new Set<string>();
   private metadataPollInFlight = new Set<string>();
+  private ownerSchemaSyncedAt = new Map<string, number>();
   private issuePollInFlight = new Set<string>();
   private lastIssueProjectCheckAt = new Map<string, number>();
   private lastTimelinePageFull = new Map<string, boolean>();
@@ -409,6 +406,7 @@ class SyncEngine {
     this.projectItemsInFlight.clear();
     this.repoPollInFlight.clear();
     this.metadataPollInFlight.clear();
+    this.ownerSchemaSyncedAt.clear();
     this.issuePollInFlight.clear();
     this.lastIssueProjectCheckAt.clear();
     this.lastTimelinePageFull.clear();
@@ -611,8 +609,9 @@ class SyncEngine {
     labels?: string[];
     assignees?: GitHubUser[];
     milestoneNumber?: number | null;
-    priority?: PriorityLevel;
-    status?: WorkflowStatus;
+    issueType?: { id?: number; name: string; color?: string } | null;
+    issueFieldValues?: IssueFieldValueEntry[];
+    nativeState?: IssueNativeState;
     parentIssueKey?: string | null;
     projectId?: string | null;
     projectStatusOptionId?: string | null;
@@ -622,15 +621,11 @@ class SyncEngine {
     const now = new Date().toISOString();
     const tempNumber = this.nextTempNumber();
 
-    let finalLabels = [...(input.labels ?? [])];
-    if (input.priority && input.priority > 0) {
-      finalLabels = applyPriorityToLabels(finalLabels, input.priority);
-    }
+    const finalLabels = [...(input.labels ?? [])];
     let state: IssueState = 'open';
     let state_reason: IssueStateReason = null;
-    if (input.status) {
-      const mapped = applyWorkflowStatusToIssue(finalLabels, input.status);
-      finalLabels = mapped.labels;
+    if (input.nativeState) {
+      const mapped = applyNativeStateToIssue(input.nativeState);
       state = mapped.state;
       state_reason = mapped.state_reason;
     }
@@ -655,6 +650,8 @@ class SyncEngine {
       assignees: input.assignees ?? [],
       labels: finalLabels,
       milestoneNumber: input.milestoneNumber ?? null,
+      issueType: input.issueType ?? null,
+      issueFieldValues: input.issueFieldValues?.length ? input.issueFieldValues : undefined,
       parentIssueKey: input.parentIssueKey ?? null,
       parentIssueNumber,
       commentsCount: 0,
@@ -690,6 +687,7 @@ class SyncEngine {
         labels: issue.labels,
         assignees: issue.assignees.map((a) => a.login),
         milestone: issue.milestoneNumber,
+        type: issue.issueType?.name ?? null,
         state: issue.state,
         state_reason: issue.state_reason,
         parentIssueKey: input.parentIssueKey ?? null,
@@ -698,6 +696,22 @@ class SyncEngine {
         ? `Create sub-issue "${issue.title.slice(0, 38)}"`
         : `Create issue "${issue.title.slice(0, 42)}"`,
     });
+
+    if (input.issueFieldValues && input.issueFieldValues.length > 0) {
+      await this.enqueueMutation({
+        repoFullName: input.repoFullName,
+        entityType: 'issue',
+        entityKey: issue.id,
+        op: 'update_issue_fields',
+        payload: {
+          issueKey: issue.id,
+          issueNumber: issue.number,
+          issueFieldValues: input.issueFieldValues,
+        },
+        affectedKeys: [issue.id],
+        description: `Set issue fields on "${issue.title.slice(0, 36)}"`,
+      });
+    }
 
     if (input.projectId) {
       await this.addIssueToProjectLocal(input.projectId, issue.id, {
@@ -717,8 +731,8 @@ class SyncEngine {
       repoFullName?: string;
       labels?: string[];
       assignees?: GitHubUser[];
-      priority?: PriorityLevel;
-      status?: WorkflowStatus;
+      issueType?: { id?: number; name: string; color?: string } | null;
+      nativeState?: IssueNativeState;
     }
   ): Promise<GitHubIssue | null> {
     const parent = await db.issues.get(parentIssueId);
@@ -729,8 +743,8 @@ class SyncEngine {
       body: draft.body ?? '',
       labels: draft.labels,
       assignees: draft.assignees,
-      priority: draft.priority,
-      status: draft.status ?? 'todo',
+      issueType: draft.issueType,
+      nativeState: draft.nativeState ?? 'open',
       parentIssueKey: parent.id,
     });
   }
@@ -818,8 +832,8 @@ class SyncEngine {
       body?: string;
       state?: IssueState;
       state_reason?: IssueStateReason;
-      workflowStatus?: WorkflowStatus;
-      priority?: PriorityLevel;
+      nativeState?: IssueNativeState;
+      issueType?: { id?: number; name: string; color?: string } | null;
       labels?: string[];
       assignees?: GitHubUser[];
       milestoneNumber?: number | null;
@@ -830,19 +844,18 @@ class SyncEngine {
 
     const now = new Date().toISOString();
     const actor = await this.getCurrentActor();
-    let nextLabels = patch.labels !== undefined ? [...patch.labels] : [...current.labels];
+    const nextLabels = patch.labels !== undefined ? [...patch.labels] : [...current.labels];
     let nextState = patch.state ?? current.state;
     let nextReason = patch.state_reason !== undefined ? patch.state_reason : current.state_reason;
 
-    if (patch.priority !== undefined) {
-      nextLabels = applyPriorityToLabels(nextLabels, patch.priority);
-    }
-    if (patch.workflowStatus !== undefined) {
-      const mapped = applyWorkflowStatusToIssue(nextLabels, patch.workflowStatus);
-      nextLabels = mapped.labels;
+    if (patch.nativeState !== undefined) {
+      const mapped = applyNativeStateToIssue(patch.nativeState);
       nextState = mapped.state;
       nextReason = mapped.state_reason;
     }
+
+    const nextIssueType =
+      patch.issueType !== undefined ? patch.issueType : current.issueType ?? null;
 
     const updated: GitHubIssue = {
       ...current,
@@ -853,6 +866,7 @@ class SyncEngine {
       labels: nextLabels,
       assignees: patch.assignees !== undefined ? patch.assignees : current.assignees,
       milestoneNumber: patch.milestoneNumber !== undefined ? patch.milestoneNumber : current.milestoneNumber,
+      issueType: nextIssueType,
       closed_at: nextState === 'closed' ? current.closed_at ?? now : null,
       updated_at: now,
       localUpdatedAt: now,
@@ -877,6 +891,7 @@ class SyncEngine {
         event: nextState === 'closed' ? 'closed' : 'reopened',
         actor,
         created_at: now,
+        local: true,
         state_reason: nextReason,
       });
     }
@@ -894,19 +909,15 @@ class SyncEngine {
     if (nextState !== current.state || nextReason !== current.state_reason) {
       apiPayload.state = updated.state;
       if (updated.state_reason) apiPayload.state_reason = updated.state_reason;
-      changes.push(patch.workflowStatus ? `status → ${WORKFLOW_STATUS_META[patch.workflowStatus].label}` : `state → ${updated.state}`);
+      changes.push(
+        patch.nativeState
+          ? `state → ${NATIVE_STATE_META[patch.nativeState].label}`
+          : `state → ${updated.state}`
+      );
     }
-    if (
-      patch.labels !== undefined ||
-      patch.priority !== undefined ||
-      patch.workflowStatus !== undefined
-    ) {
+    if (patch.labels !== undefined) {
       apiPayload.labels = updated.labels;
-      if (patch.priority !== undefined) {
-        changes.push(`priority → ${PRIORITY_META[patch.priority].label}`);
-      } else if (patch.labels !== undefined) {
-        changes.push('labels');
-      }
+      changes.push('labels');
     }
     if (patch.assignees !== undefined) {
       apiPayload.assignees = updated.assignees.map((a) => a.login);
@@ -915,6 +926,11 @@ class SyncEngine {
     if (patch.milestoneNumber !== undefined) {
       apiPayload.milestone = updated.milestoneNumber;
       changes.push('milestone');
+    }
+    if (patch.issueType !== undefined) {
+      apiPayload.type = nextIssueType ? nextIssueType.name : null;
+      if (nextIssueType?.color) apiPayload.typeColor = nextIssueType.color;
+      changes.push(nextIssueType ? `type → ${nextIssueType.name}` : 'clear type');
     }
 
     if (Object.keys(apiPayload).length > 0) {
@@ -963,6 +979,81 @@ class SyncEngine {
     for (const id of issueIds) {
       await this.updateIssueLocal(id, patch);
     }
+  }
+
+  /** Optimistically update a single native GitHub Issue Field value (e.g. Priority, Effort, Dates) */
+  async updateIssueFieldLocal(
+    issueId: string,
+    fieldDef: GitHubIssueFieldDef,
+    nextValue: string | number | string[] | null
+  ): Promise<GitHubIssue | null> {
+    const current = await db.issues.get(issueId);
+    if (!current) return null;
+
+    const now = new Date().toISOString();
+    const existing = [...(current.issueFieldValues ?? [])].filter(
+      (v) => v.fieldId !== fieldDef.fieldId
+    );
+    const isEmpty =
+      nextValue === null ||
+      nextValue === '' ||
+      (Array.isArray(nextValue) && nextValue.length === 0);
+
+    if (!isEmpty) {
+      const matchedOpt =
+        fieldDef.dataType === 'single_select' && typeof nextValue === 'string'
+          ? fieldDef.options?.find((o) => o.name.toLowerCase() === nextValue.toLowerCase())
+          : undefined;
+      existing.push({
+        fieldId: fieldDef.fieldId,
+        fieldName: fieldDef.name,
+        dataType: fieldDef.dataType,
+        value: matchedOpt ? matchedOpt.name : nextValue,
+        optionId: matchedOpt?.id,
+        optionColor: matchedOpt?.color,
+      });
+    }
+
+    const updated: GitHubIssue = {
+      ...current,
+      issueFieldValues: existing,
+      updated_at: now,
+      localUpdatedAt: now,
+      syncStatus: 'pending',
+    };
+    await db.issues.put(updated);
+
+    const pendingExisting = await db.mutations
+      .where('entityKey')
+      .equals(issueId)
+      .filter((m) => m.op === 'update_issue_fields' && m.status === 'pending')
+      .first();
+
+    if (pendingExisting) {
+      await db.mutations.update(pendingExisting.id, {
+        payload: {
+          ...pendingExisting.payload,
+          issueFieldValues: existing,
+        },
+        description: `Update ${fieldDef.name} on #${current.number > 0 ? current.number : 'NEW'}`,
+      });
+      this.scheduleFlush(120);
+    } else {
+      await this.enqueueMutation({
+        repoFullName: current.repoFullName,
+        entityType: 'issue',
+        entityKey: issueId,
+        op: 'update_issue_fields',
+        payload: {
+          issueKey: issueId,
+          issueNumber: current.number,
+          issueFieldValues: existing,
+        },
+        affectedKeys: [issueId],
+        description: `Update ${fieldDef.name} on #${current.number > 0 ? current.number : 'NEW'}`,
+      });
+    }
+    return updated;
   }
 
   async toggleIssueLockLocal(issueId: string, lock: boolean, reason?: LockReason): Promise<void> {
@@ -2249,6 +2340,7 @@ class SyncEngine {
           labels: (mut.payload.labels as string[]) ?? [],
           assignees: (mut.payload.assignees as string[]) ?? [],
           milestone: (mut.payload.milestone as number | null) ?? null,
+          type: (mut.payload.type as string | null | undefined) ?? undefined,
         });
         const mapped = mapRawIssue(raw, repo.fullName, existingLocal);
         mapped.ackedAt = Date.now();
@@ -2348,8 +2440,9 @@ class SyncEngine {
       case 'update_issue': {
         const issueNumber = Number(mut.payload.issueNumber);
         if (issueNumber <= 0) throw new Error('Waiting for issue creation to complete');
-        const { issueNumber: _ignored, ...patch } = mut.payload;
+        const { issueNumber: _ignored, typeColor: _ignoredColor, ...patch } = mut.payload;
         void _ignored;
+        void _ignoredColor;
         const raw = await githubApi.updateIssue(owner, name, issueNumber, token, patch);
         const existing = await db.issues.get(mut.entityKey);
         const mapped = mapRawIssue(raw, repo.fullName, existing);
@@ -2361,6 +2454,30 @@ class SyncEngine {
           .filter((m) => m.id !== mut.id)
           .toArray();
         await db.issues.put(overlayPendingMutations(mapped, newerMuts));
+        break;
+      }
+
+      case 'update_issue_fields': {
+        const issueNumber = Number(mut.payload.issueNumber);
+        if (issueNumber <= 0) throw new Error('Waiting for issue creation to complete');
+        const fieldVals = (mut.payload.issueFieldValues as IssueFieldValueEntry[] | undefined) ?? [];
+        const entries = fieldVals
+          .filter(
+            (v) =>
+              v.value !== null &&
+              v.value !== '' &&
+              !(Array.isArray(v.value) && v.value.length === 0)
+          )
+          .map((v) => ({
+            field_id: v.fieldId,
+            value: v.value as string | number | string[],
+          }));
+        await githubApi.setIssueFieldValues(owner, name, issueNumber, token, entries);
+        await db.issues.update(mut.entityKey, {
+          issueFieldsLoadedAt: new Date().toISOString(),
+          ackedAt: Date.now(),
+          syncStatus: 'synced',
+        });
         break;
       }
 
@@ -3167,11 +3284,18 @@ class SyncEngine {
         }
       }
 
+      // Conditionally poll native GitHub Issue Field values (0-cost ETag 304; skips if owner has no fields)
+      const fieldsChanged = await this.syncIssueFieldValues(issueId, {
+        force: options.force,
+        signal: options.signal,
+      });
+
       const changed =
         issueChangedCount > 0 ||
         newCommentIds.length > 0 ||
         updatedCommentIds.length > 0 ||
-        newTimelineCount > 0;
+        newTimelineCount > 0 ||
+        fieldsChanged;
       if (changed) {
         const allCommentIds = Array.from(new Set([...newCommentIds, ...updatedCommentIds]));
         this.emitRemoteUpdate([issueId], allCommentIds);
@@ -3477,10 +3601,157 @@ class SyncEngine {
           });
         }
       );
+
+      // Quietly refresh native GitHub Issue Types & Issue Fields for the repo's owner (5m TTL)
+      const isViewerPersonal =
+        settings.viewer?.login && repo.owner.toLowerCase() === settings.viewer.login.toLowerCase();
+      void this.syncOwnerIssueTypesAndFields(
+        repo.owner,
+        isViewerPersonal ? 'User' : 'Organization',
+        false
+      );
     } catch {
       // Non-fatal
     } finally {
       this.metadataPollInFlight.delete(fullName);
+    }
+  }
+
+  /** Sync native GitHub Issue Types & Issue Fields definitions for an Org or personal User (5m TTL) */
+  async syncOwnerIssueTypesAndFields(
+    ownerLogin: string,
+    ownerType: 'Organization' | 'User',
+    force = false
+  ): Promise<void> {
+    const key = ownerLogin.toLowerCase();
+    const lastSync = this.ownerSchemaSyncedAt.get(key) ?? 0;
+    if (!force && Date.now() - lastSync < 5 * 60_000) return;
+
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) return;
+
+    this.ownerSchemaSyncedAt.set(key, Date.now());
+    try {
+      const actorId = settings.viewer?.id ?? null;
+      const [types, fieldsRes] = await Promise.all([
+        ownerType === 'Organization'
+          ? githubApi.listOrgIssueTypes(ownerLogin, token)
+          : Promise.resolve([]),
+        ownerType === 'Organization'
+          ? githubApi.listOrgIssueFields(ownerLogin, token)
+          : githubApi.listUserIssueFields(ownerLogin, token),
+      ]);
+
+      await db.transaction('rw', [db.issueTypes, db.issueFields, db.settings], async () => {
+        const cur = await db.settings.get('singleton');
+        if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
+
+        if (ownerType === 'Organization' && types.length > 0) {
+          const freshIds = new Set(types.map((t) => t.id));
+          const existing = await db.issueTypes
+            .filter((t) => t.ownerLogin.toLowerCase() === key)
+            .toArray();
+          for (const old of existing) {
+            if (!freshIds.has(old.id)) await db.issueTypes.delete(old.id);
+          }
+          await db.issueTypes.bulkPut(types);
+        }
+
+        if (!fieldsRes.forbidden && fieldsRes.fields.length > 0) {
+          const freshIds = new Set(fieldsRes.fields.map((f) => f.id));
+          const existing = await db.issueFields
+            .filter((f) => f.ownerLogin.toLowerCase() === key)
+            .toArray();
+          for (const old of existing) {
+            if (!freshIds.has(old.id)) await db.issueFields.delete(old.id);
+          }
+          await db.issueFields.bulkPut(fieldsRes.fields);
+        }
+      });
+    } catch {
+      // Graceful degradation if Issue Types / Issue Fields aren't enabled yet
+    }
+  }
+
+  /** Conditionally fetch native GitHub Issue Field values for a single issue (0-cost ETag 304) */
+  async syncIssueFieldValues(
+    issueId: string,
+    options: { force?: boolean; signal?: AbortSignal } = {}
+  ): Promise<boolean> {
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return false;
+    }
+    const issue = await db.issues.get(issueId);
+    if (!issue || issue.number <= 0) return false;
+    const repo = await db.repos.get(issue.repoFullName);
+    if (!repo || repo.isDemo) return false;
+
+    const ownerFieldsCount = await db.issueFields
+      .filter((f) => f.ownerLogin.toLowerCase() === repo.owner.toLowerCase())
+      .count();
+    if (ownerFieldsCount === 0) return false;
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) return false;
+
+    try {
+      const actorId = settings.viewer?.id ?? null;
+      const fieldsUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues/${issue.number}/issue-field-values`;
+      const cacheKey = makeHttpCacheKey(actorId, fieldsUrl);
+      const cached = options.force ? undefined : await db.httpCache.get(cacheKey);
+
+      const res = await githubApi.getIssueFieldValuesConditional(
+        repo.owner,
+        repo.name,
+        issue.number,
+        token,
+        { etag: cached?.etag, signal: options.signal }
+      );
+      const now = Date.now();
+      if (res.notModified) {
+        if (cached) await db.httpCache.update(cacheKey, { checkedAt: now });
+        return false;
+      }
+
+      let changed = false;
+      await db.transaction('rw', [db.issues, db.mutations, db.httpCache, db.settings], async () => {
+        const cur = await db.settings.get('singleton');
+        if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
+        const pendingFieldMut = await db.mutations
+          .where('entityKey')
+          .equals(issueId)
+          .filter(
+            (m) =>
+              m.op === 'update_issue_fields' && (m.status === 'pending' || m.status === 'syncing')
+          )
+          .first();
+        if (pendingFieldMut) return;
+
+        const latest = await db.issues.get(issueId);
+        if (!latest) return;
+        if (JSON.stringify(latest.issueFieldValues ?? []) !== JSON.stringify(res.values)) {
+          changed = true;
+        }
+        await db.issues.update(issueId, {
+          issueFieldValues: res.values,
+          issueFieldsLoadedAt: new Date().toISOString(),
+        });
+        await db.httpCache.put({
+          key: cacheKey,
+          scope: 'issue_fields',
+          repoFullName: repo.fullName,
+          url: fieldsUrl,
+          etag: res.etag,
+          checkedAt: now,
+          changedAt: now,
+        });
+      });
+      return changed;
+    } catch {
+      return false;
     }
   }
 
@@ -3955,6 +4226,7 @@ class SyncEngine {
       if ((issue.subIssuesSummary?.total ?? 0) > 0) {
         void this.prefetchSubIssues(issueId, force);
       }
+      void this.syncIssueFieldValues(issueId, { force });
     } catch {
       // Silent prefetch failure — user still sees cached content
     } finally {

@@ -4,21 +4,21 @@ import { syncEngine } from '../services/syncEngine';
 import type {
   DisplayOptions,
   GitHubIssue,
+  GitHubIssueFieldDef,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
-  PriorityLevel,
-  WorkflowStatus,
+  IssueNativeState,
 } from '../types/github';
 import { parseTaskStats } from '../utils/markdown';
 import {
-  getDisplayLabels,
+  getIssueNativeState,
   getIssuePriority,
-  getIssueWorkflowStatus,
+  githubColorToHex,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
+  parsePriorityName,
   PRIORITY_META,
-  PRIORITY_ORDER,
-  WORKFLOW_STATUS_META,
-  WORKFLOW_STATUS_ORDER,
 } from '../utils/priority';
 import { formatRelativeDate } from '../utils/time';
 import {
@@ -53,6 +53,7 @@ interface IssueRowProps {
   project?: GitHubProject;
   onOpenProject?: (projectId: string) => void;
   projectStatusControl?: ProjectStatusControl;
+  priorityField?: GitHubIssueFieldDef;
   isSubIssue?: boolean;
   isLastSubIssue?: boolean;
   isContextParent?: boolean;
@@ -77,6 +78,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
     project,
     onOpenProject,
     projectStatusControl,
+    priorityField,
     isSubIssue = false,
     isLastSubIssue = true,
     isContextParent = false,
@@ -92,9 +94,9 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
     const [statusMenuOpen, setStatusMenuOpen] = useState(false);
     const [priorityMenuOpen, setPriorityMenuOpen] = useState(false);
 
-    const priority = getIssuePriority(issue.labels);
-    const status = getIssueWorkflowStatus(issue);
-    const visibleLabels = getDisplayLabels(issue.labels);
+    const priority = getIssuePriority(issue);
+    const nativeState = getIssueNativeState(issue);
+    const visibleLabels = issue.labels;
     const milestone = issue.milestoneNumber
       ? milestoneMap.get(`${issue.repoFullName}::m::${issue.milestoneNumber}`)
       : undefined;
@@ -110,16 +112,17 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
       void syncEngine.prefetchIssueDetails(issue.id);
     };
 
-    const handleStatusChange = (nextStatus: WorkflowStatus, e: React.MouseEvent) => {
+    const handleStateChange = (nextState: IssueNativeState, e: React.MouseEvent) => {
       e.stopPropagation();
       setStatusMenuOpen(false);
-      void syncEngine.updateIssueLocal(issue.id, { workflowStatus: nextStatus });
+      void syncEngine.updateIssueLocal(issue.id, { nativeState: nextState });
     };
 
-    const handlePriorityChange = (nextPriority: PriorityLevel, e: React.MouseEvent) => {
+    const handlePriorityOptionChange = (optionName: string | null, e: React.MouseEvent) => {
       e.stopPropagation();
       setPriorityMenuOpen(false);
-      void syncEngine.updateIssueLocal(issue.id, { priority: nextPriority });
+      if (!priorityField) return;
+      void syncEngine.updateIssueFieldLocal(issue.id, priorityField, optionName);
     };
 
     return (
@@ -175,36 +178,47 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
         {/* Sub-issue curved tree branch connector */}
         {isSubIssue && <SubIssueBranchLine isLast={isLastSubIssue} />}
 
-        {/* Priority Icon + Quick Picker */}
-        {display.showPriority && (
+        {/* Native Priority Issue Field Icon + Quick Picker (shown when org defines Priority or issue has a Priority value) */}
+        {display.showPriority && (priority > 0 || priorityField) && (
           <div className="relative shrink-0">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                if (!priorityField) return;
                 setStatusMenuOpen(false);
                 setPriorityMenuOpen((v) => !v);
               }}
               title={`Priority: ${PRIORITY_META[priority].label}`}
-              className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
+              className={`w-5 h-5 flex items-center justify-center rounded ${
+                priorityField ? 'hover:bg-[var(--bg-active)] cursor-pointer' : 'cursor-default'
+              }`}
             >
               <PriorityIcon priority={priority} size={14} />
             </button>
-            {priorityMenuOpen && (
+            {priorityMenuOpen && priorityField && (
               <div
                 onClick={(e) => e.stopPropagation()}
                 onMouseLeave={() => setPriorityMenuOpen(false)}
-                className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[168px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
+                className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[176px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
               >
-                {PRIORITY_ORDER.map((p) => (
+                <button
+                  type="button"
+                  onClick={(e) => handlePriorityOptionChange(null, e)}
+                  className="w-full flex items-center gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <PriorityIcon priority={0} size={13} />
+                  <span>No priority</span>
+                </button>
+                {(priorityField.options ?? []).map((opt) => (
                   <button
-                    key={p}
+                    key={opt.id}
                     type="button"
-                    onClick={(e) => handlePriorityChange(p, e)}
+                    onClick={(e) => handlePriorityOptionChange(opt.name, e)}
                     className="w-full flex items-center gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <PriorityIcon priority={p} size={13} />
-                    <span>{PRIORITY_META[p].label}</span>
+                    <PriorityIcon priority={parsePriorityName(opt.name)} size={13} />
+                    <span className="truncate">{opt.name}</span>
                   </button>
                 ))}
               </div>
@@ -223,7 +237,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
           </span>
         )}
 
-        {/* Status Icon + Quick Picker */}
+        {/* State Icon + Quick Picker */}
         <div className="relative shrink-0">
           <button
             type="button"
@@ -235,11 +249,15 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
             title={
               projectStatusControl
                 ? `Project status: ${projectStatusControl.label}`
-                : `Status: ${WORKFLOW_STATUS_META[status].label}`
+                : `State: ${NATIVE_STATE_META[nativeState].label}`
             }
             className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
           >
-            {projectStatusControl ? projectStatusControl.icon : <StatusIcon status={status} size={14} />}
+            {projectStatusControl ? (
+              projectStatusControl.icon
+            ) : (
+              <StatusIcon status={NATIVE_STATE_META[nativeState].iconKind} size={14} />
+            )}
           </button>
           {statusMenuOpen && (
             <div
@@ -268,15 +286,20 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                       )}
                     </button>
                   ))
-                : WORKFLOW_STATUS_ORDER.map((s) => (
+                : NATIVE_STATE_ORDER.map((s) => (
                     <button
                       key={s}
                       type="button"
-                      onClick={(e) => handleStatusChange(s, e)}
-                      className="w-full flex items-center gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      onClick={(e) => handleStateChange(s, e)}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
-                      <StatusIcon status={s} size={13} />
-                      <span>{WORKFLOW_STATUS_META[s].label}</span>
+                      <span className="flex items-center gap-2">
+                        <StatusIcon status={NATIVE_STATE_META[s].iconKind} size={13} />
+                        <span>{NATIVE_STATE_META[s].label}</span>
+                      </span>
+                      {nativeState === s && (
+                        <Check className="w-3 h-3 text-[var(--accent-fg)] shrink-0" />
+                      )}
                     </button>
                   ))}
             </div>
@@ -328,6 +351,20 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
               <span>
                 {tasks.completed}/{tasks.total}
               </span>
+            </span>
+          )}
+
+          {/* Native GitHub Issue Type pill */}
+          {display.showType && issue.issueType && (
+            <span
+              title={`Type: ${issue.issueType.name}`}
+              className="hidden sm:inline-flex items-center gap-1.5 h-[23px] px-2.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[11.5px] font-medium text-[var(--text-secondary)] max-w-[120px]"
+            >
+              <span
+                className="w-[6.5px] h-[6.5px] rounded-full shrink-0"
+                style={{ backgroundColor: githubColorToHex(issue.issueType.color) }}
+              />
+              <span className="truncate">{issue.issueType.name}</span>
             </span>
           )}
 

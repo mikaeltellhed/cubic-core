@@ -2,10 +2,14 @@ import type {
   GitHubAccountOwner,
   GitHubComment,
   GitHubIssue,
+  GitHubIssueFieldDef,
+  GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
   GitHubTimelineEvent,
   GitHubUser,
+  IssueFieldDataType,
+  IssueFieldValueEntry,
   IssueState,
   IssueStateReason,
   LockReason,
@@ -96,6 +100,7 @@ async function ghRequest<T>(
     etag?: string;
     lastModified?: string;
     accept?: string;
+    apiVersion?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
   } = {}
@@ -108,7 +113,7 @@ async function ghRequest<T>(
   const isMutation = method !== 'GET' && method !== 'HEAD';
   const headers: Record<string, string> = {
     Accept: options.accept ?? 'application/vnd.github+json',
-    'X-GitHub-Api-Version': '2022-11-28',
+    'X-GitHub-Api-Version': options.apiVersion ?? '2022-11-28',
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
@@ -321,6 +326,18 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
       ? raw.labels.map((l: any) => (typeof l === 'string' ? l : l.name))
       : [],
     milestoneNumber: raw.milestone ? raw.milestone.number : null,
+    issueType:
+      raw.type && typeof raw.type === 'object' && raw.type.name
+        ? {
+            id: typeof raw.type.id === 'number' ? raw.type.id : undefined,
+            name: String(raw.type.name),
+            color: raw.type.color ? String(raw.type.color) : undefined,
+          }
+        : 'type' in raw
+          ? null
+          : existing?.issueType ?? null,
+    issueFieldValues: existing?.issueFieldValues,
+    issueFieldsLoadedAt: existing?.issueFieldsLoadedAt,
     parentIssueKey,
     parentIssueNumber,
     subIssuesSummary,
@@ -753,6 +770,7 @@ export const githubApi = {
       labels?: string[];
       assignees?: string[];
       milestone?: number | null;
+      type?: string | null;
     }
   ): Promise<Record<string, unknown>> {
     const body: Record<string, unknown> = {
@@ -762,6 +780,7 @@ export const githubApi = {
     if (payload.labels?.length) body.labels = payload.labels;
     if (payload.assignees?.length) body.assignees = payload.assignees;
     if (payload.milestone) body.milestone = payload.milestone;
+    if (payload.type) body.type = payload.type;
     const { data } = await ghRequest<Record<string, unknown>>(`/repos/${owner}/${repo}/issues`, token, {
       method: 'POST',
       body,
@@ -783,6 +802,7 @@ export const githubApi = {
       labels?: string[];
       assignees?: string[];
       milestone?: number | null;
+      type?: string | null;
     }
   ): Promise<Record<string, unknown>> {
     const { data } = await ghRequest<Record<string, unknown>>(
@@ -1405,5 +1425,194 @@ export const githubApi = {
       method: 'DELETE',
       body: { sub_issue_id: subIssueId },
     });
+  },
+
+  /** Native GitHub Issue Types for an organization (works with existing Issues read permission) */
+  async listOrgIssueTypes(org: string, token: string): Promise<GitHubIssueType[]> {
+    try {
+      const { data } = await ghRequest<Record<string, unknown>[]>(
+        `/orgs/${encodeURIComponent(org)}/issue-types`,
+        token
+      );
+      return (data ?? [])
+        .filter((t) => Boolean(t && t.name) && t.is_enabled !== false)
+        .map((t) => ({
+          id: `${org.toLowerCase()}::${String(t.name).toLowerCase()}`,
+          githubId: typeof t.id === 'number' ? t.id : undefined,
+          nodeId: typeof t.node_id === 'string' ? t.node_id : undefined,
+          ownerLogin: org,
+          name: String(t.name),
+          description: t.description ? String(t.description) : undefined,
+          color: t.color ? String(t.color) : undefined,
+          isEnabled: t.is_enabled !== false,
+        }));
+    } catch {
+      return [];
+    }
+  },
+
+  /** Native GitHub Issue Fields definitions for an organization (2026-03-10 API) */
+  async listOrgIssueFields(
+    org: string,
+    token: string
+  ): Promise<{ fields: GitHubIssueFieldDef[]; forbidden: boolean }> {
+    try {
+      const { data } = await ghRequest<Record<string, unknown>[]>(
+        `/orgs/${encodeURIComponent(org)}/issue-fields`,
+        token,
+        { apiVersion: '2026-03-10' }
+      );
+      const fields: GitHubIssueFieldDef[] = (data ?? [])
+        .filter((f) => Boolean(f && typeof f.id === 'number' && f.name))
+        .map((f) => ({
+          id: `${org.toLowerCase()}::${Number(f.id)}`,
+          fieldId: Number(f.id),
+          nodeId: typeof f.node_id === 'string' ? f.node_id : undefined,
+          ownerLogin: org,
+          ownerType: 'Organization' as const,
+          name: String(f.name),
+          description: f.description ? String(f.description) : undefined,
+          dataType: String(f.data_type ?? 'text') as IssueFieldDataType,
+          options: Array.isArray(f.options)
+            ? (f.options as Record<string, unknown>[])
+                .filter((o) => Boolean(o && o.name))
+                .map((o) => ({
+                  id: Number(o.id ?? 0),
+                  name: String(o.name),
+                  description: o.description ? String(o.description) : undefined,
+                  color: o.color ? String(o.color) : undefined,
+                  priority: typeof o.priority === 'number' ? o.priority : undefined,
+                }))
+                .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+            : undefined,
+        }));
+      return { fields, forbidden: false };
+    } catch (err) {
+      if (err instanceof GitHubApiError && (err.status === 403 || err.status === 401)) {
+        return { fields: [], forbidden: true };
+      }
+      return { fields: [], forbidden: false };
+    }
+  },
+
+  /** Native GitHub Issue Fields definitions for the authenticated user account */
+  async listUserIssueFields(
+    ownerLogin: string,
+    token: string
+  ): Promise<{ fields: GitHubIssueFieldDef[]; forbidden: boolean }> {
+    try {
+      const { data } = await ghRequest<Record<string, unknown>[]>(`/user/issue-fields`, token, {
+        apiVersion: '2026-03-10',
+      });
+      const fields: GitHubIssueFieldDef[] = (data ?? [])
+        .filter((f) => Boolean(f && typeof f.id === 'number' && f.name))
+        .map((f) => ({
+          id: `${ownerLogin.toLowerCase()}::${Number(f.id)}`,
+          fieldId: Number(f.id),
+          nodeId: typeof f.node_id === 'string' ? f.node_id : undefined,
+          ownerLogin,
+          ownerType: 'User' as const,
+          name: String(f.name),
+          description: f.description ? String(f.description) : undefined,
+          dataType: String(f.data_type ?? 'text') as IssueFieldDataType,
+          options: Array.isArray(f.options)
+            ? (f.options as Record<string, unknown>[])
+                .filter((o) => Boolean(o && o.name))
+                .map((o) => ({
+                  id: Number(o.id ?? 0),
+                  name: String(o.name),
+                  description: o.description ? String(o.description) : undefined,
+                  color: o.color ? String(o.color) : undefined,
+                  priority: typeof o.priority === 'number' ? o.priority : undefined,
+                }))
+                .sort((a, b) => (a.priority ?? 999) - (b.priority ?? 999))
+            : undefined,
+        }));
+      return { fields, forbidden: false };
+    } catch (err) {
+      if (err instanceof GitHubApiError && (err.status === 403 || err.status === 401)) {
+        return { fields: [], forbidden: true };
+      }
+      return { fields: [], forbidden: false };
+    }
+  },
+
+  /** Fetch native Issue Field values for a single issue (conditional ETag, 0-cost 304) */
+  async getIssueFieldValuesConditional(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { etag?: string; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    values: IssueFieldValueEntry[];
+    notModified: boolean;
+    etag?: string;
+    startedAt: number;
+  }> {
+    const url = `${API_BASE}/repos/${owner}/${repo}/issues/${number}/issue-field-values`;
+    const res = await ghRequest<Record<string, unknown>[]>(url, token, {
+      etag: options.etag,
+      signal: options.signal,
+      apiVersion: '2026-03-10',
+    });
+    if (res.notModified) {
+      return { url, values: [], notModified: true, etag: res.etag, startedAt: res.startedAt };
+    }
+    const values: IssueFieldValueEntry[] = (res.data ?? [])
+      .filter((v) => Boolean(v && typeof v.issue_field_id === 'number'))
+      .map((v) => {
+        const dt = String(v.data_type ?? 'text') as IssueFieldDataType;
+        const singleOpt = v.single_select_option as
+          | { id?: number; name?: string; color?: string }
+          | undefined;
+        const multiOpts = Array.isArray(v.multi_select_options)
+          ? (v.multi_select_options as { id?: number; name?: string; color?: string }[])
+          : undefined;
+        let normalizedVal: string | number | string[] | null = null;
+        if (dt === 'single_select') {
+          normalizedVal = singleOpt?.name ?? (v.value != null ? String(v.value) : null);
+        } else if (dt === 'multi_select') {
+          normalizedVal = multiOpts
+            ? multiOpts.map((o) => String(o.name ?? '')).filter(Boolean)
+            : Array.isArray(v.value)
+              ? (v.value as unknown[]).map(String)
+              : [];
+        } else if (dt === 'number') {
+          normalizedVal = typeof v.value === 'number' ? v.value : v.value != null ? Number(v.value) : null;
+        } else {
+          normalizedVal = v.value != null ? String(v.value) : null;
+        }
+        return {
+          fieldId: Number(v.issue_field_id),
+          fieldName: String(v.issue_field_name ?? ''),
+          dataType: dt,
+          value: normalizedVal,
+          optionId: singleOpt?.id,
+          optionColor: singleOpt?.color,
+        };
+      });
+    return { url, values, notModified: false, etag: res.etag, startedAt: res.startedAt };
+  },
+
+  /** Replace all native Issue Field values on a single issue (2026-03-10 API) */
+  async setIssueFieldValues(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    entries: { field_id: number; value: string | number | string[] }[]
+  ): Promise<Record<string, unknown>[]> {
+    const { data } = await ghRequest<Record<string, unknown>[]>(
+      `/repos/${owner}/${repo}/issues/${number}/issue-field-values`,
+      token,
+      {
+        method: 'POST',
+        apiVersion: '2026-03-10',
+        body: { issue_field_values: entries },
+      }
+    );
+    return data ?? [];
   },
 };

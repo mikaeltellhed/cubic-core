@@ -1,14 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { CheckSquare, Diamond, MessageSquare, Plus } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
-import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, WorkflowStatus } from '../types/github';
+import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, IssueNativeState } from '../types/github';
 import { parseTaskStats } from '../utils/markdown';
 import {
-  BOARD_STATUS_ORDER,
-  getDisplayLabels,
+  getIssueNativeState,
   getIssuePriority,
-  getIssueWorkflowStatus,
-  WORKFLOW_STATUS_META,
+  githubColorToHex,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
 } from '../utils/priority';
 import { getEffectiveSubIssueCounts } from '../utils/subIssues';
 import { AvatarStack, PriorityIcon, StatusIcon, SubIssueProgressPill } from './Icons';
@@ -19,7 +19,7 @@ interface BoardViewProps {
   labelColorMap: Map<string, GitHubLabel>;
   milestoneMap: Map<string, GitHubMilestone>;
   onOpenIssue: (issueId: string) => void;
-  onCreateInStatus: (status: WorkflowStatus) => void;
+  onCreateInStatus: (state: IssueNativeState) => void;
 }
 
 export const BoardView: React.FC<BoardViewProps> = ({
@@ -31,7 +31,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   onCreateInStatus,
 }) => {
   const [draggedIssueId, setDraggedIssueId] = useState<string | null>(null);
-  const [dragOverCol, setDragOverCol] = useState<WorkflowStatus | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<IssueNativeState | null>(null);
 
   const childrenByParent = useMemo(() => {
     const map = new Map<string, GitHubIssue[]>();
@@ -45,23 +45,20 @@ export const BoardView: React.FC<BoardViewProps> = ({
     return map;
   }, [issues]);
 
-  const columns = display.showClosed
-    ? BOARD_STATUS_ORDER
-    : BOARD_STATUS_ORDER.filter((s) => s !== 'done' && s !== 'canceled');
+  const columns: IssueNativeState[] = NATIVE_STATE_ORDER;
 
-  const grouped = new Map<WorkflowStatus, GitHubIssue[]>();
+  const grouped = new Map<IssueNativeState, GitHubIssue[]>();
   for (const col of columns) grouped.set(col, []);
 
   for (const issue of issues) {
-    let status = getIssueWorkflowStatus(issue);
-    if (status === 'triage') status = 'backlog';
-    const list = grouped.get(status);
+    const state = getIssueNativeState(issue);
+    const list = grouped.get(state);
     if (list) list.push(issue);
   }
 
-  const handleDrop = (targetStatus: WorkflowStatus) => {
+  const handleDrop = (targetState: IssueNativeState) => {
     if (draggedIssueId) {
-      void syncEngine.updateIssueLocal(draggedIssueId, { workflowStatus: targetStatus });
+      void syncEngine.updateIssueLocal(draggedIssueId, { nativeState: targetState });
     }
     setDraggedIssueId(null);
     setDragOverCol(null);
@@ -91,16 +88,16 @@ export const BoardView: React.FC<BoardViewProps> = ({
             {/* Column Header */}
             <div className="h-[38px] px-2.5 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
-                <StatusIcon status={col} size={14} />
+                <StatusIcon status={NATIVE_STATE_META[col].iconKind} size={14} />
                 <span className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                  {WORKFLOW_STATUS_META[col].label}
+                  {NATIVE_STATE_META[col].label}
                 </span>
                 <span className="text-[12px] text-[var(--text-muted)] tabular-nums">{colIssues.length}</span>
               </div>
               <button
                 type="button"
                 onClick={() => onCreateInStatus(col)}
-                title={`New ${WORKFLOW_STATUS_META[col].label} issue`}
+                title={`New ${NATIVE_STATE_META[col].label} issue`}
                 className="w-6 h-6 flex items-center justify-center rounded hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -110,8 +107,8 @@ export const BoardView: React.FC<BoardViewProps> = ({
             {/* Cards */}
             <div className="flex-1 overflow-y-auto px-2 pb-2 space-y-2">
               {colIssues.map((issue) => {
-                const priority = getIssuePriority(issue.labels);
-                const visibleLabels = getDisplayLabels(issue.labels);
+                const priority = getIssuePriority(issue);
+                const visibleLabels = issue.labels;
                 const milestone = issue.milestoneNumber
                   ? milestoneMap.get(`${issue.repoFullName}::m::${issue.milestoneNumber}`)
                   : undefined;
@@ -144,9 +141,19 @@ export const BoardView: React.FC<BoardViewProps> = ({
                     </div>
 
                     <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
-                      {display.showPriority && (
+                      {display.showPriority && priority > 0 && (
                         <span className="w-[21px] h-[21px] rounded-[5px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center">
                           <PriorityIcon priority={priority} size={12} />
+                        </span>
+                      )}
+
+                      {display.showType && issue.issueType && (
+                        <span className="inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-secondary)]">
+                          <span
+                            className="w-[5.5px] h-[5.5px] rounded-full"
+                            style={{ backgroundColor: githubColorToHex(issue.issueType.color) }}
+                          />
+                          <span>{issue.issueType.name}</span>
                         </span>
                       )}
 

@@ -1,22 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Diamond, FolderGit2, Tag, UserCircle2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Diamond, FolderGit2, Shapes, Tag, UserCircle2, X } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine } from '../services/syncEngine';
 import type {
+  GitHubIssueFieldDef,
+  GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
   GitHubProject,
   GitHubUser,
-  PriorityLevel,
+  IssueFieldValueEntry,
+  IssueNativeState,
   RepoRecord,
-  WorkflowStatus,
 } from '../types/github';
 import {
-  getDisplayLabels,
-  PRIORITY_META,
-  PRIORITY_ORDER,
-  WORKFLOW_STATUS_META,
-  WORKFLOW_STATUS_ORDER,
+  githubColorToHex,
+  NATIVE_STATE_META,
+  NATIVE_STATE_ORDER,
+  parsePriorityName,
 } from '../utils/priority';
 import { AnchoredPopover } from './AnchoredPopover';
 import { PriorityIcon, ProjectCubeIcon, StatusIcon, UserAvatar } from './Icons';
@@ -28,13 +29,15 @@ interface CreateIssueModalProps {
   onClose: () => void;
   repos: RepoRecord[];
   defaultRepo: string;
-  defaultStatus?: WorkflowStatus;
+  defaultState?: IssueNativeState;
   defaultMilestoneNumber?: number | null;
   defaultProjectId?: string | null;
   defaultProjectStatusOptionId?: string | null;
   defaultProjectStatusValue?: string | null;
   labels: GitHubLabel[];
   milestones: GitHubMilestone[];
+  issueTypes?: GitHubIssueType[];
+  issueFields?: GitHubIssueFieldDef[];
   projects?: GitHubProject[];
   collaborators: GitHubUser[];
   onCreated?: (issueId: string) => void;
@@ -45,13 +48,15 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   onClose,
   repos,
   defaultRepo,
-  defaultStatus = 'todo',
+  defaultState = 'open',
   defaultMilestoneNumber = null,
   defaultProjectId = null,
   defaultProjectStatusOptionId = null,
   defaultProjectStatusValue = null,
   labels,
   milestones,
+  issueTypes = [],
+  issueFields = [],
   projects = [],
   collaborators,
   onCreated,
@@ -59,8 +64,9 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   const [repoFullName, setRepoFullName] = useState(defaultRepo);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [status, setStatus] = useState<WorkflowStatus>(defaultStatus);
-  const [priority, setPriority] = useState<PriorityLevel>(0);
+  const [nativeState, setNativeState] = useState<IssueNativeState>(defaultState);
+  const [issueTypeName, setIssueTypeName] = useState<string>('');
+  const [priorityOptionName, setPriorityOptionName] = useState<string>('');
   const [selectedLabels, setSelectedLabels] = useState<string[]>([]);
   const [selectedAssignees, setSelectedAssignees] = useState<string[]>([]);
   const [milestoneNumber, setMilestoneNumber] = useState<number | null>(defaultMilestoneNumber);
@@ -73,7 +79,7 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setRepoFullName(defaultRepo || repos[0]?.fullName || '');
-    setStatus(defaultStatus);
+    setNativeState(defaultState);
     setMilestoneNumber(defaultMilestoneNumber);
     setProjectId(defaultProjectId);
     void db.drafts.get('new-issue').then((draft) => {
@@ -82,12 +88,12 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
         setBody(draft.body ?? '');
         if (draft.labels) setSelectedLabels(draft.labels);
         if (draft.assignees) setSelectedAssignees(draft.assignees);
-        if (draft.priority !== undefined) setPriority(draft.priority);
+        if (draft.issueType) setIssueTypeName(draft.issueType);
         if (!defaultProjectId && draft.projectId) setProjectId(draft.projectId);
       }
     });
     setTimeout(() => titleRef.current?.focus(), 20);
-  }, [open, defaultRepo, defaultStatus, defaultMilestoneNumber, defaultProjectId, repos]);
+  }, [open, defaultRepo, defaultState, defaultMilestoneNumber, defaultProjectId, repos]);
 
   // Persist draft in IndexedDB as user types
   useEffect(() => {
@@ -101,18 +107,33 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
           labels: selectedLabels,
           assignees: selectedAssignees,
           projectId,
-          priority,
-          status,
+          issueType: issueTypeName || null,
+          nativeState,
           updatedAt: new Date().toISOString(),
         });
       }
     }, 300);
     return () => clearTimeout(t);
-  }, [open, title, body, selectedLabels, selectedAssignees, projectId, priority, status]);
+  }, [open, title, body, selectedLabels, selectedAssignees, projectId, issueTypeName, nativeState]);
 
-  const repoLabels = labels.filter(
-    (l) => l.repoFullName === repoFullName && getDisplayLabels([l.name]).length > 0
+  const ownerLogin = repoFullName.split('/')[0]?.toLowerCase() ?? '';
+  const ownerIssueTypes = useMemo(
+    () => issueTypes.filter((t) => t.ownerLogin.toLowerCase() === ownerLogin && t.isEnabled !== false),
+    [issueTypes, ownerLogin]
   );
+  const ownerPriorityField = useMemo(
+    () =>
+      issueFields.find(
+        (f) =>
+          f.ownerLogin.toLowerCase() === ownerLogin &&
+          f.dataType === 'single_select' &&
+          f.name.toLowerCase() === 'priority' &&
+          (f.options?.length ?? 0) > 0
+      ),
+    [issueFields, ownerLogin]
+  );
+
+  const repoLabels = labels.filter((l) => l.repoFullName === repoFullName);
   const repoMilestones = milestones.filter((m) => m.repoFullName === repoFullName && m.state === 'open');
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -120,6 +141,23 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
     if (!title.trim() || !repoFullName) return;
 
     const assigneeObjs = collaborators.filter((c) => selectedAssignees.includes(c.login));
+    const matchedType = issueTypeName
+      ? ownerIssueTypes.find((t) => t.name === issueTypeName)
+      : undefined;
+
+    const issueFieldValues: IssueFieldValueEntry[] = [];
+    if (ownerPriorityField && priorityOptionName) {
+      const opt = ownerPriorityField.options?.find((o) => o.name === priorityOptionName);
+      issueFieldValues.push({
+        fieldId: ownerPriorityField.fieldId,
+        fieldName: ownerPriorityField.name,
+        dataType: ownerPriorityField.dataType,
+        value: opt?.name ?? priorityOptionName,
+        optionId: opt?.id,
+        optionColor: opt?.color,
+      });
+    }
+
     const created = await syncEngine.createIssueLocal({
       repoFullName,
       title: title.trim(),
@@ -127,8 +165,11 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
       labels: selectedLabels,
       assignees: assigneeObjs,
       milestoneNumber,
-      priority,
-      status,
+      nativeState,
+      issueType: issueTypeName
+        ? { id: matchedType?.githubId, name: matchedType?.name ?? issueTypeName, color: matchedType?.color }
+        : null,
+      issueFieldValues: issueFieldValues.length > 0 ? issueFieldValues : undefined,
       projectId,
       projectStatusOptionId:
         projectId && projectId === defaultProjectId ? defaultProjectStatusOptionId : null,
@@ -143,7 +184,8 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
     setSelectedAssignees([]);
     setMilestoneNumber(null);
     setProjectId(defaultProjectId);
-    setPriority(0);
+    setIssueTypeName('');
+    setPriorityOptionName('');
 
     if (!createMore) {
       onClose();
@@ -216,38 +258,77 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
           />
         </div>
 
-        {/* Capsule Property Pills Row (Screenshot 3 style: borderless chevrons, rounded-full) */}
+        {/* Capsule Property Pills Row */}
         <div className="px-5 pb-4 flex items-center flex-wrap gap-1.5">
           <SelectMenu
-            ariaLabel="Status"
-            searchPlaceholder="Change status…"
-            showChevron={false}
-            variant="pill"
-            menuWidth={195}
-            value={status}
-            onChange={(next) => setStatus(next)}
-            options={WORKFLOW_STATUS_ORDER.map((s) => ({
-              value: s,
-              label: WORKFLOW_STATUS_META[s].label,
-              icon: <StatusIcon status={s} size={13} />,
-            }))}
-          />
-
-          <SelectMenu
-            ariaLabel="Priority"
-            searchPlaceholder="Set priority…"
+            ariaLabel="State"
+            searchPlaceholder="Change state…"
             showChevron={false}
             variant="pill"
             menuWidth={185}
-            value={String(priority)}
-            onChange={(next) => setPriority(Number(next) as PriorityLevel)}
-            options={PRIORITY_ORDER.map((p) => ({
-              value: String(p),
-              label: p === 0 ? 'Priority' : PRIORITY_META[p].label,
-              icon: <PriorityIcon priority={p} size={13} />,
-              muted: p === 0,
+            value={nativeState}
+            onChange={(next) => setNativeState(next)}
+            options={NATIVE_STATE_ORDER.map((s) => ({
+              value: s,
+              label: NATIVE_STATE_META[s].label,
+              icon: <StatusIcon status={NATIVE_STATE_META[s].iconKind} size={13} />,
             }))}
           />
+
+          {ownerIssueTypes.length > 0 && (
+            <SelectMenu
+              ariaLabel="Type"
+              searchPlaceholder="Set issue type…"
+              showChevron={false}
+              variant="pill"
+              menuWidth={195}
+              value={issueTypeName}
+              onChange={(next) => setIssueTypeName(next)}
+              options={[
+                {
+                  value: '',
+                  label: 'Type',
+                  icon: <Shapes className="w-3.5 h-3.5 text-[var(--text-muted)]" />,
+                  muted: true,
+                },
+                ...ownerIssueTypes.map((t) => ({
+                  value: t.name,
+                  label: t.name,
+                  icon: (
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: githubColorToHex(t.color) }}
+                    />
+                  ),
+                })),
+              ]}
+            />
+          )}
+
+          {ownerPriorityField && (
+            <SelectMenu
+              ariaLabel="Priority"
+              searchPlaceholder="Set priority…"
+              showChevron={false}
+              variant="pill"
+              menuWidth={185}
+              value={priorityOptionName}
+              onChange={(next) => setPriorityOptionName(next)}
+              options={[
+                {
+                  value: '',
+                  label: 'Priority',
+                  icon: <PriorityIcon priority={0} size={13} />,
+                  muted: true,
+                },
+                ...(ownerPriorityField.options ?? []).map((opt) => ({
+                  value: opt.name,
+                  label: opt.name,
+                  icon: <PriorityIcon priority={parsePriorityName(opt.name)} size={13} />,
+                })),
+              ]}
+            />
+          )}
 
           <SelectMenu
             ariaLabel="Assignee"

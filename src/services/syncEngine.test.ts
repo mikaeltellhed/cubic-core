@@ -4,10 +4,10 @@ import { db, updateSettings } from '../db/database';
 import { emptyReactions } from '../types/github';
 import { parseTaskStats, toggleTaskInMarkdown } from '../utils/markdown';
 import {
-  applyPriorityToLabels,
-  applyWorkflowStatusToIssue,
+  applyNativeStateToIssue,
+  getIssueNativeState,
   getIssuePriority,
-  getIssueWorkflowStatus,
+  parsePriorityName,
 } from '../utils/priority';
 import { buildNestedGroupRows } from '../utils/subIssues';
 import { mapRawIssue, parseParentIssueUrl } from './githubApi';
@@ -42,7 +42,8 @@ async function seedTestFixture() {
     active_lock_reason: null,
     user: { id: 1, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
     assignees: [],
-    labels: ['priority:urgent', 'status:in-progress'],
+    labels: ['bug'],
+    issueType: { name: 'Bug', color: 'RED' },
     milestoneNumber: null,
     commentsCount: 0,
     reactions: emptyReactions(),
@@ -69,33 +70,41 @@ describe('Markdown task lists', () => {
   });
 });
 
-describe('Workflow status & priority mapping to GitHub fields', () => {
-  it('maps workflow statuses to GitHub state, state_reason, and status labels', () => {
-    const inProg = applyWorkflowStatusToIssue(['bug'], 'in_progress');
-    expect(inProg.state).toBe('open');
-    expect(inProg.labels).toContain('status:in-progress');
-    expect(getIssueWorkflowStatus(inProg)).toBe('in_progress');
+describe('Native GitHub issue state, types & priority field mapping', () => {
+  it('maps native GitHub states (Open, Completed, Not planned) cleanly without mutating labels', () => {
+    const open = applyNativeStateToIssue('open');
+    expect(open).toEqual({ state: 'open', state_reason: 'reopened' });
+    expect(getIssueNativeState(open)).toBe('open');
 
-    const done = applyWorkflowStatusToIssue(inProg.labels, 'done');
-    expect(done.state).toBe('closed');
-    expect(done.state_reason).toBe('completed');
-    expect(done.labels).not.toContain('status:in-progress');
-    expect(getIssueWorkflowStatus(done)).toBe('done');
+    const done = applyNativeStateToIssue('done');
+    expect(done).toEqual({ state: 'closed', state_reason: 'completed' });
+    expect(getIssueNativeState(done)).toBe('done');
 
-    const canceled = applyWorkflowStatusToIssue(done.labels, 'canceled');
-    expect(canceled.state).toBe('closed');
-    expect(canceled.state_reason).toBe('not_planned');
-    expect(getIssueWorkflowStatus(canceled)).toBe('canceled');
+    const canceled = applyNativeStateToIssue('canceled');
+    expect(canceled).toEqual({ state: 'closed', state_reason: 'not_planned' });
+    expect(getIssueNativeState(canceled)).toBe('canceled');
   });
 
-  it('derives and swaps priority labels cleanly', () => {
-    const labels = applyPriorityToLabels(['bug', 'priority:low'], 1);
-    expect(labels).toEqual(['bug', 'priority:urgent']);
-    expect(getIssuePriority(labels)).toBe(1);
+  it('derives priority strictly from the native GitHub Priority Issue Field (never from labels)', () => {
+    expect(parsePriorityName('P0 - Urgent')).toBe(1);
+    expect(parsePriorityName('High')).toBe(2);
+    expect(parsePriorityName('Medium')).toBe(3);
+    expect(parsePriorityName('Low')).toBe(4);
+    expect(parsePriorityName('Custom')).toBe(0);
 
-    const cleared = applyPriorityToLabels(labels, 0);
-    expect(cleared).toEqual(['bug']);
-    expect(getIssuePriority(cleared)).toBe(0);
+    expect(getIssuePriority({ issueFieldValues: undefined })).toBe(0);
+    expect(
+      getIssuePriority({
+        issueFieldValues: [
+          {
+            fieldId: 10,
+            fieldName: 'Priority',
+            dataType: 'single_select',
+            value: 'High',
+          },
+        ],
+      })
+    ).toBe(2);
   });
 });
 
@@ -142,19 +151,21 @@ describe('Local-first IndexedDB Sync Engine', () => {
 
     const issueId = 'acme/app#142';
     await syncEngine.updateIssueLocal(issueId, { title: 'Updated title locally' });
-    await syncEngine.updateIssueLocal(issueId, { priority: 2 });
+    await syncEngine.updateIssueLocal(issueId, {
+      issueType: { name: 'Feature', color: 'BLUE' },
+    });
 
     // Local IndexedDB reflects changes immediately
     const local = await db.issues.get(issueId);
     expect(local?.title).toBe('Updated title locally');
-    expect(getIssuePriority(local?.labels ?? [])).toBe(2);
+    expect(local?.issueType?.name).toBe('Feature');
     expect(local?.syncStatus).toBe('pending');
 
     // Rapid updates were coalesced into a single pending outbox mutation
     const pending = await db.mutations.where('entityKey').equals(issueId).toArray();
     expect(pending).toHaveLength(1);
     expect(pending[0].payload.title).toBe('Updated title locally');
-    expect(pending[0].payload.labels).toContain('priority:high');
+    expect(pending[0].payload.type).toBe('Feature');
 
     // Going back online flushes the outbox
     await updateSettings({ offlineMode: false });
@@ -166,6 +177,91 @@ describe('Local-first IndexedDB Sync Engine', () => {
     expect(synced?.syncStatus).toBe('synced');
   });
 
+  it('updates native GitHub Issue Fields optimistically and sends POST /issue-field-values with 2026-03-10 API version', async () => {
+    const now = new Date().toISOString();
+    await db.repos.put({
+      fullName: 'acme/real',
+      owner: 'acme',
+      name: 'real',
+      description: '',
+      private: false,
+      defaultBranch: 'main',
+      openIssuesCount: 1,
+      html_url: 'https://github.com/acme/real',
+      isDemo: false,
+      cacheHits304: 0,
+      addedAt: now,
+    });
+    await db.issues.put({
+      id: 'acme/real#55',
+      githubId: 55055,
+      repoFullName: 'acme/real',
+      number: 55,
+      title: 'Native fields test',
+      body: '',
+      state: 'open',
+      state_reason: null,
+      locked: false,
+      active_lock_reason: null,
+      user: { id: 1, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+      assignees: [],
+      labels: [],
+      milestoneNumber: null,
+      commentsCount: 0,
+      reactions: emptyReactions(),
+      created_at: now,
+      updated_at: now,
+      closed_at: null,
+      html_url: 'https://github.com/acme/real/issues/55',
+      syncStatus: 'synced',
+      localUpdatedAt: now,
+    });
+    await updateSettings({
+      offlineMode: true,
+      githubToken: 'ghp_fields_test',
+      viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+    });
+
+    const priorityField = {
+      id: 'acme::if::42',
+      ownerLogin: 'acme',
+      ownerType: 'Organization' as const,
+      fieldId: 42,
+      name: 'Priority',
+      dataType: 'single_select' as const,
+      options: [
+        { id: 1, name: 'High', color: 'ORANGE' },
+        { id: 2, name: 'Low', color: 'GRAY' },
+      ],
+    };
+
+    await syncEngine.updateIssueFieldLocal('acme/real#55', priorityField, 'High');
+    const local = await db.issues.get('acme/real#55');
+    expect(getIssuePriority(local!)).toBe(2);
+    expect(local?.syncStatus).toBe('pending');
+
+    const calls: { url: string; version: string | null; body: unknown }[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      calls.push({
+        url: String(input),
+        version: headers.get('X-GitHub-Api-Version'),
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    await updateSettings({ offlineMode: false });
+    await syncEngine.flushMutations();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://api.github.com/repos/acme/real/issues/55/issue-field-values');
+    expect(calls[0].version).toBe('2026-03-10');
+    expect(calls[0].body).toEqual({
+      issue_field_values: [{ field_id: 42, value: 'High' }],
+    });
+  });
+
   it('creates an optimistic issue offline and remaps temp ID to canonical #number on sync', async () => {
     await updateSettings({ offlineMode: true });
 
@@ -173,8 +269,8 @@ describe('Local-first IndexedDB Sync Engine', () => {
       repoFullName: 'acme/app',
       title: 'Offline optimistic issue',
       body: '- [ ] Sync me later',
-      priority: 1,
-      status: 'in_progress',
+      issueType: { name: 'Task', color: 'GREEN' },
+      nativeState: 'open',
     });
 
     expect(created.number).toBeLessThan(0);
@@ -268,7 +364,7 @@ describe('Native GitHub Sub-issues parsing, nesting & optimistic mutations', () 
     expect(parent?.subIssuesSummary).toEqual({ total: 1, completed: 0, percentCompleted: 0 });
 
     // Closing the child immediately updates parent's progress ring count at 0ms
-    await syncEngine.updateIssueLocal(sub!.id, { workflowStatus: 'done' });
+    await syncEngine.updateIssueLocal(sub!.id, { nativeState: 'done' });
     parent = await db.issues.get('acme/app#142');
     expect(parent?.subIssuesSummary).toEqual({ total: 1, completed: 1, percentCompleted: 100 });
 

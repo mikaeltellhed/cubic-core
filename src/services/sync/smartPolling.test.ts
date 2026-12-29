@@ -8,6 +8,7 @@ import { syncEngine } from '../syncEngine';
 import { requestGovernor } from './governor';
 import {
   applyRemoteIssuesTransactional,
+  makeHttpCacheKey,
   overlayPendingMutations,
   reconcileIssueActivityTransactional,
   reconcileSubIssuesTransactional,
@@ -176,7 +177,7 @@ describe('Smart Polling — Stable-URL ETag 304 & Multi-page Catch-up', () => {
     const canonicalUrl =
       'https://api.github.com/repos/acme/app/issues?state=all&sort=updated&direction=desc&per_page=50';
     await db.httpCache.put({
-      key: `101:v3:${canonicalUrl}`,
+      key: makeHttpCacheKey(101, canonicalUrl),
       scope: 'repo_issues',
       repoFullName: 'acme/app',
       url: canonicalUrl,
