@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Diamond, Lock, MessageSquare } from 'lucide-react';
+import { Check, Diamond, Lock, MessageSquare } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type {
   DisplayOptions,
@@ -31,6 +31,18 @@ import {
   SubIssueProgressPill,
 } from './Icons';
 
+export interface ProjectStatusControl {
+  label: string;
+  icon: React.ReactNode;
+  options: {
+    id: string | null;
+    label: string;
+    icon: React.ReactNode;
+    selected: boolean;
+  }[];
+  onSelect: (optionId: string | null, label: string) => void;
+}
+
 interface IssueRowProps {
   issue: GitHubIssue;
   index: number;
@@ -40,6 +52,7 @@ interface IssueRowProps {
   milestoneMap: Map<string, GitHubMilestone>;
   project?: GitHubProject;
   onOpenProject?: (projectId: string) => void;
+  projectStatusControl?: ProjectStatusControl;
   isSubIssue?: boolean;
   isLastSubIssue?: boolean;
   isContextParent?: boolean;
@@ -63,6 +76,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
     milestoneMap,
     project,
     onOpenProject,
+    projectStatusControl,
     isSubIssue = false,
     isLastSubIssue = true,
     isContextParent = false,
@@ -218,28 +232,53 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
               setPriorityMenuOpen(false);
               setStatusMenuOpen((v) => !v);
             }}
-            title={`Status: ${WORKFLOW_STATUS_META[status].label}`}
+            title={
+              projectStatusControl
+                ? `Project status: ${projectStatusControl.label}`
+                : `Status: ${WORKFLOW_STATUS_META[status].label}`
+            }
             className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
           >
-            <StatusIcon status={status} size={14} />
+            {projectStatusControl ? projectStatusControl.icon : <StatusIcon status={status} size={14} />}
           </button>
           {statusMenuOpen && (
             <div
               onClick={(e) => e.stopPropagation()}
               onMouseLeave={() => setStatusMenuOpen(false)}
-              className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[172px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
+              className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[184px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
             >
-              {WORKFLOW_STATUS_ORDER.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={(e) => handleStatusChange(s, e)}
-                  className="w-full flex items-center gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                >
-                  <StatusIcon status={s} size={13} />
-                  <span>{WORKFLOW_STATUS_META[s].label}</span>
-                </button>
-              ))}
+              {projectStatusControl
+                ? projectStatusControl.options.map((opt) => (
+                    <button
+                      key={opt.id ?? '__none__'}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setStatusMenuOpen(false);
+                        projectStatusControl.onSelect(opt.id, opt.label);
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="shrink-0">{opt.icon}</span>
+                        <span className="truncate">{opt.label}</span>
+                      </span>
+                      {opt.selected && (
+                        <Check className="w-3 h-3 text-[var(--accent-fg)] shrink-0" />
+                      )}
+                    </button>
+                  ))
+                : WORKFLOW_STATUS_ORDER.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={(e) => handleStatusChange(s, e)}
+                      className="w-full flex items-center gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                    >
+                      <StatusIcon status={s} size={13} />
+                      <span>{WORKFLOW_STATUS_META[s].label}</span>
+                    </button>
+                  ))}
             </div>
           )}
         </div>

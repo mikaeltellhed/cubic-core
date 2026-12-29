@@ -1216,7 +1216,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 </div>
               ) : (
                 groups
-                  .filter((g) => g.items.length > 0 || dragOverGroupKey === g.key)
+                  .filter(
+                    (g) =>
+                      Boolean(statusField?.options?.length) ||
+                      g.items.length > 0 ||
+                      dragOverGroupKey === g.key
+                  )
                   .map((group) => {
                     const isCollapsed = Boolean(collapsedGroups[group.key]);
                     const isOver = dragOverGroupKey === group.key;
@@ -1287,11 +1292,54 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                           </button>
                         </div>
 
+                        {!isCollapsed && nestedRows.length === 0 && draggedItemId && (
+                          <div className="mx-5 my-1.5 h-[32px] rounded-[6px] border border-dashed border-[var(--border-default)] flex items-center justify-center text-[11.5px] text-[var(--text-muted)]">
+                            Drop here to move to {group.label}
+                          </div>
+                        )}
+
                         {!isCollapsed &&
                           nestedRows.map((row) => {
                             const idx = runningIdx++;
                             const counts = getEffectiveSubIssueCounts(row.issue, childrenByParent);
                             const pi = itemByIssueKey.get(row.issue.id);
+                            const projectStatusControl =
+                              statusField?.options?.length && pi && !row.isContextParent
+                                ? {
+                                    label: pi.statusValue ?? group.label,
+                                    icon: statusIconForOptionName(
+                                      pi.statusValue ?? group.label,
+                                      statusField.options.find((o) => o.id === pi.statusOptionId)?.color
+                                    ),
+                                    options: [
+                                      ...statusField.options.map((opt) => ({
+                                        id: opt.id,
+                                        label: opt.name,
+                                        icon: statusIconForOptionName(opt.name, opt.color),
+                                        selected:
+                                          pi.statusOptionId === opt.id ||
+                                          (!pi.statusOptionId &&
+                                            pi.statusValue?.toLowerCase() === opt.name.toLowerCase()),
+                                      })),
+                                      {
+                                        id: null,
+                                        label: 'No status',
+                                        icon: <StatusIcon status="backlog" size={13} />,
+                                        selected: !pi.statusOptionId && !pi.statusValue,
+                                      },
+                                    ],
+                                    onSelect: (optionId: string | null, label: string) => {
+                                      void syncEngine.updateProjectItemFieldLocal(
+                                        project.id,
+                                        pi.id,
+                                        statusField,
+                                        optionId
+                                          ? { singleSelectOptionId: optionId, displayValue: label }
+                                          : null
+                                      );
+                                    },
+                                  }
+                                : undefined;
                             return (
                               <div
                                 key={row.key}
@@ -1309,6 +1357,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                                   showRepoPrefix={multiRepo}
                                   labelColorMap={labelColorMap}
                                   milestoneMap={milestoneMap}
+                                  projectStatusControl={projectStatusControl}
                                   isSubIssue={row.isSubIssue}
                                   isLastSubIssue={row.isLastSubIssue}
                                   isContextParent={row.isContextParent}
