@@ -296,6 +296,9 @@ class SyncEngine {
   notifyAuthChanged() {
     requestGovernor.clearUnauthenticatedBudgets();
     requestGovernor.clearCooldown();
+    this.repoLinkedPrsForbiddenUntil.clear();
+    this.repoLinkedPrsSyncedAt.clear();
+    this.ownerSchemaSyncedAt.clear();
     this.emit({ pausedUntil: null });
     for (const key of this.jobNextDue.keys()) {
       if (
@@ -3624,16 +3627,17 @@ class SyncEngine {
         }
       );
 
-      // Quietly refresh native GitHub Issue Types & Issue Fields for the repo's owner (5m TTL)
+      // Quietly refresh native GitHub Issue Types & Issue Fields for the repo's owner (5m TTL; forced on manual refresh)
       const isViewerPersonal =
         settings.viewer?.login && repo.owner.toLowerCase() === settings.viewer.login.toLowerCase();
+      const manualRefresh = !options.background;
       void this.syncOwnerIssueTypesAndFields(
         repo.owner,
         isViewerPersonal ? 'User' : 'Organization',
-        false
+        manualRefresh
       );
-      // Quietly batch-sync official linked PRs for recent repo issues (1 GraphQL point, 2m TTL)
-      void this.syncRepoLinkedPullRequests(fullName, false);
+      // Quietly batch-sync official linked PRs for recent repo issues (1 GraphQL point, 2m TTL; forced on manual refresh)
+      void this.syncRepoLinkedPullRequests(fullName, manualRefresh);
     } catch {
       // Non-fatal
     } finally {
