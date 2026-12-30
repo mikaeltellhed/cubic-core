@@ -66,6 +66,10 @@ export default defineConfig({
       provider: 'local',
     },
 
+    outline: {
+      level: [2, 3],
+    },
+
     socialLinks: [{ icon: 'github', link: 'https://github.com/mikaeltellhed/cubic-issues' }],
 
     editLink: {

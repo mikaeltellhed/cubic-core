@@ -37,11 +37,11 @@ GitHub Discussion       ──Markdown + SQL──▶  sql.js (SQLite-WASM Worke
 
 ---
 
-## Complete Specification (Human & Coding Agent Reference)
+## Data Sources & SQL
 
-Coding agents can publish or update a Cubic Report by creating or editing a GitHub Discussion containing YAML frontmatter and declarative fenced blocks (`sql <name>`, `kpi`, `chart`, `table`).
+Coding agents and humans build Cubic Reports by declaring data `sources:` in YAML frontmatter (optional when using built-in tables), writing named `sql` queries, and binding those queries to visual [Components](#components).
 
-### 1. Frontmatter `sources:`
+### Frontmatter `sources:`
 
 Declare one or more GitHub data sources in YAML frontmatter at the top of the Discussion body. Each key becomes a SQLite table name (`^[a-zA-Z_][a-zA-Z0-9_]*$`).
 
@@ -67,14 +67,12 @@ sources:
 
 **Supported source shapes:**
 - **Single `.json` file:** Array of objects (`[{...}, {...}]`), single object (`{...}`), or nested object using `pathKey: "data.rows"`.
-- **Single `.jsonl` / `.ndjson` file:** One JSON object per line.
-- **Single `.csv` file:** Standard RFC-4180 CSV with headers; numeric and boolean cells are automatically typed.
+- **Single `.jsonl` / `.ndjson` file:** One JSON object per line (malformed lines are skipped with a notice instead of failing the report).
+- **Single `.csv` file:** Standard RFC-4180 CSV with headers; numeric and boolean cells are automatically typed while quoted strings and leading-zero IDs are preserved as text.
 - **Directory of files (`path: runs/`):** Cubic lists the directory, sorts descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files, adds a `_source_file` column to each row, and caches immutable Git blobs by SHA in IndexedDB (bounded to 50 MB LRU).
 - **Nested JSON columns:** Nested objects/arrays inside a row are stored as JSON text so you can query them with SQLite's built-in JSON1 functions (`json_extract(metrics, '$.p95_ms')`, `json_each(...)`).
 
----
-
-### 2. Built-in Tables (Zero Setup)
+### Built-in Tables (Zero Setup)
 
 Even without a `sources:` block, every Cubic Report automatically includes two live SQLite tables populated from your repository's local cache (always initialized with their full schema, even when empty):
 
@@ -97,9 +95,7 @@ Even without a `sources:` block, every Cubic Report automatically includes two l
 | `additions`, `deletions`, `changed_files`, `comments` | INT | Diff stats (when details have been loaded) |
 | `created_at`, `updated_at`, `merged_at`, `closed_at`, `url` | TEXT | ISO-8601 timestamps and GitHub URL |
 
----
-
-### 3. Named SQL Blocks (` ```sql <name> `)
+### Named SQL Blocks (` ```sql <name> `)
 
 Define named, single-statement, read-only SQLite queries (`SELECT`, `WITH`, `EXPLAIN`). The worker enforces `PRAGMA query_only = ON`, blocks multi-statements, `PRAGMA`, `ATTACH`, and writes (`INSERT`, `UPDATE`, `DELETE`, `DROP`), caps results at 10,000 rows per query, and enforces a 10-second execution watchdog.
 
@@ -123,13 +119,49 @@ LIMIT 1
 
 ---
 
-### 4. KPI Cards & Minimal Summary Strips (` ```kpi `)
+## Components
 
-Display one or more metrics reading row 0 of a named query. Choose between:
-- **`variant: cards`** *(default)* — bordered 1–4 column KPI cards with deltas and interactive hover sparklines.
-- **`variant: minimal`** — borderless editorial summary strip (`8 cases · 6 steady · 1 moved · 1 without a baseline`).
+Every visual element in a Cubic Report is declared as a fenced Markdown block (YAML config) referencing one or more named `sql` queries. Mix and match components freely in any order with regular Markdown prose.
+
+### Component Catalog
+
+| Component | Block & Variant / Type | Best For |
+|---|---|---|
+| **[KPI Cards](#kpi-cards--minimal-summary-strips)** | ```` ```kpi ```` (`variant: cards`) | Headline metrics with delta badges and interactive hover sparklines (1–4 columns) |
+| **[Minimal Summary Strip](#minimal-editorial-summary-strip)** | ```` ```kpi ```` (`variant: minimal`) | Borderless editorial counters above a scorecard (`8 cases · 6 steady · 1 moved`) |
+| **[Line Chart](#line-chart)** | ```` ```chart ```` (`type: line`) | Time-series trends, pass-rate curves, and multi-series comparisons |
+| **[Area Chart](#area-chart)** | ```` ```chart ```` (`type: area`) | Cumulative or daily volume trends (auto-stacks when `series` is set) |
+| **[Bar Chart](#bar-chart)** | ```` ```chart ```` (`type: bar`) | Vertical categorical or per-day comparisons |
+| **[Horizontal Bar Chart](#horizontal-bar-chart)** | ```` ```chart ```` (`type: bar_horizontal`) | Ranked breakdowns with longer category names (e.g. status, suite, author) |
+| **[Stacked Bar Chart](#stacked-bar-chart)** | ```` ```chart ```` (`type: stacked_bar`) | Part-to-whole composition across dates or categories (`series` column) |
+| **[Scatter Plot](#scatter-plot)** | ```` ```chart ```` (`type: scatter`) | Two-variable correlations such as latency vs. cost across models |
+| **[Data Table](#data-tables--grouped-eval-data-grids)** | ```` ```table ```` | Searchable, sortable, paginated tabular data with clickable `#123` issue links |
+| **[Grouped Analytical Scorecard](#grouped-scorecards--rich-cell-types)** | ```` ```table ```` (`groupBy`) | Sectioned eval grids with inline hover sparklines, subtext units, tag pills, semantic badges, and drill-down links |
+| **[Table Cell Primitives](#table-column-cell-types)** | `type: text \| sparkline \| badge` | Inline micro-visualizations and status pills inside any `table` column |
+| **[Value Formatters](#value-formatters)** | `format:` / `yFormat:` | Consistent formatting for numbers, ratios, percentage points, currency, durations, and byte sizes |
+| **[Markdown Prose & Details](#markdown-prose-issue-links--details)** | Standard Markdown | Narrative commentary, clickable `#123` issue chips, and collapsible `<details>` traces |
+
+---
+
+### KPI Cards & Minimal Summary Strips
+
+The `kpi` block reads row 0 of a named SQL query and renders either bordered **cards** (default) or a borderless **minimal** editorial strip.
 
 ![KPI cards with sparkline alongside Observable Plot bar and area charts](/images/reports/kpi-and-charts.png)
+
+| Option | Type | Description |
+|---|---|---|
+| `variant` | `'cards' \| 'minimal'` | Visual style (`cards` default; use top-level `items:` array when setting `variant`) |
+| `query` | string *(required)* | Name of a `sql` query block (row 0 is displayed) |
+| `value` | string *(required)* | Column name for the primary metric |
+| `label` | string | Metric caption (defaults to `value`) |
+| `format`, `precision` | string / number | Any [Value Formatter](#value-formatters) and optional decimal places (`0`–`20`) |
+| `delta` | string | Optional column name for the change badge (`cards` variant) |
+| `deltaFormat` | string | Formatter for `delta` (defaults to `format`) |
+| `deltaLabel` | string | Optional suffix next to delta (e.g. `vs prev`) |
+| `invertDelta` | boolean | `true` treats negative deltas as green (ideal for latency, cost, or error count) |
+| `sparklineQuery` | string | Optional series query rendered as an interactive hover sparkline (`cards` variant) |
+| `sparklineX`, `sparklineY` | string | X tooltip label column and Y numeric column for the card sparkline |
 
 #### Card Grid with Deltas & Sparklines
 ````markdown
@@ -137,18 +169,18 @@ Display one or more metrics reading row 0 of a named query. Choose between:
 - query: latest
   value: pass_rate
   label: Pass Rate
-  format: percent          # number | integer | percent | percent_points | signed_percent | signed_percent_points | signed_number | currency | duration_s | bytes
-  delta: pass_delta        # optional delta column name
-  deltaFormat: percent     # optional (defaults to format)
-  deltaLabel: vs prev      # optional suffix
-  invertDelta: false       # true = negative delta is green (e.g. latency or errors)
-  sparklineQuery: trend    # optional series query for interactive hover sparkline
-  sparklineX: run_date     # optional X label shown in sparkline hover tooltip
+  format: percent
+  delta: pass_delta
+  deltaFormat: signed_percent
+  deltaLabel: vs prev
+  sparklineQuery: trend
+  sparklineX: run_date
   sparklineY: pass_rate
 - query: latest
   value: avg_latency_s
   label: Avg Latency
   format: duration_s
+  delta: latency_delta
   invertDelta: true
 ```
 ````
@@ -177,30 +209,28 @@ items:
 ```
 ````
 
-> **Percent formatting note:** `percent` and `signed_percent` always treat values as **ratios** (`0.942` → `94.2%`, `2.0` → `200%`, `0.076` → `+7.6%`, `-0.005` → `−0.5%`). If your SQL already returns values on a **0–100 scale** (e.g. `94.2` or `0.8`), use `percent_points` or `signed_percent_points` (`94.2` → `94.2%`, `0.8` → `+0.8%`).
-
 ---
 
-### 5. Charts (` ```chart `)
+### Charts (Observable Plot)
 
-Renders responsive, light/dark-themed **Observable Plot** SVG charts with interactive pointer tooltips. Six chart types are built in: `line`, `area`, `bar`, `bar_horizontal`, `scatter`, and `stacked_bar`.
+The `chart` block renders responsive, full-width, light/dark-themed **Observable Plot** SVG charts with interactive pointer tooltips. ISO date columns (`YYYY-MM-DD`) automatically render on a time axis, and `null` values leave clean gaps instead of dropping to zero.
 
 | Option | Type | Description |
 |---|---|---|
 | `query` | string *(required)* | Name of a `sql` query block |
-| `type` | string | `line` \| `area` \| `bar` \| `bar_horizontal` \| `scatter` \| `stacked_bar` |
-| `x`, `y` | string *(required)* | Column names (ISO dates like `2026-12-30` auto-render on a time axis) |
-| `series` | string | Optional categorical column for multi-series lines / stacked bars + legend |
-| `color` | string | Optional single-series hex accent color |
+| `type` | string | `line` \| `area` \| `bar` \| `bar_horizontal` \| `stacked_bar` \| `scatter` |
+| `x`, `y` | string *(required)* | Column names (`bar_horizontal` uses numeric `x` and categorical `y`) |
+| `series` | string | Optional categorical column for multi-series lines, stacked areas/bars, and color legend |
+| `color` | string | Optional single-series CSS hex accent color (defaults to Cubic accent) |
 | `title`, `subtitle` | string | Card heading and caption |
 | `xLabel`, `yLabel` | string | Axis labels |
-| `yFormat` | string | `number` \| `integer` \| `percent` \| `percent_points` \| `currency` \| `duration_s` \| `bytes` |
-| `yDomain` | `[min, max]` | Explicit Y-axis bounds (e.g. `[0, 1]` for pass rates) |
+| `yFormat` | string | Any [Value Formatter](#value-formatters) (applies to `x` on `bar_horizontal`) |
+| `yDomain` | `[min, max]` | Explicit numeric axis bounds, e.g. `[0, 1]` for pass rates (applies to `x` on `bar_horizontal`) |
 | `height` | number | Pixel height (`140`–`720`, default `260`) |
-| `grid` | boolean | Show horizontal/vertical grid lines (default `true`) |
+| `grid` | boolean | Show axis grid lines (default `true`) |
 
-#### Examples of Chart Types
-
+#### Line Chart
+Smooth `monotone-x` curve (never overshoots `[0, 1]` bounds) with dots and pointer crosshair tooltip.
 ````markdown
 ```chart
 query: trend_by_suite
@@ -212,7 +242,11 @@ yFormat: percent
 yDomain: [0, 1]
 title: Pass Rate by Suite
 ```
+````
 
+#### Area Chart
+Shaded trend curve; automatically stacks both fill and top stroke when `series` is provided.
+````markdown
 ```chart
 query: created_daily
 type: area
@@ -222,7 +256,25 @@ title: Issues Created Over Time
 yLabel: Created per day
 height: 230
 ```
+````
 
+#### Bar Chart
+Vertical bars with a zero baseline rule and hover tooltip.
+````markdown
+```chart
+query: runs_per_week
+type: bar
+x: week
+y: total_runs
+title: Eval Runs per Week
+yLabel: Runs
+height: 220
+```
+````
+
+#### Horizontal Bar Chart
+Horizontal bars with generous left margin (`120px`) for readable category labels.
+````markdown
 ```chart
 query: by_status
 type: bar_horizontal
@@ -232,18 +284,11 @@ title: Issues by Status
 xLabel: Issue count
 height: 220
 ```
+````
 
-```chart
-query: latency_vs_cost
-type: scatter
-x: avg_latency_s
-y: cost_usd
-series: model
-title: Latency vs. Run Cost
-xLabel: Latency (s)
-yFormat: currency
-```
-
+#### Stacked Bar Chart
+Vertical bars grouped by `x` and stacked by `series` with an automatic legend.
+````markdown
 ```chart
 query: outcomes_by_day
 type: stacked_bar
@@ -254,41 +299,103 @@ title: Daily Case Outcomes
 ```
 ````
 
+#### Scatter Plot
+Plots two numeric variables with optional categorical color grouping via `series`.
+````markdown
+```chart
+query: latency_vs_cost
+type: scatter
+x: avg_latency_s
+y: cost_usd
+series: model
+title: Latency vs. Run Cost
+xLabel: Latency (s)
+yFormat: currency
+```
+````
+
 ---
 
-### 6. Interactive Tables & Grouped Eval Data Grids (` ```table `)
+### Data Tables & Grouped Eval Data Grids
 
-Renders either a standard sortable, searchable, paginated table (with automatic `#123` clickable issue links) or a grouped analytical scorecard with **inline interactive hover sparklines**, **subtext units**, **tag pills**, **clickable drill-down links**, **signed deltas**, and **semantic status badges**.
+The `table` block renders either a standard searchable, sortable, paginated data table (zero column config required) or a **grouped analytical scorecard** with inline hover sparklines, subtext units, tag pills, clickable links, and semantic status badges.
 
 | Table Option | Type | Description |
 |---|---|---|
 | `query` | string *(required)* | Name of a `sql` query block |
 | `title`, `subtitle`, `rightLabel` | string | Card header (`title` + muted inline `subtitle` on left, `rightLabel` on right) |
-| `groupBy` | string | Column name to group rows under full-width section headers |
-| `search` | boolean | Show filter input (default `true`; set `false` for clean scorecards) |
+| `groupBy` | string | Column name to group rows under full-width section headers (sorting stays within each group) |
+| `search` | boolean | Show live filter input (default `true`; set `false` for clean scorecards) |
 | `pageSize` | number | Rows per page for ungrouped tables (default `25`) |
 | `sortBy`, `sortDir` | string | Default sort column and direction (`asc` \| `desc`) |
+| `columns` | list | Optional ordered list of column keys or rich column objects (defaults to all query columns) |
+
+#### Simple Searchable Table
+````markdown
+```table
+query: recent_open
+title: Recently Updated Open Issues
+sortBy: updated
+sortDir: desc
+pageSize: 15
+```
+````
+
+#### Grouped Scorecards & Rich Cell Types
+
+Configure `columns:` with objects to unlock rich analytical cells:
 
 | Column Option | Type | Description |
 |---|---|---|
 | `key`, `label` | string | Column key and header label |
-| `type` | string | `text` \| `sparkline` \| `badge` |
-| `format`, `precision` | string / number | `number`, `integer`, `percent`, `percent_points`, `signed_percent`, `signed_percent_points`, `signed_number`, `currency`, `duration_s`, `bytes` |
-| `align` | string | `left` \| `right` \| `center` (numeric columns auto-right-align) |
+| `type` | `'text' \| 'sparkline' \| 'badge'` | Cell visualization primitive (default `text`) |
+| `format`, `precision` | string / number | Any [Value Formatter](#value-formatters) and optional decimal places |
+| `align` | `'left' \| 'right' \| 'center'` | Alignment (numeric columns auto-right-align with `tabular-nums`) |
 | `bold` | boolean | Emphasize primary cell text |
-| `tagColumn` | string | Column whose value renders as a subtle pill next to the primary text (e.g. `Sample`) |
+| `tagColumn` | string | Column whose value renders as a subtle pill beside the primary text (e.g. `Sample`) |
 | `subtextColumn` | string | Column rendered as a muted second line under the primary value (e.g. `kg CO₂ eq per kg`) |
 | `linkColumn` | string | Column containing an `https://` URL — `github.com` links open directly in a new tab; non-GitHub hosts show an external-link icon and ask for confirmation before opening |
 | `toneColumn` | string | Colors a `badge` (`green`, `red`, `amber`, `blue`, `neutral`) or a `sparkline` terminal dot (`Moved`/`fail` → red) |
 | `sparklineLabelsColumn` | string | Optional JSON array of X labels (e.g. `["20 Dec", "21 Dec", ...]`) displayed in the sparkline hover tooltip |
 
-#### Sparkline Input Formats
-A `type: sparkline` column accepts:
-1. A JSON array of numbers/nulls (e.g. from SQLite `json_group_array(value)`): `"[2.61, 2.60, null, 2.62]"` (pair with `sparklineLabelsColumn` for dated hover tooltips)
-2. A JSON array of `{ x, y }` objects: `'[{"x":"26 Dec","y":89.0},{"x":"27 Dec","y":95.2}]'`
-3. Comma-separated values: `"2.61,2.60,,2.62"`
+#### Table Column Cell Types
 
-Missing (`null`) runs automatically render as isolated dots and display **`No run`** on hover.
+1. **`type: text` *(default)*** — Formats numbers, dates (`YYYY-MM-DD`), clickable `#123` issue chips, optional `bold`, `tagColumn`, `subtextColumn`, and `linkColumn`. Status-named columns (`status`, `state`, `result`, `outcome`, `health`, `verdict`) automatically render matching keywords as subtle pills.
+2. **`type: sparkline`** — Renders an inline SVG trend line with hover crosshair + floating tooltip, terminal tone dot, and gap handling (`null` entries render as isolated dots and display **`No run`** on hover). Accepts:
+   - A JSON array of numbers/nulls (e.g. SQLite `json_group_array(value)`): `"[2.61, 2.60, null, 2.62]"` (pair with `sparklineLabelsColumn` for dated tooltips)
+   - A JSON array of `{ x, y }` objects: `'[{"x":"26 Dec","y":89.0},{"x":"27 Dec","y":95.2}]'`
+   - Comma-separated values: `"2.61,2.60,,2.62"`
+3. **`type: badge`** — Renders a semantic status pill colored automatically from value keywords (`Steady`/`Pass`/`OK` → green, `Moved`/`Fail`/`Error` → red, `Warning`/`Flaky`/`2 accepted runs` → amber, `Done`/`Merged` → blue) or explicitly via `toneColumn`.
+
+---
+
+### Value Formatters
+
+Use these formatter names in `kpi` (`format`, `deltaFormat`), `chart` (`yFormat`), and `table` columns (`format`):
+
+| Format | Scale / Behavior | Example Input → Output |
+|---|---|---|
+| `number` | Locale-formatted decimal (optional `precision`) | `1240.5` → `1,240.5` |
+| `integer` | Rounded whole number | `1240.7` → `1,241` |
+| `signed_number` | Explicit `+` / `−` sign | `12.3` → `+12.3`, `-12.3` → `−12.3` |
+| `percent` | **Ratio** (`× 100`) | `0.942` → `94.2%`, `2.0` → `200%` |
+| `signed_percent` | **Ratio** (`× 100`) with explicit sign | `0.076` → `+7.6%`, `-0.005` → `−0.5%` |
+| `percent_points` | **0–100 scale** (no `× 100`) | `94.2` → `94.2%` |
+| `signed_percent_points` | **0–100 scale** with explicit sign | `0.8` → `+0.8%`, `-1.2` → `−1.2%` |
+| `currency` | USD formatting | `4.5` → `$4.50` |
+| `duration_s` | Auto-scales `ms` / `s` / `m s` / `h m` from seconds | `0.45` → `450ms`, `125` → `2m 5s` |
+| `bytes` | Auto-scales `B` / `KB` / `MB` / `GB` | `2048` → `2.0 KB` |
+
+> **Percent scale tip:** Use `percent` / `signed_percent` when your SQL returns ratios (`0.942`, `0.076`). Use `percent_points` / `signed_percent_points` when your SQL already returns 0–100 numbers (`94.2`, `7.6`).
+
+---
+
+### Markdown Prose, Issue Links & Details
+
+Everything outside declarative blocks renders as standard GitHub-flavored Markdown:
+- **Issue references:** Mentioning `#42` in prose or table cells renders as an interactive chip that opens issue `#42` directly inside Cubic (inline code `` `#42` `` and fenced code blocks remain literal).
+- **Collapsible sections:** Standard `<details><summary>…</summary>…</details>` blocks are supported for tucking away verbose run logs or methodology notes while other raw HTML remains safely escaped.
+- **Regular code blocks:** Any other fenced block (```` ```ts ````, ```` ```json ````, or unnamed ```` ```sql ````) renders as normal syntax-styled Markdown code.
 
 ---
 
