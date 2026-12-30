@@ -239,6 +239,26 @@ describe('Cubic Reports — sql.js execution engine', () => {
     expect(results.blocked_write.error).toContain('read-only');
   });
 
+  it('creates empty built-in cubic_issues and cubic_pull_requests tables with full schemas', async () => {
+    const { results } = await executeReportQueries(
+      { cubic_issues: [], cubic_pull_requests: [] },
+      [
+        {
+          name: 'empty_check',
+          sql: `SELECT COUNT(*) AS merged_prs FROM cubic_pull_requests WHERE merged = 1`,
+        },
+        {
+          name: 'empty_list',
+          sql: `SELECT number, title, state, author, head_ref FROM cubic_pull_requests ORDER BY updated_at DESC`,
+        },
+      ]
+    );
+    expect(results.empty_check.error).toBeUndefined();
+    expect(results.empty_check.rows).toEqual([{ merged_prs: 0 }]);
+    expect(results.empty_list.error).toBeUndefined();
+    expect(results.empty_list.rows).toEqual([]);
+  });
+
   it('formats KPI and table values accurately', () => {
     expect(formatReportValue(0.942, 'percent')).toBe('94.2%');
     expect(formatReportValue(94.2, 'percent')).toBe('94.2%');

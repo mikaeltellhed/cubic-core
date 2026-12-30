@@ -105,10 +105,20 @@ function toSqlBinding(val: unknown): string | number | null {
   }
 }
 
+const BUILTIN_TABLE_SCHEMAS: Record<string, string> = {
+  cubic_issues:
+    '"repo" TEXT, "number" INTEGER, "title" TEXT, "state" TEXT, "state_reason" TEXT, "status" TEXT, "status_category" TEXT, "type" TEXT, "author" TEXT, "assignees" TEXT, "labels" TEXT, "milestone" INTEGER, "comments" INTEGER, "created_at" TEXT, "updated_at" TEXT, "closed_at" TEXT, "url" TEXT',
+  cubic_pull_requests:
+    '"repo" TEXT, "number" INTEGER, "title" TEXT, "state" TEXT, "draft" INTEGER, "merged" INTEGER, "author" TEXT, "assignees" TEXT, "labels" TEXT, "head_ref" TEXT, "base_ref" TEXT, "additions" INTEGER, "deletions" INTEGER, "changed_files" INTEGER, "comments" INTEGER, "created_at" TEXT, "updated_at" TEXT, "merged_at" TEXT, "closed_at" TEXT, "url" TEXT',
+};
+
 function populateTable(db: Database, tableName: string, rows: Record<string, unknown>[]): void {
   if (!VALID_TABLE_NAME.test(tableName)) return;
   if (rows.length === 0) {
-    db.run(`CREATE TABLE ${quoteIdent(tableName)} ("_empty" INTEGER)`);
+    const knownSchema = BUILTIN_TABLE_SCHEMAS[tableName];
+    db.run(
+      `CREATE TABLE ${quoteIdent(tableName)} (${knownSchema ?? '"_empty" INTEGER'})`
+    );
     return;
   }
 

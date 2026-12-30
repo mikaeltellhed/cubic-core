@@ -132,6 +132,10 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
           </span>
         );
       }
+      // ISO date string (YYYY-MM-DD) stays on one crisp line
+      if (/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+        return <span className="whitespace-nowrap tabular-nums text-[var(--text-secondary)]">{val.trim()}</span>;
+      }
       // Clickable #123 issue ref
       const issueMatch = val.match(/^#(\d+)$/);
       if (issueMatch && onClickIssueRef) {
@@ -140,7 +144,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
           <button
             type="button"
             onClick={() => onClickIssueRef(num)}
-            className="font-mono-tabular text-[12px] text-[var(--accent-fg)] bg-[var(--accent-soft)] px-1.5 py-0.5 rounded hover:underline cursor-pointer"
+            className="whitespace-nowrap font-mono-tabular text-[12px] text-[var(--accent-fg)] bg-[var(--accent-soft)] px-1.5 py-0.5 rounded hover:underline cursor-pointer"
           >
             #{num}
           </button>
