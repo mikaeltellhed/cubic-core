@@ -112,6 +112,18 @@ export async function loadReportSources(
   const epoch = getWorkspaceEpoch();
   let totalBytesLoaded = 0;
 
+  // Check if the report's host repository is private (trusted team members only)
+  let contextRepoIsPrivate = false;
+  if (contextRepoFullName) {
+    const exactRepo = await db.repos.get(contextRepoFullName);
+    const matchedRepo =
+      exactRepo ??
+      (await db.repos
+        .filter((r) => r.fullName.toLowerCase() === contextRepoFullName.toLowerCase())
+        .first());
+    contextRepoIsPrivate = Boolean(matchedRepo?.private);
+  }
+
   for (const spec of effectiveSources) {
     if (options.signal?.aborted) break;
 
@@ -139,15 +151,18 @@ export async function loadReportSources(
     const usedDedicatedToken = Boolean(tokenRecord?.token);
 
     // Enforce explicit cross-repository approval when a report references a different repo.
-    // Same-org reads with a dedicated Fine-Grained PAT explicitly bound by the user in Settings
-    // are auto-approved so teams using `org/app` + `org/eval-results` get zero friction, while
-    // cross-org reads always require explicit consent.
+    // Same-org reads are auto-approved when either:
+    //  1. A dedicated Fine-Grained PAT for `dataRepo` is explicitly bound in Settings, OR
+    //  2. The report itself lives in a private repo of the same org (zero-click UX for
+    //     self-hosted GitHub Apps granted Contents: Read-only on selected data repos).
+    // Public repos and cross-org reads always require explicit consent.
     const contextOwner = contextRepoFullName?.split('/')[0]?.toLowerCase();
     const sameOrg = Boolean(contextOwner && contextOwner === owner.toLowerCase());
     const isCrossRepo =
       Boolean(contextRepoFullName) &&
       repoFullName.toLowerCase() !== contextRepoFullName!.toLowerCase();
-    if (isCrossRepo && !(sameOrg && usedDedicatedToken)) {
+    const autoApprovedSameOrg = sameOrg && (usedDedicatedToken || contextRepoIsPrivate);
+    if (isCrossRepo && !autoApprovedSameOrg) {
       const grantKey = `${contextRepoFullName!.toLowerCase()}->${repoFullName.toLowerCase()}`;
       const grant = await db.reportSourceGrants.get(grantKey);
       if (!grant) {
