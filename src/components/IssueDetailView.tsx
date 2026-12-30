@@ -125,6 +125,12 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   rateBudgets = [],
   onOpenSyncSettings,
 }) => {
+  const [subIssuesOpen, setSubIssuesOpen] = useState(true);
+  const [subComposerOpen, setSubComposerOpen] = useState(false);
+  const [subComposerMode, setSubComposerMode] = useState<'create' | 'link'>('create');
+  const [newSubTitle, setNewSubTitle] = useState('');
+  const [linkSubQuery, setLinkSubQuery] = useState('');
+
   const issue = useLiveQuery(() => db.issues.get(issueId), [issueId]);
   const parentIssue = useLiveQuery(
     () => (issue?.parentIssueKey ? db.issues.get(issue.parentIssueKey) : undefined),
@@ -135,8 +141,11 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     [issueId]
   );
   const repoIssuesForPicker = useLiveQuery(
-    () => (issue ? db.issues.where('repoFullName').equals(issue.repoFullName).toArray() : []),
-    [issue?.repoFullName]
+    () =>
+      issue && subComposerOpen && subComposerMode === 'link'
+        ? db.issues.where('repoFullName').equals(issue.repoFullName).toArray()
+        : [],
+    [issue?.repoFullName, subComposerOpen, subComposerMode]
   );
   const comments = useLiveQuery(
     () => db.comments.where('issueKey').equals(issueId).sortBy('created_at'),
@@ -169,12 +178,6 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
 
   const bodyEditBaseRef = useRef<string>('');
   const mainScrollRef = useRef<HTMLElement>(null);
-
-  const [subIssuesOpen, setSubIssuesOpen] = useState(true);
-  const [subComposerOpen, setSubComposerOpen] = useState(false);
-  const [subComposerMode, setSubComposerMode] = useState<'create' | 'link'>('create');
-  const [newSubTitle, setNewSubTitle] = useState('');
-  const [linkSubQuery, setLinkSubQuery] = useState('');
 
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [projectSearch, setProjectSearch] = useState('');

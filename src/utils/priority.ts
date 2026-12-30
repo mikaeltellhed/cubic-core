@@ -31,13 +31,26 @@ export function parsePriorityName(name?: string | null): PriorityLevel {
   return 0;
 }
 
+const priorityCache = new WeakMap<object, { vals: unknown; level: PriorityLevel }>();
+
 /** Reads Priority purely from GitHub's native Issue Field ("Priority") — zero label hacks */
 export function getIssuePriority(issue: Pick<GitHubIssue, 'issueFieldValues'>): PriorityLevel {
   const vals = issue.issueFieldValues;
   if (!vals || vals.length === 0) return 0;
-  const field = vals.find((v) => v.fieldName.toLowerCase() === 'priority');
-  if (!field || field.value === null || field.value === undefined) return 0;
-  return parsePriorityName(String(field.value));
+  const cached = priorityCache.get(issue);
+  if (cached && cached.vals === vals) return cached.level;
+  let level: PriorityLevel = 0;
+  for (let i = 0; i < vals.length; i++) {
+    const v = vals[i];
+    if (v.fieldName.toLowerCase() === 'priority') {
+      if (v.value !== null && v.value !== undefined) {
+        level = parsePriorityName(String(v.value));
+      }
+      break;
+    }
+  }
+  priorityCache.set(issue, { vals, level });
+  return level;
 }
 
 export const NATIVE_STATE_META: Record<
@@ -156,6 +169,11 @@ export function parseGitHubIssueStatus(status?: GitHubIssueStatus | null): Issue
   }
 }
 
+const nativeStateCache = new WeakMap<
+  object,
+  { state: string; reason: unknown; status: unknown; result: IssueNativeState }
+>();
+
 /**
  * Resolves native GitHub Issue Status directly from GitHub's `.status` field,
  * falling back cleanly to `state` + `state_reason` for repos where Issue Statuses are not enabled.
@@ -164,13 +182,32 @@ export function parseGitHubIssueStatus(status?: GitHubIssueStatus | null): Issue
 export function getIssueNativeState(
   issue: Pick<GitHubIssue, 'state' | 'state_reason' | 'issueStatus'>
 ): IssueNativeState {
-  const fromStatus = parseGitHubIssueStatus(issue.issueStatus);
-  if (fromStatus) return fromStatus;
-
-  if (issue.state === 'closed') {
-    return issue.state_reason === 'not_planned' ? 'canceled' : 'done';
+  const cached = nativeStateCache.get(issue);
+  if (
+    cached &&
+    cached.state === issue.state &&
+    cached.reason === issue.state_reason &&
+    cached.status === issue.issueStatus
+  ) {
+    return cached.result;
   }
-  return 'todo';
+
+  const fromStatus = parseGitHubIssueStatus(issue.issueStatus);
+  const result: IssueNativeState = fromStatus
+    ? fromStatus
+    : issue.state === 'closed'
+      ? issue.state_reason === 'not_planned'
+        ? 'canceled'
+        : 'done'
+      : 'todo';
+
+  nativeStateCache.set(issue, {
+    state: issue.state,
+    reason: issue.state_reason,
+    status: issue.issueStatus,
+    result,
+  });
+  return result;
 }
 
 export function applyNativeStateToIssue(nextState: IssueNativeState): {

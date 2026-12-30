@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CheckSquare, Diamond, MessageSquare, Plus } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type { DisplayOptions, GitHubIssue, GitHubLabel, GitHubMilestone, IssueNativeState } from '../types/github';
-import { parseTaskStats } from '../utils/markdown';
+import { getIssueTaskStats } from '../utils/tasks';
 import {
   BOARD_NATIVE_STATE_ORDER,
   getIssueNativeState,
@@ -23,7 +23,7 @@ interface BoardViewProps {
   onCreateInStatus: (state: IssueNativeState) => void;
 }
 
-export const BoardView: React.FC<BoardViewProps> = ({
+export const BoardView: React.FC<BoardViewProps> = React.memo(({
   issues,
   display,
   labelColorMap,
@@ -47,18 +47,24 @@ export const BoardView: React.FC<BoardViewProps> = ({
     return map;
   }, [issues]);
 
-  const columns: IssueNativeState[] = display.showClosed
-    ? BOARD_NATIVE_STATE_ORDER
-    : BOARD_NATIVE_STATE_ORDER.filter((s) => s !== 'done' && s !== 'canceled');
+  const columns = useMemo<IssueNativeState[]>(
+    () =>
+      display.showClosed
+        ? BOARD_NATIVE_STATE_ORDER
+        : BOARD_NATIVE_STATE_ORDER.filter((s) => s !== 'done' && s !== 'canceled'),
+    [display.showClosed]
+  );
 
-  const grouped = new Map<IssueNativeState, GitHubIssue[]>();
-  for (const col of columns) grouped.set(col, []);
-
-  for (const issue of issues) {
-    const state = getIssueNativeState(issue);
-    const list = grouped.get(state);
-    if (list) list.push(issue);
-  }
+  const grouped = useMemo(() => {
+    const map = new Map<IssueNativeState, GitHubIssue[]>();
+    for (const col of columns) map.set(col, []);
+    for (const issue of issues) {
+      const state = getIssueNativeState(issue);
+      const list = map.get(state);
+      if (list) list.push(issue);
+    }
+    return map;
+  }, [columns, issues]);
 
   const handleDrop = (targetState: IssueNativeState) => {
     if (draggedIssueId) {
@@ -116,7 +122,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
                 const milestone = issue.milestoneNumber
                   ? milestoneMap.get(`${issue.repoFullName}::m::${issue.milestoneNumber}`)
                   : undefined;
-                const tasks = parseTaskStats(issue.body);
+                const tasks = getIssueTaskStats(issue);
 
                 return (
                   <div
@@ -127,9 +133,13 @@ export const BoardView: React.FC<BoardViewProps> = ({
                       setDraggedIssueId(null);
                       setDragOverCol(null);
                     }}
-                    onMouseEnter={() => void syncEngine.prefetchIssueDetails(issue.id)}
-                    onClick={() => onOpenIssue(issue.id)}
-                    className={`p-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] cursor-pointer transition-all space-y-2 ${
+                    onMouseEnter={() => syncEngine.scheduleIssuePrefetch(issue.id)}
+                    onMouseLeave={() => syncEngine.cancelPrefetch(issue.id)}
+                    onClick={() => {
+                      syncEngine.cancelPrefetch();
+                      onOpenIssue(issue.id);
+                    }}
+                    className={`p-3 rounded-[8px] bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] cursor-pointer space-y-2 ${
                       draggedIssueId === issue.id ? 'opacity-50' : ''
                     }`}
                   >
@@ -253,4 +263,6 @@ export const BoardView: React.FC<BoardViewProps> = ({
       })}
     </div>
   );
-};
+});
+
+BoardView.displayName = 'BoardView';

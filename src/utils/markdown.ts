@@ -1,11 +1,10 @@
 import { marked } from 'marked';
-
-export interface TaskListStats {
-  completed: number;
-  total: number;
-}
-
-const TASK_LINE_REGEX = /^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/gm;
+export {
+  getIssueTaskStats,
+  parseTaskStats,
+  toggleTaskInMarkdown,
+  type TaskListStats,
+} from './tasks';
 
 function escapeHtml(input: string): string {
   return input
@@ -14,33 +13,6 @@ function escapeHtml(input: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-/** Count GitHub-style markdown task list items (`- [ ]` / `- [x]`) */
-export function parseTaskStats(markdown: string): TaskListStats {
-  if (!markdown) return { completed: 0, total: 0 };
-  let total = 0;
-  let completed = 0;
-  const regex = new RegExp(TASK_LINE_REGEX.source, 'gm');
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(markdown)) !== null) {
-    total += 1;
-    if (match[2].toLowerCase() === 'x') {
-      completed += 1;
-    }
-  }
-  return { completed, total };
-}
-
-/** Toggle the N-th (0-indexed) markdown task list checkbox in body text */
-export function toggleTaskInMarkdown(markdown: string, taskIndex: number): string {
-  let idx = 0;
-  return markdown.replace(TASK_LINE_REGEX, (full, prefix: string, state: string, suffix: string) => {
-    const currentIdx = idx++;
-    if (currentIdx !== taskIndex) return full;
-    const nextState = state.toLowerCase() === 'x' ? ' ' : 'x';
-    return `${prefix}${nextState}${suffix}`;
-  });
 }
 
 /** Render GitHub-Flavored Markdown to HTML string with interactive task indices and #123 issue/PR links */

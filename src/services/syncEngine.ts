@@ -61,6 +61,8 @@ import {
   computeSyncMode,
   type PollJobKind,
 } from './sync/scheduler';
+import { PrefetchController } from './sync/prefetch';
+import { pruneWorkspaceCache, type CachePruneReport } from './sync/cachePruner';
 import type { SyncMode } from '../types/github';
 
 type SyncListener = (state: SyncRuntimeState) => void;
@@ -124,6 +126,8 @@ class SyncEngine {
   private repoPullsForbiddenUntil = new Map<string, number>();
   private issuePollInFlight = new Set<string>();
   private lastIssueProjectCheckAt = new Map<string, number>();
+  private lastIssueLinkedPrCheckAt = new Map<string, number>();
+  private lastAccessTouchAt = new Map<string, number>();
   private lastTimelinePageFull = new Map<string, boolean>();
   private jobNextDue = new Map<string, number>();
   private repoHeartbeatCache = new Map<string, { totalCount: number; latestUpdatedAt: string | null }>();
@@ -143,10 +147,60 @@ class SyncEngine {
   };
   private lastLocalWriteAt = 0;
   private lastUserInputAt = Date.now();
+  private lastCachePruneAt = 0;
   private bgRunning = false;
   private bgAbortController: AbortController | null = null;
   private tempCounter = -1;
   private lastMutationTs = 0;
+  private session304Hits = 0;
+  private prefetchController = new PrefetchController({
+    prefetchIssue: (id) => this.prefetchIssueDetails(id, false, { fromHover: true }),
+    prefetchPull: (id) => this.syncPullRequestDetails(id, { fromHover: true }),
+  });
+
+  getSession304Hits(): number {
+    return this.session304Hits;
+  }
+
+  /** Run LRU detail pruning and optional closed-window compaction */
+  async compactCache(compactClosed = true): Promise<CachePruneReport> {
+    this.lastCachePruneAt = Date.now();
+    return pruneWorkspaceCache({
+      openIssueId: this.localInterest.openIssueId,
+      compactClosed,
+    });
+  }
+
+  /** Intent-debounced hover/keyboard prefetch (cancels automatically on leave/click) */
+  scheduleIssuePrefetch(issueId: string, delayMs = 180): void {
+    this.prefetchController.scheduleIssue(issueId, delayMs);
+  }
+
+  schedulePullRequestPrefetch(prId: string, delayMs = 180): void {
+    this.prefetchController.schedulePullRequest(prId, delayMs);
+  }
+
+  cancelPrefetch(id?: string): void {
+    this.prefetchController.cancel(id);
+  }
+
+  /** Record LRU access timestamp on an issue (throttled to avoid Dexie write churn) */
+  touchIssueAccess(issueId: string): void {
+    const now = Date.now();
+    const last = this.lastAccessTouchAt.get(issueId) ?? 0;
+    if (now - last < 60_000) return;
+    this.lastAccessTouchAt.set(issueId, now);
+    void db.issues.update(issueId, { lastAccessedAt: now }).catch(() => {});
+  }
+
+  /** Record LRU access timestamp on a pull request (throttled to avoid Dexie write churn) */
+  touchPullRequestAccess(prId: string): void {
+    const now = Date.now();
+    const last = this.lastAccessTouchAt.get(prId) ?? 0;
+    if (now - last < 60_000) return;
+    this.lastAccessTouchAt.set(prId, now);
+    void db.pullRequests.update(prId, { lastAccessedAt: now }).catch(() => {});
+  }
 
   private nextMutationCreatedAt(): string {
     this.lastMutationTs = Math.max(Date.now(), this.lastMutationTs + 1);
@@ -2836,11 +2890,14 @@ class SyncEngine {
         db.timeline,
         db.labels,
         db.milestones,
+        db.projectItems,
         db.pullRequests,
         db.pullReviews,
         db.pullReviewComments,
         db.collaborators,
         db.mutations,
+        db.readState,
+        db.drafts,
         db.httpCache,
       ],
       async () => {
@@ -2850,11 +2907,15 @@ class SyncEngine {
         await db.timeline.where('repoFullName').equals(fullName).delete();
         await db.labels.where('repoFullName').equals(fullName).delete();
         await db.milestones.where('repoFullName').equals(fullName).delete();
+        await db.projectItems.where('repoFullName').equals(fullName).delete();
         await db.pullRequests.where('repoFullName').equals(fullName).delete();
         await db.pullReviews.where('repoFullName').equals(fullName).delete();
         await db.pullReviewComments.where('repoFullName').equals(fullName).delete();
         await db.collaborators.where('repoFullName').equals(fullName).delete();
         await db.mutations.where('repoFullName').equals(fullName).delete();
+        await db.readState.where('issueKey').startsWith(`${fullName}#`).delete();
+        await db.drafts.where('key').startsWith(`comment::${fullName}#`).delete();
+        await db.drafts.where('key').startsWith(`comment::${fullName}!`).delete();
         await db.httpCache.where('repoFullName').equals(fullName).delete();
       }
     );
@@ -2987,19 +3048,19 @@ class SyncEngine {
           rawIssues: catchUp.issues,
           actorId,
           startedAt: catchUp.startedAt,
-          cacheEntry: catchUp.complete
-            ? {
-                key: cacheKey,
-                scope: 'repo_issues',
-                repoFullName: fullName,
-                url: canonicalUrl,
-                etag: head.etag,
-                lastModified: head.lastModified,
-                watermark: highestWatermark,
-                checkedAt: Date.now(),
-                changedAt: Date.now(),
-              }
-            : null,
+          // Always advance watermark (leaving ETag unset if incomplete) so >500-item bursts
+          // never infinite-loop re-fetching the exact same 5 pages every tick
+          cacheEntry: {
+            key: cacheKey,
+            scope: 'repo_issues',
+            repoFullName: fullName,
+            url: canonicalUrl,
+            etag: catchUp.complete ? head.etag : undefined,
+            lastModified: catchUp.complete ? head.lastModified : undefined,
+            watermark: highestWatermark,
+            checkedAt: Date.now(),
+            changedAt: Date.now(),
+          },
         });
         allChangedIds.push(...catchApplied.changedIssueIds);
       }
@@ -3102,7 +3163,7 @@ class SyncEngine {
       let issueChangedCount = 0;
 
       if (res.notModified && !options.force) {
-        await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+        this.session304Hits += 1;
         if (cachedIssue) await db.httpCache.update(issueCacheKey, { checkedAt: now });
       } else if (res.issue) {
         const applied = await applyRemoteIssuesTransactional({
@@ -3170,7 +3231,7 @@ class SyncEngine {
 
       if (tlRes) {
         if (tlRes.notModified) {
-          await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+          this.session304Hits += 1;
           if (cachedTl) await db.httpCache.update(tlCacheKey, { checkedAt: Date.now() });
         } else {
           this.lastTimelinePageFull.set(issueId, tlRes.lastPageCount >= 100);
@@ -3224,7 +3285,7 @@ class SyncEngine {
         const cRes = await githubApi
           .listCommentsConditional(repo.owner, repo.name, issue.number, token, {
             etag: cachedComments?.etag,
-            page: 1,
+            page: needsFullCommentsScan ? 1 : cachedComments?.lastPage ?? 1,
             maxPages: 5,
             signal: options.signal,
           })
@@ -3232,7 +3293,7 @@ class SyncEngine {
 
         if (cRes) {
           if (cRes.notModified) {
-            await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+            this.session304Hits += 1;
             if (cachedComments) await db.httpCache.update(commentsCacheKey, { checkedAt: Date.now() });
           } else {
             const cRec = await reconcileIssueActivityTransactional({
@@ -3243,7 +3304,7 @@ class SyncEngine {
               rawComments: cRes.comments,
               commentsComplete: cRes.complete,
               cacheEntries:
-                cRes.complete && cRes.lastPage === 1 && cRes.etag
+                cRes.complete && cRes.etag
                   ? [
                       {
                         key: commentsCacheKey,
@@ -3251,7 +3312,7 @@ class SyncEngine {
                         repoFullName: repo.fullName,
                         url: commentsBaseUrl,
                         etag: cRes.etag,
-                        lastPage: 1,
+                        lastPage: cRes.lastPage,
                         checkedAt: Date.now(),
                         changedAt: Date.now(),
                       },
@@ -3322,7 +3383,17 @@ class SyncEngine {
                 await db.projectItems.delete(old.id);
               }
             }
-            const toPut = projRes.items.filter((pi) => !activeProjItemIds.has(pi.id));
+            const existingById = new Map(existingForIssue.map((pi) => [pi.id, pi]));
+            const toPut = projRes.items.filter((pi) => {
+              if (activeProjItemIds.has(pi.id)) return false;
+              const prev = existingById.get(pi.id);
+              if (!prev) return true;
+              return (
+                prev.statusOptionId !== pi.statusOptionId ||
+                prev.statusValue !== pi.statusValue ||
+                JSON.stringify(prev.fieldValues) !== JSON.stringify(pi.fieldValues)
+              );
+            });
             if (toPut.length > 0) await db.projectItems.bulkPut(toPut);
           });
         }
@@ -3334,10 +3405,16 @@ class SyncEngine {
         signal: options.signal,
       });
 
-      // Quietly refresh official GraphQL linked pull requests for this issue (1-point query; skips on forbidden cooldown)
-      const prsChanged = await this.syncIssueLinkedPullRequests(issueId, {
-        signal: options.signal,
-      });
+      // Quietly refresh official GraphQL linked pull requests with a 5-minute TTL (unless issue changed or forced)
+      const lastPrCheck = this.lastIssueLinkedPrCheckAt.get(issueId) ?? 0;
+      const shouldCheckLinkedPrs =
+        Boolean(options.force) || issueChangedCount > 0 || Date.now() - lastPrCheck >= 300_000;
+      const prsChanged = shouldCheckLinkedPrs
+        ? await this.syncIssueLinkedPullRequests(issueId, { signal: options.signal }).then((r) => {
+            this.lastIssueLinkedPrCheckAt.set(issueId, Date.now());
+            return r;
+          })
+        : false;
 
       const changed =
         issueChangedCount > 0 ||
@@ -3454,24 +3531,41 @@ class SyncEngine {
         return;
       }
 
-      // Full sync: paginated issues + labels + milestones + collaborators
-      const [issuesRes, labelsRes, milestonesRes] = await Promise.all([
-        githubApi.fetchIssuesPaginated(repo.owner, repo.name, token, { maxPages: 5 }),
+      // Smart windowed full sync:
+      // 1) All OPEN issues (never crowded out by closed/merged history)
+      // 2) CLOSED issues updated within `cacheWindowDays` (default 90d, capped at 300)
+      // 3) Labels + milestones in parallel
+      const windowDays = settings.cacheWindowDays ?? 90;
+      const closedCutoffIso = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000).toISOString();
+
+      const [openIssuesRes, closedIssuesRes, labelsRes, milestonesRes] = await Promise.all([
+        githubApi.fetchIssuesByStateWindowed(repo.owner, repo.name, token, {
+          state: 'open',
+          maxPages: 10,
+          maxIssues: 1000,
+        }),
+        githubApi.fetchIssuesByStateWindowed(repo.owner, repo.name, token, {
+          state: 'closed',
+          since: closedCutoffIso,
+          maxPages: 4,
+          maxIssues: 300,
+        }),
         githubApi.listLabels(repo.owner, repo.name, token),
         githubApi.listMilestones(repo.owner, repo.name, token),
       ]);
 
+      const combinedIssues = [...openIssuesRes.issues, ...closedIssuesRes.issues];
       let highestWatermark: string | undefined;
-      for (const raw of issuesRes.issues) {
-        if (typeof raw.updated_at === 'string' && (!highestWatermark || raw.updated_at > highestWatermark)) {
-          highestWatermark = raw.updated_at;
+      for (const ts of [openIssuesRes.highestUpdatedAt, closedIssuesRes.highestUpdatedAt]) {
+        if (ts && (!highestWatermark || ts > highestWatermark)) {
+          highestWatermark = ts;
         }
       }
 
       const canonicalUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/issues?state=all&sort=updated&direction=desc&per_page=50`;
       await applyRemoteIssuesTransactional({
         repoFullName: fullName,
-        rawIssues: issuesRes.issues,
+        rawIssues: combinedIssues,
         actorId,
         startedAt: Date.now(),
         cacheEntry: {
@@ -3485,6 +3579,12 @@ class SyncEngine {
         },
       });
 
+      await db.repos.update(fullName, {
+        issuesClosedPage: 0,
+        issuesClosedOldestAt: closedIssuesRes.oldestUpdatedAt ?? closedCutoffIso,
+        issuesClosedComplete: false,
+      });
+
       if (!labelsRes.notModified) {
         const mapped = labelsRes.labels.map((l) => mapRawLabel(l, fullName));
         if (mapped.length > 0) await db.labels.bulkPut(mapped);
@@ -3494,6 +3594,9 @@ class SyncEngine {
         const mapped = milestonesRes.milestones.map((m) => mapRawMilestone(m, fullName));
         if (mapped.length > 0) await db.milestones.bulkPut(mapped);
       }
+
+      // Windowed PR sync: all open PRs + closed/merged PRs within `cacheWindowDays` (capped at 200)
+      void this.syncRepoPullRequestsWindowed(fullName);
 
       let etagCollaborators = repo.etagCollaborators;
       try {
@@ -3790,10 +3893,12 @@ class SyncEngine {
         if (JSON.stringify(latest.issueFieldValues ?? []) !== JSON.stringify(res.values)) {
           changed = true;
         }
-        await db.issues.update(issueId, {
-          issueFieldValues: res.values,
-          issueFieldsLoadedAt: new Date().toISOString(),
-        });
+        if (changed || !latest.issueFieldsLoadedAt) {
+          await db.issues.update(issueId, {
+            issueFieldValues: res.values,
+            issueFieldsLoadedAt: new Date().toISOString(),
+          });
+        }
         await db.httpCache.put({
           key: cacheKey,
           scope: 'issue_fields',
@@ -4004,7 +4109,7 @@ class SyncEngine {
           .toArray();
         const existingMap = new Map(existingList.map((p) => [p.id, p]));
 
-        const mappedList: GitHubPullRequest[] = [];
+        const changedList: GitHubPullRequest[] = [];
         for (const raw of res.pulls) {
           const id = `${repo.fullName}!${raw.number}`;
           const prev = existingMap.get(id);
@@ -4018,12 +4123,12 @@ class SyncEngine {
             prev.body !== mapped.body
           ) {
             changed = true;
+            changedList.push(mapped);
           }
-          mappedList.push(mapped);
         }
 
-        if (mappedList.length > 0) {
-          await db.pullRequests.bulkPut(mappedList);
+        if (changedList.length > 0) {
+          await db.pullRequests.bulkPut(changedList);
         }
 
         await db.httpCache.put({
@@ -4045,6 +4150,254 @@ class SyncEngine {
     }
   }
 
+  /** Windowed Pull Request sync: fetches all open PRs + closed/merged PRs within `cacheWindowDays` */
+  async syncRepoPullRequestsWindowed(
+    repoFullName: string
+  ): Promise<{ loaded: number; forbidden: boolean }> {
+    const key = repoFullName.toLowerCase();
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { loaded: 0, forbidden: false };
+    }
+    const repo = await db.repos.get(repoFullName);
+    if (!repo || repo.isDemo) return { loaded: 0, forbidden: false };
+    const token = await ensureFreshToken(settings.githubToken);
+
+    const windowDays = settings.cacheWindowDays ?? 90;
+    const cutoffIso = new Date(Date.now() - windowDays * 24 * 60 * 60 * 1000).toISOString();
+
+    const [openRes, closedRes] = await Promise.all([
+      githubApi.fetchPullRequestsByStateWindowed(repo.owner, repo.name, token, {
+        state: 'open',
+        maxPages: 5,
+        maxPrs: 500,
+      }),
+      githubApi.fetchPullRequestsByStateWindowed(repo.owner, repo.name, token, {
+        state: 'closed',
+        cutoffIso,
+        maxPages: 3,
+        maxPrs: 200,
+      }),
+    ]);
+
+    if (openRes.forbidden || closedRes.forbidden) {
+      this.repoPullsForbiddenUntil.set(key, Date.now() + 600_000);
+      this.emit({ pullsAccessError: 'forbidden' });
+      return { loaded: 0, forbidden: true };
+    }
+    if (this.state.pullsAccessError) {
+      this.emit({ pullsAccessError: null });
+    }
+
+    const combined = [...openRes.pulls, ...closedRes.pulls];
+    const existingList = await db.pullRequests
+      .where('repoFullName')
+      .equals(repo.fullName)
+      .toArray();
+    const existingMap = new Map(existingList.map((p) => [p.id, p]));
+    const toPut: GitHubPullRequest[] = [];
+    for (const raw of combined) {
+      const id = `${repo.fullName}!${raw.number}`;
+      const mapped = mapRawPullRequest(raw, repo.fullName, existingMap.get(id));
+      toPut.push(mapped);
+    }
+
+    await db.transaction('rw', [db.pullRequests, db.repos], async () => {
+      if (toPut.length > 0) await db.pullRequests.bulkPut(toPut);
+      await db.repos.update(repo.fullName, {
+        prsClosedPage: closedRes.lastPage,
+        prsClosedOldestAt: closedRes.oldestUpdatedAt ?? cutoffIso,
+        prsClosedComplete: !closedRes.hasMore,
+      });
+    });
+
+    return { loaded: toPut.length, forbidden: false };
+  }
+
+  /** On-demand historical hydration: load the next page (~100) of older closed issues for a repo */
+  async loadOlderIssues(
+    repoFullName: string
+  ): Promise<{ loadedCount: number; hasMore: boolean }> {
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { loadedCount: 0, hasMore: true };
+    }
+    const repo = await db.repos.get(repoFullName);
+    if (!repo || repo.isDemo) return { loadedCount: 0, hasMore: false };
+
+    const token = await ensureFreshToken(settings.githubToken);
+    const actorId = settings.viewer?.id ?? null;
+    const existingIds = new Set(
+      (await db.issues.where('repoFullName').equals(repoFullName).primaryKeys()) as string[]
+    );
+
+    let nextPage = Math.max(1, (repo.issuesClosedPage ?? 0) + 1);
+    let totalNewLoaded = 0;
+    let hasMore = true;
+    let oldestUpdatedAt = repo.issuesClosedOldestAt ?? null;
+
+    // Advance up to 3 pages per click if page 1 overlaps already-cached window items
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await githubApi.fetchIssuesByStateWindowed(repo.owner, repo.name, token, {
+        state: 'closed',
+        startPage: nextPage,
+        maxPages: 1,
+        maxIssues: 100,
+      });
+
+      if (res.issues.length > 0) {
+        await applyRemoteIssuesTransactional({
+          repoFullName,
+          rawIssues: res.issues,
+          actorId,
+          startedAt: Date.now(),
+          cacheEntry: null,
+        });
+        for (const raw of res.issues) {
+          const id = `${repoFullName}#${raw.number}`;
+          if (!existingIds.has(id)) {
+            existingIds.add(id);
+            totalNewLoaded += 1;
+          }
+        }
+      }
+
+      oldestUpdatedAt = res.oldestUpdatedAt ?? oldestUpdatedAt;
+      hasMore = res.hasMore;
+      nextPage = res.lastPage + 1;
+      if (totalNewLoaded > 0 || !hasMore) break;
+    }
+
+    await db.repos.update(repoFullName, {
+      issuesClosedPage: nextPage - 1,
+      issuesClosedOldestAt: oldestUpdatedAt,
+      issuesClosedComplete: !hasMore,
+    });
+
+    return { loadedCount: totalNewLoaded, hasMore };
+  }
+
+  /** On-demand historical hydration: load the next page (~100) of older merged/closed PRs for a repo */
+  async loadOlderPullRequests(
+    repoFullName: string
+  ): Promise<{ loadedCount: number; hasMore: boolean }> {
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { loadedCount: 0, hasMore: true };
+    }
+    const repo = await db.repos.get(repoFullName);
+    if (!repo || repo.isDemo) return { loadedCount: 0, hasMore: false };
+
+    const token = await ensureFreshToken(settings.githubToken);
+    const startPage = Math.max(1, (repo.prsClosedPage ?? 0) + 1);
+    const res = await githubApi.fetchPullRequestsByStateWindowed(repo.owner, repo.name, token, {
+      state: 'closed',
+      startPage,
+      maxPages: 1,
+      maxPrs: 100,
+    });
+
+    if (res.forbidden) {
+      return { loadedCount: 0, hasMore: false };
+    }
+
+    const existingList = await db.pullRequests
+      .where('repoFullName')
+      .equals(repoFullName)
+      .toArray();
+    const existingMap = new Map(existingList.map((p) => [p.id, p]));
+    const toPut = res.pulls.map((raw) =>
+      mapRawPullRequest(raw, repoFullName, existingMap.get(`${repoFullName}!${raw.number}`))
+    );
+
+    await db.transaction('rw', [db.pullRequests, db.repos], async () => {
+      if (toPut.length > 0) await db.pullRequests.bulkPut(toPut);
+      await db.repos.update(repoFullName, {
+        prsClosedPage: res.lastPage,
+        prsClosedOldestAt: res.oldestUpdatedAt ?? repo.prsClosedOldestAt,
+        prsClosedComplete: !res.hasMore,
+      });
+    });
+
+    return { loadedCount: toPut.length, hasMore: res.hasMore };
+  }
+
+  /**
+   * Explicit user-triggered GitHub Search fallback: queries GitHub Search API for older
+   * issues/PRs outside the local cache window and hydrates matching records into IndexedDB.
+   */
+  async searchGitHubAndHydrate(params: {
+    query: string;
+    repoFullName?: string | 'all';
+    kind: 'issue' | 'pr';
+  }): Promise<{ totalCount: number; hydratedCount: number }> {
+    const trimmed = params.query.trim();
+    if (!trimmed) return { totalCount: 0, hydratedCount: 0 };
+
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { totalCount: 0, hydratedCount: 0 };
+    }
+    const token = await ensureFreshToken(settings.githubToken);
+    const repos = await db.repos.filter((r) => !r.isDemo).toArray();
+    const targetRepos =
+      params.repoFullName && params.repoFullName !== 'all'
+        ? repos.filter((r) => r.fullName === params.repoFullName)
+        : repos.slice(0, 8);
+    if (targetRepos.length === 0) return { totalCount: 0, hydratedCount: 0 };
+
+    const repoQualifiers = targetRepos.map((r) => `repo:${r.fullName}`).join(' ');
+    const kindQualifier = params.kind === 'pr' ? 'is:pr' : 'is:issue';
+    const fullQuery = `${trimmed} ${kindQualifier} ${repoQualifiers}`;
+
+    const res = await githubApi.searchIssuesAndPulls(fullQuery, token, { perPage: 30 });
+    let hydratedCount = 0;
+
+    if (params.kind === 'issue') {
+      const byRepo = new Map<string, Record<string, unknown>[]>();
+      for (const item of res.items) {
+        const repoUrl = typeof item.repository_url === 'string' ? item.repository_url : '';
+        const match = repoUrl.match(/\/repos\/([^/]+\/[^/]+)$/);
+        const repoName = match?.[1] ?? targetRepos[0]?.fullName;
+        if (!repoName) continue;
+        const list = byRepo.get(repoName) ?? [];
+        list.push(item);
+        byRepo.set(repoName, list);
+      }
+      const actorId = settings.viewer?.id ?? null;
+      for (const [repoName, rawList] of byRepo.entries()) {
+        await applyRemoteIssuesTransactional({
+          repoFullName: repoName,
+          rawIssues: rawList,
+          actorId,
+          startedAt: Date.now(),
+          cacheEntry: null,
+        });
+        hydratedCount += rawList.length;
+      }
+    } else {
+      const toPut: GitHubPullRequest[] = [];
+      for (const item of res.items) {
+        const repoUrl = typeof item.repository_url === 'string' ? item.repository_url : '';
+        const match = repoUrl.match(/\/repos\/([^/]+\/[^/]+)$/);
+        const repoName = match?.[1] ?? targetRepos[0]?.fullName;
+        if (!repoName || typeof item.number !== 'number') continue;
+        const existing = await db.pullRequests.get(`${repoName}!${item.number}`);
+        const rawPr = {
+          ...item,
+          merged_at: (item.pull_request as { merged_at?: string | null } | undefined)?.merged_at ?? null,
+        };
+        toPut.push(mapRawPullRequest(rawPr, repoName, existing));
+      }
+      if (toPut.length > 0) {
+        await db.pullRequests.bulkPut(toPut);
+        hydratedCount = toPut.length;
+      }
+    }
+
+    return { totalCount: res.totalCount, hydratedCount };
+  }
+
   async syncAllPullRequests(repoFullName: string | 'all' = 'all', force = false): Promise<void> {
     if (repoFullName !== 'all') {
       await this.syncRepoPullRequests(repoFullName, { force, background: false });
@@ -4059,11 +4412,15 @@ class SyncEngine {
   /** Fetch full PR details (diff stats, conversation comments, timeline, reviews & inline review comments) */
   async syncPullRequestDetails(
     prId: string,
-    options: { force?: boolean; signal?: AbortSignal } = {}
+    options: { force?: boolean; signal?: AbortSignal; fromHover?: boolean } = {}
   ): Promise<boolean> {
     if (this.prDetailInFlight.has(prId)) return false;
     const settings = await getSettings();
     if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return false;
+    }
+
+    if (options.fromHover && requestGovernor.getStretchFactor('core') > 1) {
       return false;
     }
 
@@ -4073,13 +4430,23 @@ class SyncEngine {
     const prNumber = Number(prId.slice(bangIdx + 1));
     if (!repoFullName.includes('/') || !Number.isFinite(prNumber) || prNumber <= 0) return false;
 
+      const existing = await db.pullRequests.get(prId);
+      if (existing) this.touchPullRequestAccess(prId);
+      // Freshness gate: avoid redundant 5-call PR detail fetches on hover or reopen when already fresh
+    if (
+      !options.force &&
+      existing?.detailsLoadedAt &&
+      existing.detailsLoadedAt >= existing.updated_at
+    ) {
+      return false;
+    }
+
     const [owner, name] = repoFullName.split('/');
     const token = await ensureFreshToken(settings.githubToken);
 
     this.prDetailInFlight.add(prId);
     try {
       const actorId = settings.viewer?.id ?? null;
-      const existing = await db.pullRequests.get(prId);
       const prUrl = `https://api.github.com/repos/${owner}/${name}/pulls/${prNumber}`;
       const cacheKey = makeHttpCacheKey(actorId, prUrl);
       const cached = options.force ? undefined : await db.httpCache.get(cacheKey);
@@ -4625,7 +4992,7 @@ class SyncEngine {
       const now = Date.now();
       if (res.notModified) {
         if (cached) await db.httpCache.update(cacheKey, { checkedAt: now });
-        await db.repos.update(repo.fullName, { cacheHits304: (repo.cacheHits304 ?? 0) + 1 }).catch(() => {});
+        this.session304Hits += 1;
         return;
       }
 
@@ -4659,10 +5026,18 @@ class SyncEngine {
   }
 
   /** Hover / focus / open prefetch: conditionally loads timeline (with comments) & sub-issues */
-  async prefetchIssueDetails(issueId: string, force = false): Promise<void> {
+  async prefetchIssueDetails(
+    issueId: string,
+    force = false,
+    options: { fromHover?: boolean } = {}
+  ): Promise<void> {
     if (this.prefetchedInFlight.has(issueId)) return;
     const settings = await getSettings();
     if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+
+    if (options.fromHover && requestGovernor.getStretchFactor('core') > 1) {
+      return;
+    }
 
     const issue = await db.issues.get(issueId);
     if (!issue || issue.number <= 0) return;
@@ -4733,11 +5108,13 @@ class SyncEngine {
         }
       }
 
-      if ((issue.subIssuesSummary?.total ?? 0) > 0) {
+      if ((issue.subIssuesSummary?.total ?? 0) > 0 && !options.fromHover) {
         void this.prefetchSubIssues(issueId, force);
       }
-      void this.syncIssueFieldValues(issueId, { force });
-      void this.syncIssueLinkedPullRequests(issueId);
+      if (!options.fromHover) {
+        void this.syncIssueFieldValues(issueId, { force });
+        void this.syncIssueLinkedPullRequests(issueId);
+      }
     } catch {
       // Silent prefetch failure — user still sees cached content
     } finally {
@@ -4837,6 +5214,14 @@ class SyncEngine {
         this.rescheduleSoon(5_000);
         nextScheduled = true;
         return;
+      }
+
+      if (this.coordinator?.isLeader() && now - this.lastCachePruneAt > 30 * 60_000) {
+        this.lastCachePruneAt = now;
+        void pruneWorkspaceCache({
+          openIssueId: this.localInterest.openIssueId,
+          compactClosed: false,
+        }).catch(() => {});
       }
 
       if (mode === 'offline' || mode === 'hidden' || mode === 'sleeping') {
@@ -4958,7 +5343,7 @@ class SyncEngine {
         });
       }
 
-      // View-aware Projects list polling while sitting on ProjectsView
+      // View-aware Projects list polling while sitting on ProjectsView (metadata only; avoid 10x500 item storm)
       if (merged.viewingProjects) {
         jobs.push({
           key: 'projects_list',
@@ -4967,7 +5352,7 @@ class SyncEngine {
           conditional: false,
           run: async () => {
             if (requestGovernor.canRunBackgroundPoll('graphql', true)) {
-              await this.syncProjects({ syncItems: true });
+              await this.syncProjects({ syncItems: false });
             }
           },
         });

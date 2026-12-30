@@ -16,9 +16,14 @@ export function getEffectiveSubIssueCounts(
   issue: GitHubIssue,
   childrenByParent: Map<string, GitHubIssue[]>
 ): { total: number; completed: number } {
-  const cachedChildren = childrenByParent.get(issue.id) ?? [];
-  const cachedTotal = cachedChildren.length;
-  const cachedCompleted = cachedChildren.filter((c) => c.state === 'closed').length;
+  const cachedChildren = childrenByParent.get(issue.id);
+  const cachedTotal = cachedChildren ? cachedChildren.length : 0;
+  let cachedCompleted = 0;
+  if (cachedChildren) {
+    for (let i = 0; i < cachedChildren.length; i++) {
+      if (cachedChildren[i].state === 'closed') cachedCompleted += 1;
+    }
+  }
   const summaryTotal = issue.subIssuesSummary?.total ?? 0;
   const summaryCompleted = issue.subIssuesSummary?.completed ?? 0;
 
@@ -76,18 +81,12 @@ export function buildNestedGroupRows(params: {
 
   const groupIdSet = new Set(groupItems.map((i) => i.id));
   const groupChildrenByParent = new Map<string, GitHubIssue[]>();
-  const orphanParentsInGroupOrder: string[] = [];
-  const seenOrphanParents = new Set<string>();
 
   for (const item of groupItems) {
     if (item.parentIssueKey && allIssuesMap.has(item.parentIssueKey)) {
       const list = groupChildrenByParent.get(item.parentIssueKey) ?? [];
       list.push(item);
       groupChildrenByParent.set(item.parentIssueKey, list);
-      if (!groupIdSet.has(item.parentIssueKey) && !seenOrphanParents.has(item.parentIssueKey)) {
-        seenOrphanParents.add(item.parentIssueKey);
-        orphanParentsInGroupOrder.push(item.parentIssueKey);
-      }
     }
   }
 
@@ -180,6 +179,5 @@ export function buildNestedGroupRows(params: {
     }
   }
 
-  void orphanParentsInGroupOrder;
   return rows;
 }

@@ -166,6 +166,35 @@ export class CubicDatabase extends Dexie {
       rateBudgets: 'resource',
       syncLeases: 'name, expiresAt',
     });
+
+    this.version(6).stores({
+      repos: 'fullName, isDemo, lastSyncedAt',
+      issues:
+        'id, repoFullName, number, state, updated_at, localUpdatedAt, milestoneNumber, parentIssueKey, syncStatus, lastAccessedAt, [repoFullName+state], [repoFullName+number], [repoFullName+milestoneNumber]',
+      comments:
+        'id, repoFullName, issueKey, issueNumber, created_at, syncStatus, [issueKey+created_at], [issueKey+syncStatus]',
+      timeline: 'id, repoFullName, issueKey, created_at, [issueKey+created_at]',
+      labels: 'id, repoFullName, name, syncStatus',
+      milestones: 'id, repoFullName, number, state, syncStatus',
+      issueTypes: 'id, ownerLogin, name',
+      issueFields: 'id, ownerLogin, fieldId, name',
+      projects: 'id, ownerLogin, number, closed, updatedAt',
+      projectItems: 'id, projectId, issueKey, repoFullName, [projectId+issueKey]',
+      pullRequests:
+        'id, repoFullName, number, state, updated_at, lastAccessedAt, [repoFullName+state], [repoFullName+number]',
+      pullReviews: 'id, prKey, repoFullName, submitted_at, [prKey+submitted_at]',
+      pullReviewComments: 'id, prKey, repoFullName, created_at, [prKey+created_at]',
+      collaborators: 'id, repoFullName',
+      mutations:
+        'id, repoFullName, entityKey, status, createdAt, *affectedKeys, [status+createdAt], [repoFullName+status]',
+      savedViews: 'id, repoFullName, createdAt',
+      readState: 'issueKey, lastReadAt',
+      drafts: 'key, updatedAt',
+      settings: 'id',
+      httpCache: 'key, scope, repoFullName, checkedAt',
+      rateBudgets: 'resource',
+      syncLeases: 'name, expiresAt',
+    });
   }
 }
 
@@ -183,6 +212,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   offlineMode: false,
   livePollingEnabled: true,
   syncIntervalMs: 30_000,
+  cacheWindowDays: 90,
+  detailCacheMaxEntities: 150,
   rateLimitRemaining: null,
   rateLimitLimit: null,
   rateLimitReset: null,

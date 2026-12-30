@@ -131,6 +131,7 @@ export interface GitHubPullRequest {
   detailsLoadedAt?: string;
   commentsLoadedAt?: string;
   timelineLoadedAt?: string;
+  lastAccessedAt?: number;
   syncStatus: SyncStatus;
 }
 
@@ -243,6 +244,17 @@ export interface RepoRecord {
   lastFullSyncAt?: string;
   cacheHits304: number;
   addedAt: string;
+  /** Smart windowed caching cursors & completeness metadata */
+  issuesClosedEndCursor?: string | null;
+  issuesClosedPage?: number;
+  issuesClosedOldestAt?: string | null;
+  issuesClosedComplete?: boolean;
+  totalClosedIssuesCount?: number;
+  prsClosedEndCursor?: string | null;
+  prsClosedPage?: number;
+  prsClosedOldestAt?: string | null;
+  prsClosedComplete?: boolean;
+  totalClosedPrsCount?: number;
 }
 
 export interface GitHubLabel {
@@ -373,6 +385,7 @@ export interface GitHubIssue {
   html_url: string;
   commentsLoadedAt?: string;
   timelineLoadedAt?: string;
+  lastAccessedAt?: number;
   serverUpdatedAt?: string;
   ackedAt?: number;
   syncStatus: SyncStatus;
@@ -622,6 +635,10 @@ export interface AppSettings {
   offlineMode: boolean;
   livePollingEnabled?: boolean;
   syncIntervalMs: number;
+  /** Smart caching window for closed issues & merged/closed PRs (days) */
+  cacheWindowDays?: 30 | 90 | 180;
+  /** Max recently-accessed issues whose comments/timeline are retained in IndexedDB */
+  detailCacheMaxEntities?: number;
   rateLimitRemaining: number | null;
   rateLimitLimit: number | null;
   rateLimitReset: number | null;

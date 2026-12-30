@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertCircle,
   BookOpen,
@@ -25,7 +26,7 @@ import {
   WifiOff,
   Zap,
 } from 'lucide-react';
-import { updateSettings } from '../db/database';
+import { db, updateSettings } from '../db/database';
 import {
   clearOAuthSessionOnly,
   getEffectiveToken,
@@ -52,7 +53,7 @@ interface SettingsViewProps {
   syncRuntime?: SyncRuntimeState;
   cachedCounts: {
     issues: number;
-    comments: number;
+    comments?: number;
     labels: number;
     milestones: number;
     projects?: number;
@@ -93,6 +94,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     { full_name: string; description: string; private: boolean; open_issues_count: number }[]
   >([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const [compactReport, setCompactReport] = useState<string | null>(null);
+  const [storageUsageMb, setStorageUsageMb] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (tab !== 'sync' || typeof navigator === 'undefined' || !navigator.storage?.estimate) return;
+    void navigator.storage
+      .estimate()
+      .then((est) => {
+        if (typeof est.usage === 'number') {
+          setStorageUsageMb((est.usage / (1024 * 1024)).toFixed(1));
+        }
+      })
+      .catch(() => {});
+  }, [tab, compactReport]);
 
   const refreshGitHubRepos = async (token = effectiveToken) => {
     if (!token) {
@@ -120,9 +136,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }, [tab, effectiveToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const total304Hits = repos.reduce((sum, r) => sum + (r.cacheHits304 ?? 0), 0);
-  const coreBudget = rateBudgets.find((b) => b.resource === 'core');
-  const graphqlBudget = rateBudgets.find((b) => b.resource === 'graphql');
+  const liveRateBudgets = useLiveQuery(() => db.rateBudgets.toArray(), []) ?? rateBudgets;
+  const liveCommentsCount = useLiveQuery(() => db.comments.count(), []) ?? cachedCounts.comments ?? 0;
+
+  const total304Hits =
+    repos.reduce((sum, r) => sum + (r.cacheHits304 ?? 0), 0) + syncEngine.getSession304Hits();
+  const coreBudget = liveRateBudgets.find((b) => b.resource === 'core');
+  const graphqlBudget = liveRateBudgets.find((b) => b.resource === 'graphql');
   const formatResetMin = (resetAt?: number | null) =>
     resetAt && resetAt > Date.now()
       ? Math.max(1, Math.round((resetAt - Date.now()) / 60_000))
@@ -740,7 +760,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <MetricCard
                     label="Cached Issues"
                     value={`${cachedCounts.issues}`}
-                    detail={`${cachedCounts.comments} comments · ${cachedCounts.labels} labels${cachedCounts.projects ? ` · ${cachedCounts.projects} projects` : ''}`}
+                    detail={`${liveCommentsCount} comments · ${cachedCounts.labels} labels${cachedCounts.projects ? ` · ${cachedCounts.projects} projects` : ''}`}
                   />
                   <MetricCard
                     label="Pending Edits"
@@ -790,6 +810,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }
                   />
                 </div>
+
+                {/* Smart Windowed Cache & Storage */}
+                <section className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-4 flex-wrap">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <Database className="w-3.5 h-3.5 text-[var(--accent-fg)]" />
+                        <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                          Smart Windowed Cache
+                        </h3>
+                      </div>
+                      <p className="text-[12px] text-[var(--text-muted)]">
+                        Always keeps 100% of open issues &amp; PRs synced while bounding closed history to a fast local window. Older items can always be loaded on demand.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {([30, 90, 180] as const).map((days) => {
+                        const active = (settings.cacheWindowDays ?? 90) === days;
+                        return (
+                          <button
+                            key={days}
+                            type="button"
+                            onClick={() => void updateSettings({ cacheWindowDays: days })}
+                            className={`h-[26px] px-2.5 rounded-full text-[12px] font-medium cursor-pointer border ${
+                              active
+                                ? 'bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
+                                : 'bg-transparent border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                            }`}
+                          >
+                            {days}d
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3 flex-wrap text-[12px]">
+                    <span className="text-[var(--text-muted)]">
+                      {storageUsageMb ? `Local IndexedDB usage: ~${storageUsageMb} MB` : 'LRU detail cache active (150 issues · 75 PRs)'}
+                      {compactReport ? ` · ${compactReport}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={compacting}
+                      onClick={async () => {
+                        setCompacting(true);
+                        setCompactReport(null);
+                        try {
+                          const r = await syncEngine.compactCache(true);
+                          const totalPruned =
+                            r.prunedIssueDetails +
+                            r.prunedPullDetails +
+                            r.prunedClosedIssues +
+                            r.prunedClosedPulls +
+                            r.prunedHttpCache;
+                          setCompactReport(
+                            totalPruned > 0
+                              ? `Compacted ${totalPruned} stale cache entries`
+                              : 'Cache is already compact'
+                          );
+                        } finally {
+                          setCompacting(false);
+                        }
+                      }}
+                      className="h-[26px] px-3 rounded-[6px] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer disabled:opacity-50"
+                    >
+                      {compacting ? 'Compacting…' : 'Compact cache'}
+                    </button>
+                  </div>
+                </section>
 
                 {/* Outbox Queue */}
                 <section className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">

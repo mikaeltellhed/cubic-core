@@ -8,11 +8,15 @@ export default defineConfig({
     target: 'esnext',
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-dexie': ['dexie', 'dexie-react-hooks'],
-          'vendor-markdown': ['marked'],
-          'vendor-icons': ['lucide-react'],
+        manualChunks(id) {
+          if (id.includes('/node_modules/')) {
+            if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return 'vendor-react';
+            if (/\/node_modules\/(dexie|dexie-react-hooks)\//.test(id)) return 'vendor-dexie';
+            if (/\/node_modules\/marked\//.test(id)) return 'vendor-markdown';
+            if (/\/node_modules\/lucide-react\//.test(id)) return 'vendor-icons';
+            if (/\/node_modules\/@tanstack\//.test(id)) return 'vendor-virtual';
+          }
+          return undefined;
         },
       },
     },

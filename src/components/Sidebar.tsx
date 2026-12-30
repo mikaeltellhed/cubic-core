@@ -67,7 +67,7 @@ interface SidebarProps {
   onLogOut: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   nav,
   onNavigate,
   orgs,
@@ -749,4 +749,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+Sidebar.displayName = 'Sidebar';

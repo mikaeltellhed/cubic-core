@@ -5,10 +5,13 @@ import {
   DEFAULT_PR_FILTERS,
   type PrSortBy,
   type PullRequestFilterState,
-} from './components/PullRequestFilterBar';
+} from './utils/prFilters';
 import type { PullRequestTab } from './components/PullRequestListView';
 import { Sidebar, type NavSection } from './components/Sidebar';
-import { WelcomeScreen } from './components/WelcomeScreen';
+
+const WelcomeScreen = lazy(() =>
+  import('./components/WelcomeScreen').then((m) => ({ default: m.WelcomeScreen }))
+);
 
 const CommandPalette = lazy(() =>
   import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
@@ -96,6 +99,9 @@ export function App() {
   const [display, setDisplay] = useState<DisplayOptions>(DEFAULT_DISPLAY);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const focusedIdRef = useRef<string | null>(null);
+  const hoveredIdRef = useRef<string | null>(null);
+  focusedIdRef.current = focusedId;
 
   const isHandlingPopStateRef = useRef(false);
   const urlInitializedRef = useRef(false);
@@ -281,8 +287,6 @@ export function App() {
   const mutations = useLiveQuery(() => db.mutations.orderBy('createdAt').toArray(), []) ?? [];
   const savedViews = useLiveQuery(() => db.savedViews.toArray(), []) ?? [];
   const readStates = useLiveQuery(() => db.readState.toArray(), []) ?? [];
-  const rateBudgets = useLiveQuery(() => db.rateBudgets.toArray(), []) ?? [];
-  const commentsCount = useLiveQuery(() => db.comments.count(), []) ?? 0;
 
   // Apply light/dark/system theme to root element and react to OS changes
   useEffect(() => {
@@ -843,18 +847,65 @@ export function App() {
     });
   }, [settings.offlineMode]);
 
-  const handleSaveView = async (name: string) => {
-    const id = `view-${Date.now()}`;
-    await db.savedViews.put({
-      id,
-      name,
-      icon: 'zap',
-      repoFullName: activeRepo,
-      filters,
-      display,
-      createdAt: new Date().toISOString(),
-    });
-  };
+  const handleToggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds([]);
+  }, []);
+
+  const handleHoverId = useCallback((id: string) => {
+    hoveredIdRef.current = id;
+    if (focusedIdRef.current !== null) {
+      setFocusedId(null);
+    }
+  }, []);
+
+  const handleSelectRepo = useCallback((repo: string) => {
+    void updateSettings({ activeRepo: repo });
+  }, []);
+
+  const handleOpenCommandPalette = useCallback(() => setCommandOpen(true), []);
+  const handleOpenConnectRepo = useCallback(() => setConnectOpen(true), []);
+  const handleOpenSyncSettings = useCallback(
+    () => handleNavigate({ type: 'settings', tab: 'sync' }),
+    [handleNavigate]
+  );
+  const handleOpenNewIssue = useCallback((state?: IssueNativeState) => {
+    setCreateDefaultState(state ?? 'todo');
+    setCreateProjectCtx({ projectId: null });
+    setCreateOpen(true);
+  }, []);
+  const handleSyncAllNow = useCallback(() => {
+    void syncEngine.syncAllRepos({ includeProjects: true });
+  }, []);
+  const handleLogOut = useCallback(() => {
+    void signOutAll();
+  }, []);
+
+  const activeProjectId = nav.type === 'projects' ? nav.projectId : undefined;
+  const activeProjectItems = useMemo(
+    () =>
+      activeProjectId ? allProjectItems.filter((pi) => pi.projectId === activeProjectId) : [],
+    [allProjectItems, activeProjectId]
+  );
+
+  const handleSaveView = useCallback(
+    async (name: string) => {
+      const id = `view-${Date.now()}`;
+      await db.savedViews.put({
+        id,
+        name,
+        icon: 'zap',
+        repoFullName: activeRepo,
+        filters,
+        display,
+        createdAt: new Date().toISOString(),
+      });
+    },
+    [activeRepo, filters, display]
+  );
 
   // Global Keyboard Shortcuts Engine
   useEffect(() => {
@@ -976,35 +1027,37 @@ export function App() {
 
       // List J/K navigation & X selection & Enter open
       if (!openIssueId && !openPrId && nav.type !== 'pull_requests' && orderedIssueIds.length > 0) {
+        const curFocus = focusedIdRef.current ?? hoveredIdRef.current;
         if (key === 'j' || e.key === 'ArrowDown') {
           e.preventDefault();
-          const idx = focusedId ? orderedIssueIds.indexOf(focusedId) : -1;
+          const idx = curFocus ? orderedIssueIds.indexOf(curFocus) : -1;
           const nextIdx = Math.min(orderedIssueIds.length - 1, idx + 1);
           const nextId = orderedIssueIds[nextIdx];
           setFocusedId(nextId);
-          void syncEngine.prefetchIssueDetails(nextId);
+          syncEngine.scheduleIssuePrefetch(nextId, 220);
         } else if (key === 'k' || e.key === 'ArrowUp') {
           e.preventDefault();
-          const idx = focusedId ? orderedIssueIds.indexOf(focusedId) : orderedIssueIds.length;
+          const idx = curFocus ? orderedIssueIds.indexOf(curFocus) : orderedIssueIds.length;
           const prevIdx = Math.max(0, idx - 1);
           const prevId = orderedIssueIds[prevIdx];
           setFocusedId(prevId);
-          void syncEngine.prefetchIssueDetails(prevId);
-        } else if (key === 'x' && focusedId) {
+          syncEngine.scheduleIssuePrefetch(prevId, 220);
+        } else if (key === 'x' && curFocus) {
           e.preventDefault();
           setSelectedIds((prev) =>
-            prev.includes(focusedId) ? prev.filter((id) => id !== focusedId) : [...prev, focusedId]
+            prev.includes(curFocus) ? prev.filter((id) => id !== curFocus) : [...prev, curFocus]
           );
-        } else if (e.key === 'Enter' && focusedId) {
+        } else if (e.key === 'Enter' && curFocus) {
           e.preventDefault();
-          setOpenIssueId(focusedId);
+          syncEngine.cancelPrefetch();
+          setOpenIssueId(curFocus);
         }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, openPrId, orderedIssueIds, focusedId, selectedIds.length, handleNavigate, nav]);
+  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, openPrId, orderedIssueIds, selectedIds.length, handleNavigate, nav]);
 
   const pendingMutationsCount = mutations.filter((m) => m.status !== 'error').length;
   const failedMutationsCount = mutations.filter((m) => m.status === 'error').length;
@@ -1029,7 +1082,11 @@ export function App() {
 
   // Upfront Sign-In & Repository Onboarding when no repos are connected yet
   if (repos.length === 0) {
-    return <WelcomeScreen settings={settings} onSetTheme={handleSetTheme} />;
+    return (
+      <Suspense fallback={null}>
+        <WelcomeScreen settings={settings} onSetTheme={handleSetTheme} />
+      </Suspense>
+    );
   }
 
   return (
@@ -1044,21 +1101,17 @@ export function App() {
         repos={scopedRepos}
         allRepos={repos}
         activeRepo={activeRepo}
-        onSelectRepo={(repo) => void updateSettings({ activeRepo: repo })}
+        onSelectRepo={handleSelectRepo}
         savedViews={savedViews}
         settings={settings}
         inboxUnreadCount={inboxUnreadCount}
         pendingMutationsCount={pendingMutationsCount}
         failedMutationsCount={failedMutationsCount}
-        onOpenCommandPalette={() => setCommandOpen(true)}
-        onOpenNewIssue={() => {
-          setCreateDefaultState('todo');
-          setCreateProjectCtx({ projectId: null });
-          setCreateOpen(true);
-        }}
-        onOpenConnectRepo={() => setConnectOpen(true)}
+        onOpenCommandPalette={handleOpenCommandPalette}
+        onOpenNewIssue={handleOpenNewIssue}
+        onOpenConnectRepo={handleOpenConnectRepo}
         onSetTheme={handleSetTheme}
-        onLogOut={() => void signOutAll()}
+        onLogOut={handleLogOut}
       />
 
       {/* Framed Main Workspace Canvas */}
@@ -1077,8 +1130,7 @@ export function App() {
                 onOpenIssue={handleOpenIssue}
                 syncRuntime={syncRuntime}
                 livePollingEnabled={settings.livePollingEnabled !== false}
-                rateBudgets={rateBudgets}
-                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                onOpenSyncSettings={handleOpenSyncSettings}
               />
             ) : openIssueId ? (
               <IssueDetailView
@@ -1097,8 +1149,7 @@ export function App() {
                 collaborators={uniqueCollaborators}
                 syncRuntime={syncRuntime}
                 livePollingEnabled={settings.livePollingEnabled !== false}
-                rateBudgets={rateBudgets}
-                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                onOpenSyncSettings={handleOpenSyncSettings}
               />
             ) : nav.type === 'pull_requests' ? (
               (() => {
@@ -1133,8 +1184,7 @@ export function App() {
                     isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
                     syncRuntime={syncRuntime}
                     livePollingEnabled={settings.livePollingEnabled !== false}
-                    rateBudgets={rateBudgets}
-                    onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                    onOpenSyncSettings={handleOpenSyncSettings}
                     searchInputRef={searchInputRef}
                     filterMenuOpen={filterMenuOpen}
                     onFilterMenuOpenChange={setFilterMenuOpen}
@@ -1156,8 +1206,7 @@ export function App() {
                 collaborators={uniqueCollaborators}
                 syncRuntime={syncRuntime}
                 livePollingEnabled={settings.livePollingEnabled !== false}
-                rateBudgets={rateBudgets}
-                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                onOpenSyncSettings={handleOpenSyncSettings}
               />
             ) : nav.type === 'projects' ? (
               (() => {
@@ -1168,7 +1217,7 @@ export function App() {
                   return (
                     <ProjectDetailView
                       project={activeProject}
-                      projectItems={allProjectItems.filter((pi) => pi.projectId === activeProject.id)}
+                      projectItems={activeProjectItems}
                       allIssues={allIssues}
                       labels={allLabels}
                       milestones={allMilestones}
@@ -1180,8 +1229,7 @@ export function App() {
                       onOpenPullRequest={handleOpenPullRequest}
                       syncRuntime={syncRuntime}
                       livePollingEnabled={settings.livePollingEnabled !== false}
-                      rateBudgets={rateBudgets}
-                      onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                      onOpenSyncSettings={handleOpenSyncSettings}
                       onCreateIssueInProject={({
                         projectId,
                         statusOptionId,
@@ -1255,8 +1303,7 @@ export function App() {
                       onOpenPullRequest={handleOpenPullRequest}
                       syncRuntime={syncRuntime}
                       livePollingEnabled={settings.livePollingEnabled !== false}
-                      rateBudgets={rateBudgets}
-                      onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                      onOpenSyncSettings={handleOpenSyncSettings}
                       onCreateIssueInMilestone={({ repoFullName, milestoneNumber, nativeState }) => {
                         setCreateDefaultState(nativeState ?? 'todo');
                         setCreateProjectCtx({ projectId: null });
@@ -1285,11 +1332,9 @@ export function App() {
                 settings={settings}
                 repos={repos}
                 mutations={mutations}
-                rateBudgets={rateBudgets}
                 syncRuntime={syncRuntime}
                 cachedCounts={{
                   issues: allIssues.length,
-                  comments: commentsCount,
                   labels: allLabels.length,
                   milestones: allMilestones.length,
                   projects: allProjects.length,
@@ -1306,7 +1351,7 @@ export function App() {
                 title={listTitle}
                 showTabs={nav.type === 'all_issues'}
                 activeTab={activeTab}
-                onSelectTab={(tab) => setActiveTab(tab)}
+                onSelectTab={setActiveTab}
                 issues={filteredIssues}
                 allIssues={allIssues}
                 repos={scopedRepos}
@@ -1325,26 +1370,19 @@ export function App() {
                 display={display}
                 onChangeDisplay={setDisplay}
                 selectedIds={selectedIds}
-                onToggleSelect={(id) =>
-                  setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
-                }
-                onClearSelection={() => setSelectedIds([])}
+                onToggleSelect={handleToggleSelect}
+                onClearSelection={handleClearSelection}
                 focusedId={focusedId}
-                onFocusId={setFocusedId}
+                onHoverId={handleHoverId}
                 onOpenIssue={handleOpenIssue}
-                onCreateIssue={(state) => {
-                  setCreateDefaultState(state ?? 'todo');
-                  setCreateProjectCtx({ projectId: null });
-                  setCreateOpen(true);
-                }}
-                onSyncNow={() => void syncEngine.syncAllRepos({ includeProjects: true })}
+                onCreateIssue={handleOpenNewIssue}
+                onSyncNow={handleSyncAllNow}
                 isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
                 syncRuntime={syncRuntime}
                 livePollingEnabled={settings.livePollingEnabled !== false}
-                rateBudgets={rateBudgets}
-                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                onOpenSyncSettings={handleOpenSyncSettings}
                 searchInputRef={searchInputRef}
-                onSaveView={(name) => void handleSaveView(name)}
+                onSaveView={handleSaveView}
                 filterMenuOpen={filterMenuOpen}
                 onFilterMenuOpenChange={setFilterMenuOpen}
               />

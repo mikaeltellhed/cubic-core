@@ -29,120 +29,123 @@ export const CubicLogo: React.FC<{ size?: number; className?: string }> = ({ siz
   </svg>
 );
 
-export const StatusIcon: React.FC<{ status: StatusIconKind; size?: number; className?: string }> = ({
-  status,
-  size = 14,
-  className = '',
-}) => {
-  switch (status) {
-    case 'open':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Open">
-          <circle cx="8" cy="8" r="5.8" stroke="#22c55e" strokeWidth="1.5" />
-          <circle cx="8" cy="8" r="2" fill="#22c55e" />
-        </svg>
-      );
-    case 'triage':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Triage">
-          <circle cx="8" cy="8" r="6" stroke="var(--status-triage)" strokeWidth="1.4" strokeDasharray="2.2 2" />
-          <circle cx="8" cy="8" r="2.2" fill="var(--status-triage)" />
-        </svg>
-      );
-    case 'backlog':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Backlog">
-          <circle cx="8" cy="8" r="5.8" stroke="var(--status-backlog)" strokeWidth="1.4" strokeDasharray="2.3 2.2" />
-        </svg>
-      );
-    case 'todo':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Todo">
-          <circle cx="8" cy="8" r="5.8" stroke="var(--status-todo)" strokeWidth="1.5" />
-        </svg>
-      );
-    case 'in_progress':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="In Progress">
-          <circle cx="8" cy="8" r="5.8" stroke="var(--status-progress)" strokeWidth="1.5" />
-          <path d="M8 4.2A3.8 3.8 0 0 1 8 11.8Z" fill="var(--status-progress)" />
-        </svg>
-      );
-    case 'in_review':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="In Review">
-          <circle cx="8" cy="8" r="5.8" stroke="var(--status-review)" strokeWidth="1.5" />
-          <path d="M8 4.2A3.8 3.8 0 1 1 4.2 8H8V4.2Z" fill="var(--status-review)" />
-        </svg>
-      );
-    case 'done':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Done">
-          <circle cx="8" cy="8" r="6.3" fill="var(--status-done)" />
-          <path d="M5.2 8.2L7.1 10.1L11 6.1" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
-    case 'canceled':
-      return (
-        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Canceled">
-          <circle cx="8" cy="8" r="6.1" fill="var(--status-canceled)" fillOpacity="0.24" stroke="var(--status-canceled)" strokeWidth="1.3" />
-          <path d="M5.7 5.7L10.3 10.3M10.3 5.7L5.7 10.3" stroke="var(--status-canceled)" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
-      );
-  }
-};
+export const StatusIcon: React.FC<{ status: StatusIconKind; size?: number; className?: string }> =
+  React.memo(({ status, size = 14, className = '' }) => {
+    switch (status) {
+      case 'open':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Open">
+            <circle cx="8" cy="8" r="5.8" stroke="#22c55e" strokeWidth="1.5" />
+            <circle cx="8" cy="8" r="2" fill="#22c55e" />
+          </svg>
+        );
+      case 'triage':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Triage">
+            <circle cx="8" cy="8" r="6" stroke="var(--status-triage)" strokeWidth="1.4" strokeDasharray="2.2 2" />
+            <circle cx="8" cy="8" r="2.2" fill="var(--status-triage)" />
+          </svg>
+        );
+      case 'backlog':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Backlog">
+            <circle cx="8" cy="8" r="5.8" stroke="var(--status-backlog)" strokeWidth="1.4" strokeDasharray="2.3 2.2" />
+          </svg>
+        );
+      case 'todo':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Todo">
+            <circle cx="8" cy="8" r="5.8" stroke="var(--status-todo)" strokeWidth="1.5" />
+          </svg>
+        );
+      case 'in_progress':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="In Progress">
+            <circle cx="8" cy="8" r="5.8" stroke="var(--status-progress)" strokeWidth="1.5" />
+            <path d="M8 4.2A3.8 3.8 0 0 1 8 11.8Z" fill="var(--status-progress)" />
+          </svg>
+        );
+      case 'in_review':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="In Review">
+            <circle cx="8" cy="8" r="5.8" stroke="var(--status-review)" strokeWidth="1.5" />
+            <path d="M8 4.2A3.8 3.8 0 1 1 4.2 8H8V4.2Z" fill="var(--status-review)" />
+          </svg>
+        );
+      case 'done':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Done">
+            <circle cx="8" cy="8" r="6.3" fill="var(--status-done)" />
+            <path d="M5.2 8.2L7.1 10.1L11 6.1" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        );
+      case 'canceled':
+        return (
+          <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Canceled">
+            <circle cx="8" cy="8" r="6.1" fill="var(--status-canceled)" fillOpacity="0.24" stroke="var(--status-canceled)" strokeWidth="1.3" />
+            <path d="M5.7 5.7L10.3 10.3M10.3 5.7L5.7 10.3" stroke="var(--status-canceled)" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        );
+    }
+  });
 
-export const PriorityIcon: React.FC<{ priority: PriorityLevel; size?: number; className?: string }> = ({
-  priority,
-  size = 14,
-  className = '',
-}) => {
-  if (priority === 1) {
+export const PriorityIcon: React.FC<{ priority: PriorityLevel; size?: number; className?: string }> =
+  React.memo(({ priority, size = 14, className = '' }) => {
+    if (priority === 1) {
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Urgent priority">
+          <rect x="2" y="2" width="12" height="12" rx="2.6" fill="#e5484d" />
+          <path d="M8 4.8V8.8" stroke="white" strokeWidth="1.7" strokeLinecap="round" />
+          <circle cx="8" cy="11.3" r="0.95" fill="white" />
+        </svg>
+      );
+    }
+
+    if (priority === 0) {
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="No priority">
+          <rect x="2.2" y="7.4" width="2.4" height="1.3" rx="0.5" fill="var(--text-faint)" />
+          <rect x="6.8" y="7.4" width="2.4" height="1.3" rx="0.5" fill="var(--text-faint)" />
+          <rect x="11.4" y="7.4" width="2.4" height="1.3" rx="0.5" fill="var(--text-faint)" />
+        </svg>
+      );
+    }
+
+    const activeBars = priority === 2 ? 3 : priority === 3 ? 2 : 1;
+    const activeColor = priority === 2 ? '#f59e0b' : priority === 3 ? 'var(--text-secondary)' : 'var(--text-muted)';
+
     return (
-      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="Urgent priority">
-        <rect x="2" y="2" width="12" height="12" rx="2.6" fill="#e5484d" />
-        <path d="M8 4.8V8.8" stroke="white" strokeWidth="1.7" strokeLinecap="round" />
-        <circle cx="8" cy="11.3" r="0.95" fill="white" />
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label={`Priority ${priority}`}>
+        <rect x="2.5" y="9.5" width="2.4" height="4" rx="0.7" fill={activeBars >= 1 ? activeColor : 'var(--text-faint)'} />
+        <rect x="6.8" y="6.2" width="2.4" height="7.3" rx="0.7" fill={activeBars >= 2 ? activeColor : 'var(--text-faint)'} />
+        <rect x="11.1" y="2.8" width="2.4" height="10.7" rx="0.7" fill={activeBars >= 3 ? activeColor : 'var(--text-faint)'} />
       </svg>
     );
-  }
+  });
 
-  if (priority === 0) {
-    return (
-      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label="No priority">
-        <rect x="2.2" y="7.4" width="2.4" height="1.3" rx="0.5" fill="var(--text-faint)" />
-        <rect x="6.8" y="7.4" width="2.4" height="1.3" rx="0.5" fill="var(--text-faint)" />
-        <rect x="11.4" y="7.4" width="2.4" height="1.3" rx="0.5" fill="var(--text-faint)" />
-      </svg>
-    );
-  }
-
-  const activeBars = priority === 2 ? 3 : priority === 3 ? 2 : 1;
-  const activeColor = priority === 2 ? '#f59e0b' : priority === 3 ? 'var(--text-secondary)' : 'var(--text-muted)';
-
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" className={className} aria-label={`Priority ${priority}`}>
-      <rect x="2.5" y="9.5" width="2.4" height="4" rx="0.7" fill={activeBars >= 1 ? activeColor : 'var(--text-faint)'} />
-      <rect x="6.8" y="6.2" width="2.4" height="7.3" rx="0.7" fill={activeBars >= 2 ? activeColor : 'var(--text-faint)'} />
-      <rect x="11.1" y="2.8" width="2.4" height="10.7" rx="0.7" fill={activeBars >= 3 ? activeColor : 'var(--text-faint)'} />
-    </svg>
-  );
-};
+function getSizedAvatarUrl(rawUrl: string, size: number): string {
+  if (!rawUrl.includes('avatars.githubusercontent.com')) return rawUrl;
+  const targetPx = Math.max(40, Math.ceil(size * 2));
+  if (/[?&]s=\d+/.test(rawUrl)) return rawUrl;
+  return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}s=${targetPx}`;
+}
 
 export const UserAvatar: React.FC<{
   user: Pick<GitHubUser, 'login' | 'avatar_url' | 'name'>;
   size?: number;
   className?: string;
-}> = ({ user, size = 18, className = '' }) => {
+}> = React.memo(({ user, size = 18, className = '' }) => {
   const initials = (user.name ?? user.login).slice(0, 2).toUpperCase();
   if (user.avatar_url) {
     return (
       <img
-        src={user.avatar_url}
+        src={getSizedAvatarUrl(user.avatar_url, size)}
         alt={user.login}
         title={user.name ? `${user.name} (@${user.login})` : `@${user.login}`}
         width={size}
         height={size}
+        loading="lazy"
+        decoding="async"
         style={{ width: size, height: size }}
         className={`rounded-full object-cover shrink-0 ring-1 ring-[var(--border-subtle)] ${className}`}
       />
@@ -157,14 +160,14 @@ export const UserAvatar: React.FC<{
       {initials}
     </span>
   );
-};
+});
 
 export const ProgressRing: React.FC<{
   percent: number;
   size?: number;
   color?: string;
   className?: string;
-}> = ({ percent, size = 14, color = 'var(--accent)', className = '' }) => {
+}> = React.memo(({ percent, size = 14, color = 'var(--accent)', className = '' }) => {
   const clamped = Math.max(0, Math.min(100, percent));
   const r = 5.4;
   const c = 2 * Math.PI * r;
@@ -187,7 +190,7 @@ export const ProgressRing: React.FC<{
       )}
     </svg>
   );
-};
+});
 
 export const SubIssueProgressPill: React.FC<{
   completed: number;
@@ -196,7 +199,7 @@ export const SubIssueProgressPill: React.FC<{
   expanded?: boolean;
   onClick?: (e: React.MouseEvent) => void;
   className?: string;
-}> = ({ completed, total, variant = 'pill', expanded, onClick, className = '' }) => {
+}> = React.memo(({ completed, total, variant = 'pill', expanded, onClick, className = '' }) => {
   const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
   const label = `${completed} of ${total} sub-issues completed`;
 
@@ -219,7 +222,7 @@ export const SubIssueProgressPill: React.FC<{
     <Tag
       {...(onClick ? { type: 'button' as const, onClick, 'aria-expanded': expanded } : {})}
       title={onClick ? `${label} — click to ${expanded ? 'collapse' : 'expand'} sub-issues` : label}
-      className={`inline-flex items-center gap-1.5 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] tabular-nums transition-colors ${
+      className={`inline-flex items-center gap-1.5 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] text-[11.5px] text-[var(--text-secondary)] tabular-nums ${
         onClick ? 'hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer' : ''
       } ${className}`}
     >
@@ -229,7 +232,7 @@ export const SubIssueProgressPill: React.FC<{
       </span>
     </Tag>
   );
-};
+});
 
 const PROJECT_ACCENT_COLORS = [
   '#5e6ad2',

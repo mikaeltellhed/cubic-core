@@ -142,7 +142,6 @@ body,
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
 }
 
 .font-mono-tabular {
@@ -180,7 +179,11 @@ dialog.cubic-dialog::backdrop {
 /* Deferred off-screen row rendering per Modern Web Guidance */
 .issue-row-deferred {
   content-visibility: auto;
-  contain-intrinsic-size: auto none auto 40px;
+  contain-intrinsic-block-size: auto 42px;
+}
+
+.sticky-group-header {
+  contain: layout style paint;
 }
 
 /* Keyboard shortcut keycap */

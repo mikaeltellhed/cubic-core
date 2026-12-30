@@ -1,8 +1,27 @@
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+const FULL_DATE_FORMATTER = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
+let cachedYear = new Date().getFullYear();
+let cachedYearCheckedAt = Date.now();
+
+function getCurrentYear(nowMs: number): number {
+  if (nowMs - cachedYearCheckedAt > 60_000) {
+    cachedYear = new Date(nowMs).getFullYear();
+    cachedYearCheckedAt = nowMs;
+  }
+  return cachedYear;
+}
+
 export function formatRelativeDate(iso: string | null | undefined): string {
   if (!iso) return '';
-  const date = new Date(iso);
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
   const now = Date.now();
-  const diffSec = Math.floor((now - date.getTime()) / 1000);
+  const diffSec = Math.floor((now - ts) / 1000);
 
   if (diffSec < 60) return 'now';
   const diffMin = Math.floor(diffSec / 60);
@@ -12,30 +31,28 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   const diffDay = Math.floor(diffHr / 24);
   if (diffDay < 30) return `${diffDay}d`;
 
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const sameYear = date.getFullYear() === new Date().getFullYear();
-  if (sameYear) {
-    return `${months[date.getMonth()]} ${date.getDate()}`;
+  const date = new Date(ts);
+  const year = date.getFullYear();
+  if (year === getCurrentYear(now)) {
+    return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
   }
-  return `${months[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}, ${year}`;
 }
 
 export function formatFullDate(iso: string | null | undefined): string {
   if (!iso) return '';
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  }).format(new Date(iso));
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  return FULL_DATE_FORMATTER.format(ts);
 }
 
 export function formatDueDate(iso: string | null | undefined): { text: string; overdue: boolean } | null {
   if (!iso) return null;
-  const date = new Date(iso);
-  const now = new Date();
-  const overdue = date.getTime() < now.getTime();
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  const date = new Date(ts);
   return {
-    text: `${months[date.getMonth()]} ${date.getDate()}`,
-    overdue,
+    text: `${MONTHS[date.getMonth()]} ${date.getDate()}`,
+    overdue: ts < Date.now(),
   };
 }

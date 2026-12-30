@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Check, Diamond, Lock, MessageSquare } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
 import type {
@@ -9,8 +9,8 @@ import type {
   GitHubMilestone,
   GitHubProject,
   IssueNativeState,
+  ProjectFieldDef,
 } from '../types/github';
-import { parseTaskStats } from '../utils/markdown';
 import {
   getIssueNativeState,
   getIssuePriority,
@@ -19,8 +19,11 @@ import {
   NATIVE_STATE_ORDER,
   parsePriorityName,
   PRIORITY_META,
+  projectStatusNameToIconKind,
 } from '../utils/priority';
+import { getIssueTaskStats } from '../utils/tasks';
 import { formatRelativeDate } from '../utils/time';
+import { AnchoredPopover } from './AnchoredPopover';
 import {
   AvatarStack,
   PriorityIcon,
@@ -32,18 +35,6 @@ import {
   SubIssueProgressPill,
 } from './Icons';
 
-export interface ProjectStatusControl {
-  label: string;
-  icon: React.ReactNode;
-  options: {
-    id: string | null;
-    label: string;
-    icon: React.ReactNode;
-    selected: boolean;
-  }[];
-  onSelect: (optionId: string | null, label: string) => void;
-}
-
 interface IssueRowProps {
   issue: GitHubIssue;
   index: number;
@@ -54,19 +45,24 @@ interface IssueRowProps {
   project?: GitHubProject;
   onOpenProject?: (projectId: string) => void;
   onOpenPullRequest?: (prId: string) => void;
-  projectStatusControl?: ProjectStatusControl;
+  projectStatusField?: ProjectFieldDef;
+  projectItemId?: string;
+  projectStatusOptionId?: string | null;
+  projectStatusLabel?: string | null;
+  onChangeProjectStatus?: (itemId: string, optionId: string | null, label: string) => void;
   priorityField?: GitHubIssueFieldDef;
   isSubIssue?: boolean;
   isLastSubIssue?: boolean;
   isContextParent?: boolean;
-  subIssueCounts?: { total: number; completed: number };
+  subIssuesTotal?: number;
+  subIssuesCompleted?: number;
   subIssuesExpanded?: boolean;
   onToggleSubIssues?: (issueId: string) => void;
   selected: boolean;
   focused: boolean;
-  onToggleSelect: (issueId: string) => void;
+  onToggleSelect?: (issueId: string) => void;
   onOpen: (issueId: string) => void;
-  onFocus: (issueId: string) => void;
+  onHover?: (issueId: string) => void;
 }
 
 export const IssueRow: React.FC<IssueRowProps> = React.memo(
@@ -80,22 +76,29 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
     project,
     onOpenProject,
     onOpenPullRequest,
-    projectStatusControl,
+    projectStatusField,
+    projectItemId,
+    projectStatusOptionId,
+    projectStatusLabel,
+    onChangeProjectStatus,
     priorityField,
     isSubIssue = false,
     isLastSubIssue = true,
     isContextParent = false,
-    subIssueCounts,
+    subIssuesTotal,
+    subIssuesCompleted,
     subIssuesExpanded = false,
     onToggleSubIssues,
     selected,
     focused,
     onToggleSelect,
     onOpen,
-    onFocus,
+    onHover,
   }) => {
     const [statusMenuOpen, setStatusMenuOpen] = useState(false);
     const [priorityMenuOpen, setPriorityMenuOpen] = useState(false);
+    const priorityBtnRef = useRef<HTMLButtonElement>(null);
+    const statusBtnRef = useRef<HTMLButtonElement>(null);
 
     const priority = getIssuePriority(issue);
     const nativeState = getIssueNativeState(issue);
@@ -103,16 +106,22 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
     const milestone = issue.milestoneNumber
       ? milestoneMap.get(`${issue.repoFullName}::m::${issue.milestoneNumber}`)
       : undefined;
-    const tasks = display.showTasks ? parseTaskStats(issue.body) : { completed: 0, total: 0 };
+    const tasks = display.showTasks ? getIssueTaskStats(issue) : { completed: 0, total: 0 };
     const repoShort = issue.repoFullName.split('/')[1] ?? issue.repoFullName;
-    const effectiveSubCounts = subIssueCounts ?? {
-      total: issue.subIssuesSummary?.total ?? 0,
-      completed: issue.subIssuesSummary?.completed ?? 0,
-    };
+    const effectiveSubTotal = subIssuesTotal ?? issue.subIssuesSummary?.total ?? 0;
+    const effectiveSubCompleted = subIssuesCompleted ?? issue.subIssuesSummary?.completed ?? 0;
+
+    const hasProjectStatusPicker = Boolean(
+      projectStatusField?.options?.length && projectItemId && onChangeProjectStatus && !isContextParent
+    );
 
     const handleMouseEnter = () => {
-      onFocus(issue.id);
-      void syncEngine.prefetchIssueDetails(issue.id);
+      onHover?.(issue.id);
+      syncEngine.scheduleIssuePrefetch(issue.id);
+    };
+
+    const handleMouseLeave = () => {
+      syncEngine.cancelPrefetch(issue.id);
     };
 
     const handleStateChange = (nextState: IssueNativeState, e: React.MouseEvent) => {
@@ -133,11 +142,18 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
         role="row"
         tabIndex={0}
         onMouseEnter={handleMouseEnter}
-        onClick={() => onOpen(issue.id)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') onOpen(issue.id);
+        onMouseLeave={handleMouseLeave}
+        onClick={() => {
+          syncEngine.cancelPrefetch();
+          onOpen(issue.id);
         }}
-        className={`group relative flex items-center gap-2.5 h-[42px] px-5 cursor-pointer select-none transition-colors ${
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            syncEngine.cancelPrefetch();
+            onOpen(issue.id);
+          }
+        }}
+        className={`group relative flex items-center gap-2.5 h-[42px] px-5 cursor-pointer select-none ${
           index >= 25 ? 'issue-row-deferred' : ''
         } ${
           selected
@@ -151,14 +167,14 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
         <div
           onClick={(e) => {
             e.stopPropagation();
-            onToggleSelect(issue.id);
+            onToggleSelect?.(issue.id);
           }}
-          className={`w-4 h-4 flex items-center justify-center shrink-0 transition-opacity ${
+          className={`w-4 h-4 flex items-center justify-center shrink-0 ${
             selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
         >
           <span
-            className={`w-[14px] h-[14px] rounded-[3.5px] flex items-center justify-center border transition-colors ${
+            className={`w-[14px] h-[14px] rounded-[3.5px] flex items-center justify-center border ${
               selected
                 ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
                 : 'border-[var(--border-strong)] bg-transparent hover:border-[var(--text-secondary)]'
@@ -181,10 +197,11 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
         {/* Sub-issue curved tree branch connector */}
         {isSubIssue && <SubIssueBranchLine isLast={isLastSubIssue} />}
 
-        {/* Native Priority Issue Field Icon + Quick Picker (shown when org defines Priority or issue has a Priority value) */}
+        {/* Native Priority Issue Field Icon + Quick Picker */}
         {display.showPriority && (priority > 0 || priorityField) && (
           <div className="relative shrink-0">
             <button
+              ref={priorityBtnRef}
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
@@ -200,10 +217,13 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
               <PriorityIcon priority={priority} size={14} />
             </button>
             {priorityMenuOpen && priorityField && (
-              <div
-                onClick={(e) => e.stopPropagation()}
-                onMouseLeave={() => setPriorityMenuOpen(false)}
-                className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[176px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
+              <AnchoredPopover
+                open={priorityMenuOpen}
+                onClose={() => setPriorityMenuOpen(false)}
+                anchorRef={priorityBtnRef}
+                width={176}
+                placement="bottom-start"
+                className="py-1 !rounded-[9px]"
               >
                 <button
                   type="button"
@@ -224,7 +244,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                     <span className="truncate">{opt.name}</span>
                   </button>
                 ))}
-              </div>
+              </AnchoredPopover>
             )}
           </div>
         )}
@@ -243,6 +263,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
         {/* State Icon + Quick Picker */}
         <div className="relative shrink-0">
           <button
+            ref={statusBtnRef}
             type="button"
             onClick={(e) => {
               e.stopPropagation();
@@ -250,45 +271,72 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
               setStatusMenuOpen((v) => !v);
             }}
             title={
-              projectStatusControl
-                ? `Project status: ${projectStatusControl.label}`
+              hasProjectStatusPicker
+                ? `Project status: ${projectStatusLabel ?? 'No status'}`
                 : `Status: ${NATIVE_STATE_META[nativeState].label}`
             }
             className="w-5 h-5 flex items-center justify-center rounded hover:bg-[var(--bg-active)] cursor-pointer"
           >
-            {projectStatusControl ? (
-              projectStatusControl.icon
+            {hasProjectStatusPicker ? (
+              <StatusIcon status={projectStatusNameToIconKind(projectStatusLabel)} size={14} />
             ) : (
               <StatusIcon status={NATIVE_STATE_META[nativeState].iconKind} size={14} />
             )}
           </button>
           {statusMenuOpen && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              onMouseLeave={() => setStatusMenuOpen(false)}
-              className="cubic-popover absolute left-0 top-[calc(100%+2px)] z-40 w-[184px] py-1 rounded-[9px] bg-[var(--bg-elevated)] border border-[var(--border-popover)] shadow-[var(--shadow-popover)]"
+            <AnchoredPopover
+              open={statusMenuOpen}
+              onClose={() => setStatusMenuOpen(false)}
+              anchorRef={statusBtnRef}
+              width={184}
+              placement="bottom-start"
+              className="py-1 !rounded-[9px]"
             >
-              {projectStatusControl
-                ? projectStatusControl.options.map((opt) => (
+              {hasProjectStatusPicker && projectStatusField?.options && projectItemId && onChangeProjectStatus
+                ? [
+                    ...projectStatusField.options.map((opt) => {
+                      const isSel =
+                        projectStatusOptionId === opt.id ||
+                        (!projectStatusOptionId &&
+                          projectStatusLabel?.toLowerCase() === opt.name.toLowerCase());
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setStatusMenuOpen(false);
+                            onChangeProjectStatus(projectItemId, opt.id, opt.name);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <StatusIcon status={projectStatusNameToIconKind(opt.name)} size={13} />
+                            <span className="truncate">{opt.name}</span>
+                          </span>
+                          {isSel && <Check className="w-3 h-3 text-[var(--accent-fg)] shrink-0" />}
+                        </button>
+                      );
+                    }),
                     <button
-                      key={opt.id ?? '__none__'}
+                      key="__none__"
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setStatusMenuOpen(false);
-                        projectStatusControl.onSelect(opt.id, opt.label);
+                        onChangeProjectStatus(projectItemId, null, 'No status');
                       }}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                      className="w-full flex items-center justify-between gap-2 px-2.5 h-[28px] text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                     >
                       <span className="flex items-center gap-2 min-w-0">
-                        <span className="shrink-0">{opt.icon}</span>
-                        <span className="truncate">{opt.label}</span>
+                        <StatusIcon status="backlog" size={13} />
+                        <span className="truncate">No status</span>
                       </span>
-                      {opt.selected && (
+                      {!projectStatusOptionId && !projectStatusLabel && (
                         <Check className="w-3 h-3 text-[var(--accent-fg)] shrink-0" />
                       )}
-                    </button>
-                  ))
+                    </button>,
+                  ]
                 : NATIVE_STATE_ORDER.map((s) => (
                     <button
                       key={s}
@@ -305,7 +353,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                       )}
                     </button>
                   ))}
-            </div>
+            </AnchoredPopover>
           )}
         </div>
 
@@ -352,7 +400,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                           onOpenPullRequest(prId);
                         }}
                         title={`${statusLabel} PR #${pr.number}: ${pr.title}`}
-                        className="inline-flex items-center gap-1 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] font-mono-tabular text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] font-mono-tabular text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
                         <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={12} />
                         <span>#{pr.number}</span>
@@ -367,7 +415,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                       rel="noopener noreferrer"
                       onClick={(e) => e.stopPropagation()}
                       title={`${statusLabel} PR #${pr.number}: ${pr.title}`}
-                      className="inline-flex items-center gap-1 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] font-mono-tabular text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      className="inline-flex items-center gap-1 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] font-mono-tabular text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     >
                       <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={12} />
                       <span>#{pr.number}</span>
@@ -383,10 +431,10 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
             )}
 
           {/* Native Sub-issues Progress Pill (clickable to expand/collapse nested children) */}
-          {effectiveSubCounts.total > 0 && (
+          {effectiveSubTotal > 0 && (
             <SubIssueProgressPill
-              completed={effectiveSubCounts.completed}
-              total={effectiveSubCounts.total}
+              completed={effectiveSubCompleted}
+              total={effectiveSubTotal}
               expanded={subIssuesExpanded}
               onClick={
                 onToggleSubIssues
@@ -457,7 +505,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                 onOpenProject?.(project.id);
               }}
               title={`Open project: ${project.title}`}
-              className="hidden lg:inline-flex items-center gap-1.5 h-[23px] px-2.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] max-w-[180px] transition-colors cursor-pointer"
+              className="hidden lg:inline-flex items-center gap-1.5 h-[23px] px-2.5 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] max-w-[180px] cursor-pointer"
             >
               <ProjectCubeIcon size={12.5} className="text-[var(--text-muted)]" />
               <span className="truncate">{project.title}</span>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
@@ -213,14 +213,20 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
     void syncEngine.pollActivityForIssues(recentIds);
   }, [activeTab, milestone.id, milestoneIssueKeySignature]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Activity feed: comments + timeline events + issue openings/closings across milestone issues
+  // Activity feed: comments + timeline events scoped strictly to milestone issues and active tab
   const repoComments = useLiveQuery(
-    () => db.comments.where('repoFullName').equals(milestone.repoFullName).toArray(),
-    [milestone.repoFullName]
+    async () => {
+      if (activeTab !== 'activity' || milestoneIssueKeys.size === 0) return [];
+      return db.comments.where('issueKey').anyOf(Array.from(milestoneIssueKeys)).toArray();
+    },
+    [activeTab, milestone.id, milestoneIssueKeySignature]
   );
   const repoTimeline = useLiveQuery(
-    () => db.timeline.where('repoFullName').equals(milestone.repoFullName).toArray(),
-    [milestone.repoFullName]
+    async () => {
+      if (activeTab !== 'activity' || milestoneIssueKeys.size === 0) return [];
+      return db.timeline.where('issueKey').anyOf(Array.from(milestoneIssueKeys)).toArray();
+    },
+    [activeTab, milestone.id, milestoneIssueKeySignature]
   );
 
   const activityItems = useMemo(() => {
@@ -429,13 +435,35 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
     void syncEngine.updateIssueLocal(id, { nativeState });
   };
 
-  const handleToggleSubIssues = (parentId: string) => {
+  const milestoneDisplay = useMemo(() => ({ ...display, showMilestone: false }), [display]);
+
+  const handleToggleSubIssues = useCallback((parentId: string) => {
     setExpandedParents((prev) => {
       const next = !(prev[parentId] === true);
       if (next) void syncEngine.prefetchSubIssues(parentId);
       return { ...prev, [parentId]: next };
     });
-  };
+  }, []);
+
+  const nestedGroups = useMemo(() => {
+    let idx = 0;
+    return groups
+      .filter((g) => g.items.length > 0)
+      .map((group) => ({
+        group,
+        rows: buildNestedGroupRows({
+          groupItems: group.items,
+          allIssuesMap,
+          childrenByParent,
+          expandedParentIds: expandedParents,
+          showSubIssues: display.showSubIssues,
+          groupKey: group.key,
+        }).map((row) => {
+          const counts = getEffectiveSubIssueCounts(row.issue, childrenByParent);
+          return { row, index: idx++, subTotal: counts.total, subCompleted: counts.completed };
+        }),
+      }));
+  }, [groups, allIssuesMap, childrenByParent, expandedParents, display.showSubIssues]);
 
   const handleSaveOverview = async () => {
     await syncEngine.updateMilestoneLocal(milestone.id, {
@@ -447,7 +475,6 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
   };
 
   const due = formatDueDate(milestone.due_on);
-  let runningIdx = 0;
 
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
@@ -1075,97 +1102,79 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                   </button>
                 </div>
               ) : (
-                groups
-                  .filter((g) => g.items.length > 0)
-                  .map((group) => {
-                    const collapsed = Boolean(collapsedGroups[group.key]);
-                    const nestedRows = buildNestedGroupRows({
-                      groupItems: group.items,
-                      allIssuesMap,
-                      childrenByParent,
-                      expandedParentIds: expandedParents,
-                      showSubIssues: display.showSubIssues,
-                      groupKey: group.key,
-                    });
+                nestedGroups.map(({ group, rows }) => {
+                  const collapsed = Boolean(collapsedGroups[group.key]);
 
-                    return (
-                      <section key={group.key}>
-                        <div className="group/gh sticky top-0 z-10 h-[36px] px-5 bg-[var(--bg-group)] border-y border-[var(--border-subtle)]/70 flex items-center justify-between">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCollapsedGroups((prev) => ({
-                                ...prev,
-                                [group.key]: !prev[group.key],
-                              }))
-                            }
-                            className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
-                          >
-                            {collapsed ? (
-                              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                            )}
-                            {group.icon}
-                            <span>{group.label}</span>
-                            <span className="text-[12px] font-normal text-[var(--text-muted)] tabular-nums ml-0.5">
-                              {group.items.length}
-                            </span>
-                          </button>
+                  return (
+                    <section key={group.key}>
+                      <div className="sticky-group-header group/gh sticky top-0 z-10 h-[36px] px-5 bg-[var(--bg-group)] border-y border-[var(--border-subtle)]/70 flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({
+                              ...prev,
+                              [group.key]: !prev[group.key],
+                            }))
+                          }
+                          className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {collapsed ? (
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          )}
+                          {group.icon}
+                          <span>{group.label}</span>
+                          <span className="text-[12px] font-normal text-[var(--text-muted)] tabular-nums ml-0.5">
+                            {group.items.length}
+                          </span>
+                        </button>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onCreateIssueInMilestone({
-                                repoFullName: milestone.repoFullName,
-                                milestoneNumber: milestone.number,
-                                nativeState: group.nativeState,
-                              })
-                            }
-                            title={`Create issue in ${group.label}`}
-                            className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCreateIssueInMilestone({
+                              repoFullName: milestone.repoFullName,
+                              milestoneNumber: milestone.number,
+                              nativeState: group.nativeState,
+                            })
+                          }
+                          title={`Create issue in ${group.label}`}
+                          className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
 
-                        {!collapsed &&
-                          nestedRows.map((row) => {
-                            const rowIdx = runningIdx++;
-                            const subCounts = getEffectiveSubIssueCounts(row.issue, childrenByParent);
-
-                            return (
-                              <IssueRow
-                                key={row.key}
-                                issue={row.issue}
-                                index={rowIdx}
-                                display={{ ...display, showMilestone: false }}
-                                labelColorMap={labelColorMap}
-                                milestoneMap={milestoneMap}
-                                project={primaryProjectByIssueKey.get(row.issue.id)}
-                                onOpenProject={onOpenProject}
-                                onOpenPullRequest={onOpenPullRequest}
-                                priorityField={ownerPriorityField}
-                                selected={false}
-                                focused={false}
-                                showRepoPrefix={false}
-                                isSubIssue={row.isSubIssue}
-                                isLastSubIssue={row.isLastSubIssue}
-                                isContextParent={row.isContextParent}
-                                subIssueCounts={subCounts.total > 0 ? subCounts : undefined}
-                                subIssuesExpanded={expandedParents[row.issue.id] === true}
-                                onToggleSubIssues={
-                                  subCounts.total > 0 ? handleToggleSubIssues : undefined
-                                }
-                                onToggleSelect={() => {}}
-                                onOpen={onOpenIssue}
-                                onFocus={() => {}}
-                              />
-                            );
-                          })}
-                      </section>
-                    );
-                  })
+                      {!collapsed &&
+                        rows.map(({ row, index: rowIdx, subTotal, subCompleted }) => (
+                          <IssueRow
+                            key={row.key}
+                            issue={row.issue}
+                            index={rowIdx}
+                            display={milestoneDisplay}
+                            labelColorMap={labelColorMap}
+                            milestoneMap={milestoneMap}
+                            project={primaryProjectByIssueKey.get(row.issue.id)}
+                            onOpenProject={onOpenProject}
+                            onOpenPullRequest={onOpenPullRequest}
+                            priorityField={ownerPriorityField}
+                            selected={false}
+                            focused={false}
+                            showRepoPrefix={false}
+                            isSubIssue={row.isSubIssue}
+                            isLastSubIssue={row.isLastSubIssue}
+                            isContextParent={row.isContextParent}
+                            subIssuesTotal={subTotal > 0 ? subTotal : undefined}
+                            subIssuesCompleted={subTotal > 0 ? subCompleted : undefined}
+                            subIssuesExpanded={expandedParents[row.issue.id] === true}
+                            onToggleSubIssues={subTotal > 0 ? handleToggleSubIssues : undefined}
+                            onOpen={onOpenIssue}
+                          />
+                        ))}
+                    </section>
+                  );
+                })
               )}
             </div>
           )}

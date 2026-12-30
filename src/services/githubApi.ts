@@ -893,6 +893,206 @@ export const githubApi = {
     return { issues: all, notModified: false, etag: first.etag };
   },
 
+  /**
+   * Smart windowed issue fetch split by state ('open' or 'closed').
+   * Guarantees open issues are never crowded out by closed/merged history,
+   * while bounding closed history to a configurable date window + item cap.
+   */
+  async fetchIssuesByStateWindowed(
+    owner: string,
+    repo: string,
+    token: string,
+    options: {
+      state: 'open' | 'closed';
+      since?: string;
+      startPage?: number;
+      maxPages?: number;
+      maxIssues?: number;
+      signal?: AbortSignal;
+    }
+  ): Promise<{
+    issues: Record<string, unknown>[];
+    lastPage: number;
+    hasMore: boolean;
+    oldestUpdatedAt: string | null;
+    highestUpdatedAt: string | null;
+  }> {
+    const startPage = Math.max(1, options.startPage ?? 1);
+    const maxPages = options.maxPages ?? (options.state === 'open' ? 10 : 4);
+    const maxIssues = options.maxIssues ?? (options.state === 'open' ? 1000 : 300);
+
+    const issues: Record<string, unknown>[] = [];
+    let page = startPage;
+    let lastPage = startPage;
+    let hasMore = false;
+    let oldestUpdatedAt: string | null = null;
+    let highestUpdatedAt: string | null = null;
+
+    for (let fetched = 0; fetched < maxPages; fetched++) {
+      const params = new URLSearchParams({
+        state: options.state,
+        sort: 'updated',
+        direction: 'desc',
+        per_page: '100',
+        page: String(page),
+      });
+      if (options.since) {
+        params.set('since', options.since);
+      }
+      const res = await ghRequest<Record<string, unknown>[]>(
+        `/repos/${owner}/${repo}/issues?${params.toString()}`,
+        token,
+        { signal: options.signal }
+      );
+      const rawItems = res.data ?? [];
+      lastPage = page;
+
+      for (const item of rawItems) {
+        const ts = typeof item.updated_at === 'string' ? item.updated_at : null;
+        if (ts) {
+          if (!highestUpdatedAt || ts > highestUpdatedAt) highestUpdatedAt = ts;
+          if (!oldestUpdatedAt || ts < oldestUpdatedAt) oldestUpdatedAt = ts;
+        }
+        if (!('pull_request' in item)) {
+          issues.push(item);
+          if (issues.length >= maxIssues) break;
+        }
+      }
+
+      const morePagesAvailable = Boolean(res.linkNext) && rawItems.length >= 100;
+      if (issues.length >= maxIssues) {
+        hasMore = morePagesAvailable || rawItems.length >= 100;
+        break;
+      }
+      if (!morePagesAvailable) {
+        hasMore = false;
+        break;
+      }
+      if (fetched + 1 >= maxPages) {
+        hasMore = true;
+        break;
+      }
+      page += 1;
+    }
+
+    return { issues, lastPage, hasMore, oldestUpdatedAt, highestUpdatedAt };
+  },
+
+  /**
+   * Smart windowed Pull Request fetch split by state ('open' or 'closed').
+   * Open PRs are fetched completely (up to safety cap); closed/merged PRs stop
+   * at `cutoffIso` or `maxPrs` and track pagination for on-demand "Load older".
+   */
+  async fetchPullRequestsByStateWindowed(
+    owner: string,
+    repo: string,
+    token: string,
+    options: {
+      state: 'open' | 'closed';
+      cutoffIso?: string;
+      startPage?: number;
+      maxPages?: number;
+      maxPrs?: number;
+      signal?: AbortSignal;
+    }
+  ): Promise<{
+    pulls: Record<string, unknown>[];
+    lastPage: number;
+    hasMore: boolean;
+    oldestUpdatedAt: string | null;
+    forbidden: boolean;
+  }> {
+    const startPage = Math.max(1, options.startPage ?? 1);
+    const maxPages = options.maxPages ?? (options.state === 'open' ? 5 : 3);
+    const maxPrs = options.maxPrs ?? (options.state === 'open' ? 500 : 200);
+
+    const pulls: Record<string, unknown>[] = [];
+    let page = startPage;
+    let lastPage = startPage;
+    let hasMore = false;
+    let oldestUpdatedAt: string | null = null;
+
+    try {
+      for (let fetched = 0; fetched < maxPages; fetched++) {
+        const params = new URLSearchParams({
+          state: options.state,
+          sort: 'updated',
+          direction: 'desc',
+          per_page: '100',
+          page: String(page),
+        });
+        const res = await ghRequest<Record<string, unknown>[]>(
+          `/repos/${owner}/${repo}/pulls?${params.toString()}`,
+          token,
+          { signal: options.signal }
+        );
+        const rawItems = res.data ?? [];
+        lastPage = page;
+
+        let hitCutoff = false;
+        for (const item of rawItems) {
+          const ts = typeof item.updated_at === 'string' ? item.updated_at : null;
+          if (options.cutoffIso && ts && ts < options.cutoffIso) {
+            hitCutoff = true;
+            break;
+          }
+          if (ts && (!oldestUpdatedAt || ts < oldestUpdatedAt)) {
+            oldestUpdatedAt = ts;
+          }
+          pulls.push(item);
+          if (pulls.length >= maxPrs) break;
+        }
+
+        const morePagesAvailable = Boolean(res.linkNext) && rawItems.length >= 100;
+        if (hitCutoff) {
+          hasMore = true;
+          break;
+        }
+        if (pulls.length >= maxPrs) {
+          hasMore = morePagesAvailable || rawItems.length >= 100;
+          break;
+        }
+        if (!morePagesAvailable) {
+          hasMore = false;
+          break;
+        }
+        if (fetched + 1 >= maxPages) {
+          hasMore = true;
+          break;
+        }
+        page += 1;
+      }
+      return { pulls, lastPage, hasMore, oldestUpdatedAt, forbidden: false };
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.status === 403) {
+        return { pulls: [], lastPage, hasMore: false, oldestUpdatedAt: null, forbidden: true };
+      }
+      throw err;
+    }
+  },
+
+  /**
+   * Explicit user-triggered GitHub Search fallback for older issues/PRs outside the local hot window.
+   * Never invoked on every keystroke.
+   */
+  async searchIssuesAndPulls(
+    query: string,
+    token: string,
+    options: { perPage?: number; signal?: AbortSignal } = {}
+  ): Promise<{ totalCount: number; items: Record<string, unknown>[] }> {
+    const perPage = Math.min(50, Math.max(1, options.perPage ?? 30));
+    const url = `/search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=${perPage}`;
+    const res = await ghRequest<{ total_count?: number; items?: Record<string, unknown>[] }>(
+      url,
+      token,
+      { signal: options.signal }
+    );
+    return {
+      totalCount: Number(res.data?.total_count ?? 0),
+      items: Array.isArray(res.data?.items) ? res.data!.items : [],
+    };
+  },
+
   async getIssue(
     owner: string,
     repo: string,

@@ -58,6 +58,25 @@ class RequestGovernor {
     core: null,
     graphql: null,
   };
+  private lastPersistedAt: Partial<Record<RateResource, number>> = {};
+  private lastPersistedSig: Partial<Record<RateResource, string>> = {};
+
+  private persistBudgetIfNeeded(resource: RateResource, next: RateBudgetRecord, now: number): void {
+    const sig = `${next.limit}:${next.remaining}:${next.resetAt}:${next.pausedUntil ?? 0}:${next.penaltyCount}`;
+    const lastSig = this.lastPersistedSig[resource];
+    const lastAt = this.lastPersistedAt[resource] ?? 0;
+    const urgent =
+      !lastSig ||
+      Boolean(next.pausedUntil) ||
+      next.penaltyCount > 0 ||
+      next.remaining <= 200;
+    if (!urgent && (sig === lastSig || now - lastAt < 10_000)) {
+      return;
+    }
+    this.lastPersistedSig[resource] = sig;
+    this.lastPersistedAt[resource] = now;
+    void db.rateBudgets.put(next).catch(() => {});
+  }
   private globalPausedUntil: number | null = null;
   private globalPenaltyCount = 0;
   private secondaryEvents: { at: number; points: number }[] = [];
@@ -294,7 +313,7 @@ class RequestGovernor {
     };
 
     this.budgets[resource] = next;
-    void db.rateBudgets.put(next).catch(() => {});
+    this.persistBudgetIfNeeded(resource, next, now);
   }
 
   /** Records GraphQL `rateLimit { limit remaining resetAt }` body metadata */
@@ -325,7 +344,7 @@ class RequestGovernor {
       pollIntervalSec: prev?.pollIntervalSec,
     };
     this.budgets.graphql = next;
-    void db.rateBudgets.put(next).catch(() => {});
+    this.persistBudgetIfNeeded('graphql', next, now);
   }
 
   /**

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertCircle,
@@ -233,32 +233,30 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const projectSyncErrors = useLiveQuery(
     () =>
       db.mutations
-        .filter(
-          (m) =>
-            m.status === 'error' &&
-            (m.entityKey === project.id || m.payload.projectId === project.id)
-        )
+        .where('status')
+        .equals('error')
+        .filter((m) => m.entityKey === project.id || m.payload.projectId === project.id)
         .toArray(),
     [project.id]
   );
 
-  // Activity feed across all issues linked to this project
+  // Activity feed across all issues linked to this project (only subscribed while Activity tab is open)
   const allProjectComments = useLiveQuery(
     async () => {
-      if (projectIssueKeys.size === 0) return [];
+      if (activeTab !== 'activity' || projectIssueKeys.size === 0) return [];
       const keys = Array.from(projectIssueKeys);
       return db.comments.where('issueKey').anyOf(keys).toArray();
     },
-    [project.id, projectIssueKeySignature]
+    [activeTab, project.id, projectIssueKeySignature]
   );
 
   const allProjectTimeline = useLiveQuery(
     async () => {
-      if (projectIssueKeys.size === 0) return [];
+      if (activeTab !== 'activity' || projectIssueKeys.size === 0) return [];
       const keys = Array.from(projectIssueKeys);
       return db.timeline.where('issueKey').anyOf(keys).toArray();
     },
-    [project.id, projectIssueKeySignature]
+    [activeTab, project.id, projectIssueKeySignature]
   );
 
   const activityItems = useMemo(() => {
@@ -495,13 +493,61 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     }
   };
 
-  const handleToggleSubIssues = (parentId: string) => {
+  const projectDisplay = useMemo(() => ({ ...display, showProject: false }), [display]);
+
+  const handleToggleSubIssues = useCallback((parentId: string) => {
     setExpandedParents((prev) => {
       const next = !(prev[parentId] === true);
       if (next) void syncEngine.prefetchSubIssues(parentId);
       return { ...prev, [parentId]: next };
     });
-  };
+  }, []);
+
+  const handleChangeProjectStatus = useCallback(
+    (itemId: string, optionId: string | null, label: string) => {
+      if (!statusField) return;
+      void syncEngine.updateProjectItemFieldLocal(
+        project.id,
+        itemId,
+        statusField,
+        optionId ? { singleSelectOptionId: optionId, displayValue: label } : null
+      );
+    },
+    [project.id, statusField]
+  );
+
+  const nestedProjectGroups = useMemo(() => {
+    let idx = 0;
+    return groups
+      .filter(
+        (g) =>
+          Boolean(statusField?.options?.length) ||
+          g.items.length > 0 ||
+          dragOverGroupKey === g.key
+      )
+      .map((group) => ({
+        group,
+        rows: buildNestedGroupRows({
+          groupItems: group.items.map((e) => e.issue),
+          allIssuesMap,
+          childrenByParent,
+          expandedParentIds: expandedParents,
+          showSubIssues: display.showSubIssues,
+          groupKey: group.key,
+        }).map((row) => {
+          const counts = getEffectiveSubIssueCounts(row.issue, childrenByParent);
+          return { row, index: idx++, subTotal: counts.total, subCompleted: counts.completed };
+        }),
+      }));
+  }, [
+    groups,
+    statusField,
+    dragOverGroupKey,
+    allIssuesMap,
+    childrenByParent,
+    expandedParents,
+    display.showSubIssues,
+  ]);
 
   const handleSaveOverview = async () => {
     await syncEngine.updateProjectLocal(project.id, {
@@ -534,8 +580,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   const cubeColor = getProjectAccentColor(project.id || project.title);
   const startFormatted = formatDueDate(progressStats.earliestStart);
   const targetFormatted = formatDueDate(progressStats.latestTarget);
-  const multiRepo = new Set(resolvedEntries.map((e) => e.issue.repoFullName)).size > 1;
-  let runningIdx = 0;
+  const multiRepo = useMemo(
+    () => new Set(resolvedEntries.map((e) => e.issue.repoFullName)).size > 1,
+    [resolvedEntries]
+  );
 
   return (
     <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--bg-canvas)]">
@@ -1201,169 +1249,118 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   </button>
                 </div>
               ) : (
-                groups
-                  .filter(
-                    (g) =>
-                      Boolean(statusField?.options?.length) ||
-                      g.items.length > 0 ||
-                      dragOverGroupKey === g.key
-                  )
-                  .map((group) => {
-                    const isCollapsed = Boolean(collapsedGroups[group.key]);
-                    const isOver = dragOverGroupKey === group.key;
-                    const groupIssues = group.items.map((e) => e.issue);
-                    const nestedRows = buildNestedGroupRows({
-                      groupItems: groupIssues,
-                      allIssuesMap,
-                      childrenByParent,
-                      expandedParentIds: expandedParents,
-                      showSubIssues: display.showSubIssues,
-                      groupKey: group.key,
-                    });
+                nestedProjectGroups.map(({ group, rows: nestedRows }) => {
+                  const isCollapsed = Boolean(collapsedGroups[group.key]);
+                  const isOver = dragOverGroupKey === group.key;
 
-                    return (
-                      <section
-                        key={group.key}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setDragOverGroupKey(group.key);
-                        }}
-                        onDragLeave={() =>
-                          setDragOverGroupKey((prev) => (prev === group.key ? null : prev))
-                        }
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          handleDropOnGroup(group);
-                        }}
-                        className={isOver ? 'ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/30' : ''}
-                      >
-                        <div className="sticky top-0 z-10 h-[36px] px-5 bg-[var(--bg-group)] flex items-center justify-between select-none">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCollapsedGroups((prev) => ({
-                                ...prev,
-                                [group.key]: !prev[group.key],
-                              }))
-                            }
-                            className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
-                          >
-                            {isCollapsed ? (
-                              <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                            )}
-                            {group.icon}
-                            <span>{group.label}</span>
-                            <span className="text-[12.5px] font-normal text-[var(--text-muted)] tabular-nums">
-                              {group.items.length}
-                            </span>
-                          </button>
+                  return (
+                    <section
+                      key={group.key}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setDragOverGroupKey(group.key);
+                      }}
+                      onDragLeave={() =>
+                        setDragOverGroupKey((prev) => (prev === group.key ? null : prev))
+                      }
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleDropOnGroup(group);
+                      }}
+                      className={isOver ? 'ring-1 ring-inset ring-[var(--accent)] bg-[var(--accent-soft)]/30' : ''}
+                    >
+                      <div className="sticky-group-header sticky top-0 z-10 h-[36px] px-5 bg-[var(--bg-group)] flex items-center justify-between select-none">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({
+                              ...prev,
+                              [group.key]: !prev[group.key],
+                            }))
+                          }
+                          className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                          )}
+                          {group.icon}
+                          <span>{group.label}</span>
+                          <span className="text-[12.5px] font-normal text-[var(--text-muted)] tabular-nums">
+                            {group.items.length}
+                          </span>
+                        </button>
 
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onCreateIssueInProject({
-                                projectId: project.id,
-                                statusOptionId: group.statusOptionId,
-                                statusValue: group.label,
-                                nativeState: group.nativeState,
-                              })
-                            }
-                            title={`Add issue to ${group.label}`}
-                            aria-label={`Add issue to ${group.label}`}
-                            className="w-6 h-6 flex items-center justify-center rounded-[5px] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCreateIssueInProject({
+                              projectId: project.id,
+                              statusOptionId: group.statusOptionId,
+                              statusValue: group.label,
+                              nativeState: group.nativeState,
+                            })
+                          }
+                          title={`Add issue to ${group.label}`}
+                          aria-label={`Add issue to ${group.label}`}
+                          className="w-6 h-6 flex items-center justify-center rounded-[5px] hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {!isCollapsed && nestedRows.length === 0 && draggedItemId && (
+                        <div className="mx-5 my-1.5 h-[32px] rounded-[6px] border border-dashed border-[var(--border-default)] flex items-center justify-center text-[11.5px] text-[var(--text-muted)]">
+                          Drop here to move to {group.label}
                         </div>
+                      )}
 
-                        {!isCollapsed && nestedRows.length === 0 && draggedItemId && (
-                          <div className="mx-5 my-1.5 h-[32px] rounded-[6px] border border-dashed border-[var(--border-default)] flex items-center justify-center text-[11.5px] text-[var(--text-muted)]">
-                            Drop here to move to {group.label}
-                          </div>
-                        )}
-
-                        {!isCollapsed &&
-                          nestedRows.map((row) => {
-                            const idx = runningIdx++;
-                            const counts = getEffectiveSubIssueCounts(row.issue, childrenByParent);
-                            const pi = itemByIssueKey.get(row.issue.id);
-                            const projectStatusControl =
-                              statusField?.options?.length && pi && !row.isContextParent
-                                ? {
-                                    label: pi.statusValue ?? group.label,
-                                    icon: statusIconForOptionName(pi.statusValue ?? group.label),
-                                    options: [
-                                      ...statusField.options.map((opt) => ({
-                                        id: opt.id,
-                                        label: opt.name,
-                                        icon: statusIconForOptionName(opt.name),
-                                        selected:
-                                          pi.statusOptionId === opt.id ||
-                                          (!pi.statusOptionId &&
-                                            pi.statusValue?.toLowerCase() === opt.name.toLowerCase()),
-                                      })),
-                                      {
-                                        id: null,
-                                        label: 'No status',
-                                        icon: <StatusIcon status="backlog" size={13} />,
-                                        selected: !pi.statusOptionId && !pi.statusValue,
-                                      },
-                                    ],
-                                    onSelect: (optionId: string | null, label: string) => {
-                                      void syncEngine.updateProjectItemFieldLocal(
-                                        project.id,
-                                        pi.id,
-                                        statusField,
-                                        optionId
-                                          ? { singleSelectOptionId: optionId, displayValue: label }
-                                          : null
-                                      );
-                                    },
-                                  }
-                                : undefined;
-                            const ownerKey = row.issue.repoFullName.split('/')[0]?.toLowerCase() ?? '';
-                            return (
-                              <div
-                                key={row.key}
-                                draggable={Boolean(pi) && !row.isContextParent}
-                                onDragStart={() => pi && setDraggedItemId(pi.id)}
-                                onDragEnd={() => {
-                                  setDraggedItemId(null);
-                                  setDragOverGroupKey(null);
-                                }}
-                              >
-                                <IssueRow
-                                  issue={row.issue}
-                                  index={idx}
-                                  display={{ ...display, showProject: false }}
-                                  showRepoPrefix={multiRepo}
-                                  labelColorMap={labelColorMap}
-                                  milestoneMap={milestoneMap}
-                                  projectStatusControl={projectStatusControl}
-                                  onOpenPullRequest={onOpenPullRequest}
-                                  priorityField={priorityFieldByOwner.get(ownerKey)}
-                                  isSubIssue={row.isSubIssue}
-                                  isLastSubIssue={row.isLastSubIssue}
-                                  isContextParent={row.isContextParent}
-                                  subIssueCounts={counts.total > 0 ? counts : undefined}
-                                  subIssuesExpanded={expandedParents[row.issue.id] === true}
-                                  onToggleSubIssues={
-                                    counts.total > 0 ? handleToggleSubIssues : undefined
-                                  }
-                                  selected={false}
-                                  focused={false}
-                                  onToggleSelect={() => {}}
-                                  onOpen={onOpenIssue}
-                                  onFocus={() => {}}
-                                />
-                              </div>
-                            );
-                          })}
-                      </section>
-                    );
-                  })
+                      {!isCollapsed &&
+                        nestedRows.map(({ row, index: idx, subTotal, subCompleted }) => {
+                          const pi = itemByIssueKey.get(row.issue.id);
+                          const ownerKey = row.issue.repoFullName.split('/')[0]?.toLowerCase() ?? '';
+                          return (
+                            <div
+                              key={row.key}
+                              draggable={Boolean(pi) && !row.isContextParent}
+                              onDragStart={() => pi && setDraggedItemId(pi.id)}
+                              onDragEnd={() => {
+                                setDraggedItemId(null);
+                                setDragOverGroupKey(null);
+                              }}
+                            >
+                              <IssueRow
+                                issue={row.issue}
+                                index={idx}
+                                display={projectDisplay}
+                                showRepoPrefix={multiRepo}
+                                labelColorMap={labelColorMap}
+                                milestoneMap={milestoneMap}
+                                projectStatusField={statusField}
+                                projectItemId={pi?.id}
+                                projectStatusOptionId={pi?.statusOptionId}
+                                projectStatusLabel={pi?.statusValue ?? group.label}
+                                onChangeProjectStatus={handleChangeProjectStatus}
+                                onOpenPullRequest={onOpenPullRequest}
+                                priorityField={priorityFieldByOwner.get(ownerKey)}
+                                isSubIssue={row.isSubIssue}
+                                isLastSubIssue={row.isLastSubIssue}
+                                isContextParent={row.isContextParent}
+                                subIssuesTotal={subTotal > 0 ? subTotal : undefined}
+                                subIssuesCompleted={subTotal > 0 ? subCompleted : undefined}
+                                subIssuesExpanded={expandedParents[row.issue.id] === true}
+                                onToggleSubIssues={subTotal > 0 ? handleToggleSubIssues : undefined}
+                                selected={false}
+                                focused={false}
+                                onOpen={onOpenIssue}
+                              />
+                            </div>
+                          );
+                        })}
+                    </section>
+                  );
+                })
               )}
             </div>
           )}

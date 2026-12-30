@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { RefreshCw, Sliders } from 'lucide-react';
+import { db } from '../db/database';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type { RateBudgetRecord } from '../types/github';
 import { formatRelativeDate } from '../utils/time';
@@ -27,6 +29,13 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
   const [open, setOpen] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
 
+  // Only subscribe to rateBudgets when the user actually opens this popover
+  const liveBudgets = useLiveQuery(
+    () => (open ? db.rateBudgets.toArray() : []),
+    [open]
+  );
+  const effectiveBudgets = open && liveBudgets && liveBudgets.length > 0 ? liveBudgets : rateBudgets;
+
   const now = Date.now();
   const isOffline = syncRuntime.mode === 'offline';
   const isSleeping = syncRuntime.mode === 'sleeping' || syncRuntime.mode === 'hidden';
@@ -36,8 +45,8 @@ export const LiveSyncIndicator: React.FC<LiveSyncIndicatorProps> = ({
       ? Math.max(1, Math.ceil((syncRuntime.pausedUntil - now) / 60_000))
       : null;
 
-  const coreBudget = rateBudgets.find((b) => b.resource === 'core');
-  const graphqlBudget = rateBudgets.find((b) => b.resource === 'graphql');
+  const coreBudget = effectiveBudgets.find((b) => b.resource === 'core');
+  const graphqlBudget = effectiveBudgets.find((b) => b.resource === 'graphql');
   const formatReset = (resetAt?: number) =>
     resetAt && resetAt > now ? `~${Math.max(1, Math.round((resetAt - now) / 60_000))}m` : null;
 

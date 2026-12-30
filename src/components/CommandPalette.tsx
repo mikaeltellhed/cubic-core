@@ -16,6 +16,7 @@ import {
   Sun,
   Tag,
 } from 'lucide-react';
+import { syncEngine } from '../services/syncEngine';
 import type { AppSettings, GitHubIssue, GitHubProject, GitHubPullRequest } from '../types/github';
 import { getIssueNativeState, getIssuePriority, NATIVE_STATE_META } from '../utils/priority';
 import { getProjectAccentColor, PriorityIcon, ProjectCubeIcon, PullRequestIcon, StatusIcon } from './Icons';
@@ -349,10 +350,70 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             (i) => i.title.toLowerCase().includes(q) || (i.subtitle?.toLowerCase().includes(q) ?? false)
           );
 
+    // On-demand historical lookup: if user types `#123` or `123` and no local exact match exists,
+    // offer instant GitHub fetch (checking issue first, falling back to PR)
+    const remoteItems: CommandItem[] = [];
+    const numMatch = q.match(/^#?(\d+)$/);
+    if (numMatch) {
+      const num = Number(numMatch[1]);
+      const targetRepo =
+        settings.activeRepo !== 'all'
+          ? settings.activeRepo
+          : issues[0]?.repoFullName ?? pullRequests[0]?.repoFullName;
+      const alreadyLocal =
+        issues.some((i) => i.number === num && (!targetRepo || i.repoFullName === targetRepo)) ||
+        pullRequests.some((p) => p.number === num && (!targetRepo || p.repoFullName === targetRepo));
+      if (num > 0 && targetRepo && !alreadyLocal) {
+        remoteItems.push({
+          id: `remote-num-${targetRepo}-${num}`,
+          group: 'Actions',
+          title: `Fetch #${num} from ${targetRepo} on GitHub`,
+          subtitle: 'Load older issue or pull request on demand',
+          icon: <Search className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
+          onSelect: () => {
+            onClose();
+            void (async () => {
+              const issueRes = await syncEngine.resolveDeepLinkIssue(`${targetRepo}#${num}`);
+              if (issueRes.status === 'found' && issueRes.canonicalIssueId) {
+                onOpenIssue(issueRes.canonicalIssueId);
+                return;
+              }
+              const prRes = await syncEngine.resolveDeepLinkPullRequest(`${targetRepo}!${num}`);
+              if (prRes.status === 'found' && prRes.canonicalPrId) {
+                onOpenPullRequest?.(prRes.canonicalPrId);
+              }
+            })();
+          },
+        });
+      }
+    } else if (q.length >= 3) {
+      remoteItems.push({
+        id: `remote-search-${q}`,
+        group: 'Actions',
+        title: `Search older GitHub issues for "${query.trim()}"`,
+        subtitle: 'Hydrates matching issues outside your local cache window',
+        icon: <Search className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
+        onSelect: () => {
+          void syncEngine.searchGitHubAndHydrate({
+            query: query.trim(),
+            repoFullName: settings.activeRepo,
+            kind: 'issue',
+          });
+        },
+      });
+    }
+
     return q
-      ? [...matchedProjects, ...matchedPrs, ...matchedIssues, ...filterList(actions), ...filterList(navItems)]
+      ? [
+          ...matchedProjects,
+          ...matchedPrs,
+          ...matchedIssues,
+          ...remoteItems,
+          ...filterList(actions),
+          ...filterList(navItems),
+        ]
       : [...actions, ...navItems, ...matchedIssues];
-  }, [query, issues, pullRequests, projects, settings.theme, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue, onOpenPullRequest, onOpenProject]);
+  }, [query, issues, pullRequests, projects, settings.theme, settings.activeRepo, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue, onOpenPullRequest, onOpenProject]);
 
   useEffect(() => {
     setActiveIndex(0);
