@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -79,8 +80,36 @@ function resolveSemanticTone(rawValue: unknown, explicitTone?: unknown): Semanti
   return null;
 }
 
-/** Parse a sparkline cell value (JS array, JSON array string, or comma-separated numbers/nulls) */
-function parseSparklineSeries(raw: unknown): (number | null)[] {
+interface SparklinePoint {
+  value: number | null;
+  label?: string;
+}
+
+function parseLabelArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) return raw.map((x) => (x == null ? '' : String(x)));
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (!t) return [];
+    if (t.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(t);
+        if (Array.isArray(parsed)) return parsed.map((x) => (x == null ? '' : String(x)));
+      } catch {
+        // fall through
+      }
+    }
+    return t.split(',').map((s) => s.trim());
+  }
+  return [];
+}
+
+/**
+ * Parse a sparkline cell value:
+ * - JS array or JSON array of numbers/nulls: `[2.61, 2.60, null, 2.62]`
+ * - Array of `{ x, y }` or `{ label, value }` objects: `[{"x":"26 Dec","y":95.2}]`
+ * - Comma-separated numbers/nulls: `"2.61,2.60,,2.62"`
+ */
+function parseSparklineSeries(raw: unknown, labelsRaw?: unknown): SparklinePoint[] {
   let arr: unknown[] | null = null;
   if (Array.isArray(raw)) {
     arr = raw;
@@ -104,18 +133,43 @@ function parseSparklineSeries(raw: unknown): (number | null)[] {
     }
   }
   if (!arr) return [];
-  return arr.map((v) => {
-    if (v === null || v === undefined || v === '') return null;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : null;
+
+  const extLabels = labelsRaw !== undefined ? parseLabelArray(labelsRaw) : [];
+
+  return arr.map((item, idx) => {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const o = item as Record<string, unknown>;
+      const rawVal = o.y ?? o.value ?? o.v;
+      const rawLbl = o.x ?? o.label ?? o.date ?? extLabels[idx];
+      const n =
+        rawVal === null || rawVal === undefined || rawVal === '' ? NaN : Number(rawVal);
+      return {
+        value: Number.isFinite(n) ? n : null,
+        label: rawLbl !== undefined && rawLbl !== null ? String(rawLbl) : undefined,
+      };
+    }
+    if (item === null || item === undefined || item === '') {
+      return { value: null, label: extLabels[idx] || undefined };
+    }
+    const n = Number(item);
+    return {
+      value: Number.isFinite(n) ? n : null,
+      label: extLabels[idx] || undefined,
+    };
   });
 }
 
 const InlineCellSparkline: React.FC<{
-  series: (number | null)[];
+  series: SparklinePoint[];
   tone?: SemanticTone | null;
-}> = ({ series, tone }) => {
-  const numeric = series.filter((v): v is number => v !== null);
+  format?: ReportTableColumnConfig['format'];
+  precision?: number;
+}> = ({ series, tone, format, precision }) => {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number } | null>(null);
+
+  const numeric = series.map((s) => s.value).filter((v): v is number => v !== null);
   if (numeric.length === 0) {
     return <span className="text-[var(--text-faint)]">—</span>;
   }
@@ -132,13 +186,15 @@ const InlineCellSparkline: React.FC<{
   const span = Math.max(rawMax - rawMin, minSpan);
   const lo = mid - span / 2;
 
-  const coords: ({ x: number; y: number } | null)[] = series.map((v, idx) => {
-    if (v === null) return null;
-    const x =
-      series.length === 1
-        ? width / 2
-        : padX + (idx / Math.max(1, series.length - 1)) * (width - padX * 2);
-    const y = height - padY - ((v - lo) / span) * (height - padY * 2);
+  const xForIndex = (idx: number) =>
+    series.length === 1
+      ? width / 2
+      : padX + (idx / Math.max(1, series.length - 1)) * (width - padX * 2);
+
+  const coords: ({ x: number; y: number } | null)[] = series.map((pt, idx) => {
+    if (pt.value === null) return null;
+    const x = xForIndex(idx);
+    const y = height - padY - ((pt.value - lo) / span) * (height - padY * 2);
     return { x, y };
   });
 
@@ -171,43 +227,116 @@ const InlineCellSparkline: React.FC<{
         ? 'var(--warning-fg)'
         : 'var(--accent)';
 
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const relX = e.clientX - rect.left;
+    const clampedX = Math.max(padX, Math.min(width - padX, (relX / rect.width) * width));
+    const idx =
+      series.length === 1
+        ? 0
+        : Math.round(((clampedX - padX) / (width - padX * 2)) * (series.length - 1));
+    const safeIdx = Math.max(0, Math.min(series.length - 1, idx));
+    setHoverIdx(safeIdx);
+    const ptX = (xForIndex(safeIdx) / width) * rect.width;
+    setTooltipPos({
+      left: rect.left + ptX,
+      top: rect.top - 8,
+    });
+  };
+
+  const handlePointerLeave = () => {
+    setHoverIdx(null);
+    setTooltipPos(null);
+  };
+
+  const hoveredPoint = hoverIdx !== null ? series[hoverIdx] : null;
+  const hoveredCoord = hoverIdx !== null ? coords[hoverIdx] : null;
+  const hoveredX = hoverIdx !== null ? xForIndex(hoverIdx) : null;
+
   return (
-    <svg
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      className="inline-block align-middle overflow-visible"
-      aria-hidden="true"
-    >
-      {segments.map((seg, idx) => (
-        <polyline
-          key={idx}
-          fill="none"
-          stroke={strokeColor}
-          strokeWidth="1.65"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          points={seg.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
-        />
-      ))}
-      {isolatedDots.map((p, idx) => (
-        <circle
-          key={`iso-${idx}`}
-          cx={p.x}
-          cy={p.y}
-          r={3}
-          fill={strokeColor}
-        />
-      ))}
-      {lastPoint && (
-        <circle
-          cx={lastPoint.x}
-          cy={lastPoint.y}
-          r={3.2}
-          fill={endDotColor}
-        />
-      )}
-    </svg>
+    <>
+      <svg
+        ref={svgRef}
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        onPointerMove={handlePointerMove}
+        onPointerLeave={handlePointerLeave}
+        className="inline-block align-middle overflow-visible cursor-crosshair select-none"
+        aria-label="Trend sparkline"
+      >
+        {/* Invisible full-area hit target so hovering anywhere on the sparkline tracks smoothly */}
+        <rect x={0} y={0} width={width} height={height} fill="transparent" />
+
+        {hoveredX !== null && (
+          <line
+            x1={hoveredX}
+            y1={1}
+            x2={hoveredX}
+            y2={height - 1}
+            stroke="var(--border-strong)"
+            strokeWidth="1"
+            strokeDasharray="2 2"
+          />
+        )}
+
+        {segments.map((seg, idx) => (
+          <polyline
+            key={idx}
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth="1.65"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            points={seg.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+          />
+        ))}
+        {isolatedDots.map((p, idx) => (
+          <circle key={`iso-${idx}`} cx={p.x} cy={p.y} r={3} fill={strokeColor} />
+        ))}
+        {lastPoint && (
+          <circle cx={lastPoint.x} cy={lastPoint.y} r={3.2} fill={endDotColor} />
+        )}
+
+        {hoveredCoord && (
+          <circle
+            cx={hoveredCoord.x}
+            cy={hoveredCoord.y}
+            r={4}
+            fill="var(--bg-elevated)"
+            stroke={endDotColor}
+            strokeWidth="2"
+          />
+        )}
+      </svg>
+
+      {hoveredPoint &&
+        tooltipPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              left: tooltipPos.left,
+              top: tooltipPos.top,
+              transform: 'translate(-50%, -100%)',
+            }}
+            className="pointer-events-none z-[120] px-2 py-1 rounded-md border border-[var(--border-popover)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[11.5px] whitespace-nowrap flex items-center gap-1.5"
+          >
+            <span className="text-[var(--text-muted)]">
+              {hoveredPoint.label || `#${(hoverIdx ?? 0) + 1}`}
+            </span>
+            <span className="font-semibold tabular-nums text-[var(--text-primary)]">
+              {hoveredPoint.value === null
+                ? 'No run'
+                : formatReportValue(hoveredPoint.value, format ?? 'number', precision)}
+            </span>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };
 
@@ -335,9 +464,17 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     const explicitTone = col.toneColumn ? row[col.toneColumn] : undefined;
 
     if (col.type === 'sparkline') {
-      const series = parseSparklineSeries(val);
+      const labelsRaw = col.sparklineLabelsColumn ? row[col.sparklineLabelsColumn] : undefined;
+      const series = parseSparklineSeries(val, labelsRaw);
       const tone = resolveSemanticTone(explicitTone ?? row.status, explicitTone);
-      return <InlineCellSparkline series={series} tone={tone} />;
+      return (
+        <InlineCellSparkline
+          series={series}
+          tone={tone}
+          format={col.format}
+          precision={col.precision}
+        />
+      );
     }
 
     if (col.type === 'badge') {

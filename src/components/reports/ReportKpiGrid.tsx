@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowDownRight, ArrowUpRight, Code2, Minus } from 'lucide-react';
 import type { ReportKpiItem, ReportKpiVariant } from '../../services/reports/parser';
 import { formatReportValue, type SqlQueryResult } from '../../services/reports/sqlEngine';
@@ -125,11 +126,17 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
           const isBad = item.invertDelta ? isPositive : isNegative;
 
           const sparkRows = item.sparklineQuery ? queryResults[item.sparklineQuery]?.rows : undefined;
-          const sparkValues =
+          const sparkPoints =
             sparkRows && item.sparklineY
               ? sparkRows
-                  .map((r) => Number(r[item.sparklineY!]))
-                  .filter((v) => Number.isFinite(v))
+                  .map((r, i) => ({
+                    value: Number(r[item.sparklineY!]),
+                    label:
+                      item.sparklineX && r[item.sparklineX] != null
+                        ? String(r[item.sparklineX])
+                        : `#${i + 1}`,
+                  }))
+                  .filter((p) => Number.isFinite(p.value))
               : [];
 
           const isLastCard = idx === items.length - 1;
@@ -144,7 +151,9 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                   {item.label || item.value}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {sparkValues.length >= 2 && <MiniSparkline values={sparkValues} />}
+                  {sparkPoints.length >= 2 && (
+                    <MiniSparkline points={sparkPoints} format={item.format} />
+                  )}
                   {isLastCard && uniqueQueries.length > 0 && (
                     <button
                       type="button"
@@ -214,37 +223,99 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
   );
 };
 
-const MiniSparkline: React.FC<{ values: number[] }> = ({ values }) => {
+const MiniSparkline: React.FC<{
+  points: { value: number; label: string }[];
+  format?: ReportKpiItem['format'];
+}> = ({ points, format }) => {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number } | null>(null);
+
   const width = 64;
   const height = 22;
   const pad = 2;
+  const values = points.map((p) => p.value);
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
-  const points = values
-    .map((v, i) => {
-      const x = pad + (i / Math.max(1, values.length - 1)) * (width - pad * 2);
-      const y = height - pad - ((v - min) / span) * (height - pad * 2);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
+  const coords = points.map((p, i) => ({
+    x: pad + (i / Math.max(1, points.length - 1)) * (width - pad * 2),
+    y: height - pad - ((p.value - min) / span) * (height - pad * 2),
+  }));
+
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    const relX = ((e.clientX - rect.left) / rect.width) * width;
+    const clampedX = Math.max(pad, Math.min(width - pad, relX));
+    const idx = Math.round(((clampedX - pad) / (width - pad * 2)) * (points.length - 1));
+    const safeIdx = Math.max(0, Math.min(points.length - 1, idx));
+    setHoverIdx(safeIdx);
+    setTooltipPos({
+      left: rect.left + (coords[safeIdx].x / width) * rect.width,
+      top: rect.top - 8,
+    });
+  };
+
+  const hovered = hoverIdx !== null ? points[hoverIdx] : null;
+  const hoveredCoord = hoverIdx !== null ? coords[hoverIdx] : null;
 
   return (
-    <svg
-      width={width}
-      height={height}
-      viewBox={`0 0 ${width} ${height}`}
-      className="shrink-0 overflow-visible"
-      aria-hidden="true"
-    >
-      <polyline
-        fill="none"
-        stroke="var(--accent)"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        points={points}
-      />
-    </svg>
+    <>
+      <svg
+        ref={svgRef}
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        onPointerMove={handlePointerMove}
+        onPointerLeave={() => {
+          setHoverIdx(null);
+          setTooltipPos(null);
+        }}
+        className="shrink-0 overflow-visible cursor-crosshair select-none"
+        aria-label="Metric trend sparkline"
+      >
+        <rect x={0} y={0} width={width} height={height} fill="transparent" />
+        <polyline
+          fill="none"
+          stroke="var(--accent)"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ')}
+        />
+        {hoveredCoord && (
+          <circle
+            cx={hoveredCoord.x}
+            cy={hoveredCoord.y}
+            r={3.2}
+            fill="var(--bg-elevated)"
+            stroke="var(--accent)"
+            strokeWidth="1.8"
+          />
+        )}
+      </svg>
+      {hovered &&
+        tooltipPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              left: tooltipPos.left,
+              top: tooltipPos.top,
+              transform: 'translate(-50%, -100%)',
+            }}
+            className="pointer-events-none z-[120] px-2 py-1 rounded-md border border-[var(--border-popover)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[11px] whitespace-nowrap flex items-center gap-1.5"
+          >
+            <span className="text-[var(--text-muted)]">{hovered.label}</span>
+            <span className="font-semibold tabular-nums text-[var(--text-primary)]">
+              {formatReportValue(hovered.value, format ?? 'number')}
+            </span>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

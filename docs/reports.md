@@ -186,9 +186,10 @@ columns:
     label: Case
     bold: true
     tagColumn: tag              # optional subtle pill beside title (e.g. "Sample")
-  - key: history_series         # JSON array "[2.61, 2.60, null, 2.62]" or comma-separated numbers
+  - key: history_series         # JSON array "[2.61, 2.60, null, 2.62]", or [{"x":"26 Dec","y":2.61}]
     label: Last 8 nights
-    type: sparkline             # renders SVG sparkline (null gaps show isolated dots)
+    type: sparkline             # interactive hover tooltip + crosshair (null gaps show isolated dots)
+    sparklineLabelsColumn: nights  # optional JSON array of labels for hover tooltip (e.g. ["20 Dec", ...])
     toneColumn: status          # colors terminal dot red on "Moved"/"fail", accent otherwise
   - key: latest_value
     label: Latest result
