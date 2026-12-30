@@ -3,6 +3,7 @@ import { parseLooseYaml, parseReportMarkdown } from './parser';
 import { parseCsv, parseTextToRows, parseTextToRowsWithWarnings } from './dataLoader';
 import { executeReportQueries, formatReportValue } from './sqlEngine';
 import { validateReadOnlySingleStatement } from './sqlWorker';
+import { validateReportDocument } from './validator';
 import { validateRepoContentsTarget } from '../githubApi';
 import { renderMarkdownToHtml } from '../../utils/markdown';
 
@@ -138,10 +139,13 @@ columns:
           precision: undefined,
           align: undefined,
           bold: undefined,
+          nowrap: undefined,
+          width: undefined,
           subtextColumn: undefined,
           tagColumn: undefined,
           toneColumn: undefined,
           sparklineLabelsColumn: undefined,
+          nullLabel: undefined,
           linkColumn: undefined,
         },
         {
@@ -152,10 +156,13 @@ columns:
           precision: undefined,
           align: undefined,
           bold: undefined,
+          nowrap: undefined,
+          width: undefined,
           subtextColumn: undefined,
           tagColumn: undefined,
           toneColumn: undefined,
           sparklineLabelsColumn: undefined,
+          nullLabel: undefined,
           linkColumn: undefined,
         },
       ]);
@@ -388,9 +395,11 @@ describe('Cubic Reports — security & path validation', () => {
     expect(validateReadOnlySingleStatement("ATTACH DATABASE ':memory:' AS aux")).toBeTruthy();
     expect(validateReadOnlySingleStatement("REPLACE INTO runs VALUES (1)")).toBeTruthy();
     expect(validateReadOnlySingleStatement('RELEASE SAVEPOINT sp1')).toBeTruthy();
+    expect(validateReadOnlySingleStatement('COMMIT')).toBeTruthy();
+    expect(validateReadOnlySingleStatement('BEGIN TRANSACTION')).toBeTruthy();
     expect(
       validateReadOnlySingleStatement(
-        "-- leading comment ; drop\nSELECT replace(model, '-', ' ') AS m, release, 'hello; drop' AS s, /* block ; */ 1 AS n FROM runs;"
+        "-- leading comment ; drop\nSELECT replace(model, '-', ' ') AS m, release, \"commit\", 'hello; drop' AS s, /* block ; */ 1 AS n FROM runs;"
       )
     ).toBeNull();
   });
@@ -568,6 +577,90 @@ describe('Cubic Reports — sql.js execution engine', () => {
     expect(results.empty_list.rows).toEqual([]);
   });
 
+  it('materializes declared source columns for empty [] sources and validates reports end-to-end', async () => {
+    const md = `---
+title: Eval Check
+sources:
+  results:
+    repo: acme/eval-results
+    path: results.json
+    columns:
+      - run_date
+      - case_id
+      - result
+      - hours
+---
+
+\`\`\`sql summary
+SELECT COUNT(*) AS n, SUM(CASE WHEN result = 'Accepted' THEN 1 ELSE 0 END) AS accepted, AVG(hours) AS avg_h
+FROM results
+\`\`\`
+
+\`\`\`chart
+query: summary
+type: stacked_bar
+x: run_date
+y: n
+curve: straight
+dateGaps: true
+yPrecision: 0
+colors:
+  Accepted: green
+  Failed: red
+referenceLines:
+  - y: 10
+    label: Target
+    color: green
+referenceBands:
+  - y1: 8
+    y2: 12
+    label: Band
+    color: green
+\`\`\`
+
+\`\`\`table
+query: summary
+columns:
+  - key: n
+    width: 120
+    nowrap: true
+  - key: accepted
+    type: sparkline
+    nullLabel: Not accepted
+\`\`\`
+`;
+    const parsed = parseReportMarkdown(md);
+    expect(parsed.sources[0].columns?.map((c) => c.name)).toEqual([
+      'run_date',
+      'case_id',
+      'result',
+      'hours',
+    ]);
+    const chartBlock = parsed.blocks.find((b) => b.kind === 'chart');
+    expect(chartBlock?.kind).toBe('chart');
+    if (chartBlock?.kind === 'chart') {
+      expect(chartBlock.config?.colors).toEqual({ Accepted: 'green', Failed: 'red' });
+      expect(chartBlock.config?.curve).toBe('straight');
+      expect(chartBlock.config?.dateGaps).toBe(true);
+      expect(chartBlock.config?.yPrecision).toBe(0);
+      expect(chartBlock.config?.referenceLines?.[0]).toMatchObject({ y: 10, label: 'Target' });
+      expect(chartBlock.config?.referenceBands?.[0]).toMatchObject({ y1: 8, y2: 12, label: 'Band' });
+    }
+    const tableBlock = parsed.blocks.find((b) => b.kind === 'table');
+    expect(tableBlock?.kind).toBe('table');
+    if (tableBlock?.kind === 'table') {
+      expect(tableBlock.config?.columns?.[0]).toMatchObject({ width: '120px', nowrap: true });
+      expect(tableBlock.config?.columns?.[1]).toMatchObject({ nullLabel: 'Not accepted' });
+    }
+
+    // Empty [] source succeeds SQL execution thanks to `columns:`, and validator flags the missing chart x column `run_date`
+    const check = await validateReportDocument(md, { results: [] });
+    expect(check.queries[0].error).toBeUndefined();
+    expect(check.queries[0].rowCount).toBe(1);
+    expect(check.ok).toBe(false);
+    expect(check.errors.some((e) => e.message.includes('x "run_date" not found'))).toBe(true);
+  });
+
   it('formats KPI and table values accurately with explicit percent scales and edge-case rounding', () => {
     // Ratio scale (percent / signed_percent)
     expect(formatReportValue(0.942, 'percent')).toBe('94.2%');
@@ -583,6 +676,10 @@ describe('Cubic Reports — sql.js execution engine', () => {
     expect(formatReportValue(-0.001, 'signed_percent_points')).toBe('+0.0%');
 
     expect(formatReportValue(-12.3, 'signed_number', 1)).toBe('−12.3');
+    expect(formatReportValue(-489, 'number', 1)).toBe('−489.0');
+    expect(formatReportValue(-42, 'integer')).toBe('−42');
+    expect(formatReportValue(0.8, 'percent', 0)).toBe('80%');
+    expect(formatReportValue(1.0, 'percent', 0)).toBe('100%');
     expect(formatReportValue(0.45, 'duration_s')).toBe('450ms');
     expect(formatReportValue(12.34, 'duration_s')).toBe('12.3s');
     expect(formatReportValue(119.8, 'duration_s')).toBe('2m 0s');

@@ -35,6 +35,7 @@ const TONE_PILL_CLASS: Record<SemanticTone, string> = {
 };
 
 const EXACT_STATUS_TONE: Record<string, SemanticTone> = {
+  accepted: 'green',
   pass: 'green',
   passed: 'green',
   ok: 'green',
@@ -50,6 +51,8 @@ const EXACT_STATUS_TONE: Record<string, SemanticTone> = {
   moved: 'red',
   regressed: 'red',
   alert: 'red',
+  'not accepted': 'amber',
+  rejected: 'red',
   warn: 'amber',
   warning: 'amber',
   flaky: 'amber',
@@ -208,7 +211,8 @@ const InlineCellSparkline: React.FC<{
   tone?: SemanticTone | null;
   format?: ReportTableColumnConfig['format'];
   precision?: number;
-}> = ({ series, tone, format, precision }) => {
+  nullLabel?: string;
+}> = ({ series, tone, format, precision, nullLabel }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number; below: boolean } | null>(
@@ -395,7 +399,7 @@ const InlineCellSparkline: React.FC<{
             </span>
             <span className="font-semibold tabular-nums text-[var(--text-primary)]">
               {hoveredPoint.value === null
-                ? 'No run'
+                ? (nullLabel || 'No run')
                 : formatReportValue(hoveredPoint.value, format ?? 'number', precision)}
             </span>
           </div>,
@@ -459,6 +463,32 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         }
       }
       if (sawNumeric && !sawText) set.add(col.key);
+    }
+    return set;
+  }, [columns, result?.rows]);
+
+  // All-or-nothing implicit badging: only auto-badge a status-like column (when `type` is omitted)
+  // if EVERY non-empty value resolves to a known status tone. Explicit `type: text` never auto-badges.
+  const autoBadgeCols = useMemo(() => {
+    const set = new Set<string>();
+    const rows = result?.rows ?? [];
+    for (const col of columns) {
+      if (col.type !== undefined) continue;
+      if (col.subtextColumn || col.tagColumn) continue;
+      if (!col.toneColumn && !STATUS_LIKE_COLUMN_RE.test(col.key)) continue;
+      let sawValue = false;
+      let allMatched = true;
+      for (const row of rows) {
+        const v = row[col.key];
+        if (v === null || v === undefined || v === '') continue;
+        sawValue = true;
+        const explicitTone = col.toneColumn ? row[col.toneColumn] : undefined;
+        if (!resolveSemanticTone(v, explicitTone)) {
+          allMatched = false;
+          break;
+        }
+      }
+      if (sawValue && allMatched) set.add(col.key);
     }
     return set;
   }, [columns, result?.rows]);
@@ -572,6 +602,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
           tone={tone}
           format={col.format}
           precision={col.precision}
+          nullLabel={col.nullLabel}
         />
       );
     }
@@ -581,13 +612,32 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         return <span className="text-[var(--text-faint)]">—</span>;
       }
       const tone = resolveSemanticTone(val, explicitTone) ?? 'neutral';
-      return (
+      const pill = (
         <span
           className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11.5px] font-medium whitespace-nowrap ${TONE_PILL_CLASS[tone]}`}
         >
           {String(val)}
         </span>
       );
+      if (subtext !== null && subtext !== undefined && String(subtext).trim() !== '') {
+        return (
+          <div
+            className={`flex flex-col leading-snug gap-0.5 ${
+              col.align === 'right'
+                ? 'items-end'
+                : col.align === 'center'
+                  ? 'items-center'
+                  : 'items-start'
+            }`}
+          >
+            {pill}
+            <span className="text-[11px] text-[var(--text-muted)] font-normal whitespace-nowrap">
+              {String(subtext)}
+            </span>
+          </div>
+        );
+      }
+      return pill;
     }
 
     const renderPrimary = () => {
@@ -598,11 +648,9 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         return formatReportValue(val, col.format, col.precision);
       }
       if (typeof val === 'string') {
-        const allowAutoBadge =
-          !subtext &&
-          !tag &&
-          (Boolean(col.toneColumn) || STATUS_LIKE_COLUMN_RE.test(col.key));
-        const autoTone = allowAutoBadge ? resolveSemanticTone(val, explicitTone) : null;
+        const autoTone = autoBadgeCols.has(col.key)
+          ? resolveSemanticTone(val, explicitTone)
+          : null;
         if (autoTone) {
           return (
             <span
@@ -715,7 +763,10 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         return (
           <td
             key={col.key}
+            style={col.width ? { width: col.width, minWidth: col.width } : undefined}
             className={`${edgePad} py-2.5 align-middle text-[var(--text-primary)] ${
+              col.nowrap ? 'whitespace-nowrap' : ''
+            } ${
               isNumeric
                 ? 'text-right tabular-nums'
                 : col.align === 'center'
@@ -873,6 +924,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
                   return (
                     <th
                       key={col.key}
+                      style={col.width ? { width: col.width, minWidth: col.width } : undefined}
                       className={`group/th ${edgePad} py-2 font-medium text-[12px] text-[var(--text-muted)] whitespace-nowrap select-none ${
                         isNumeric ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
                       }`}

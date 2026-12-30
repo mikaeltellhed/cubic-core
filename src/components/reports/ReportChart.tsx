@@ -25,6 +25,8 @@ const SERIES_PALETTE = [
 const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATETIME_RE =
   /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
+const DAY_MS = 86_400_000;
+const MAX_DATE_GAP_DAYS = 730;
 
 function maybeParseDate(val: unknown): unknown {
   if (typeof val !== 'string') return val;
@@ -49,6 +51,154 @@ function toFiniteNumberOrNull(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function resolveChartColor(raw: string | undefined, styles: CSSStyleDeclaration, fallback: string): string {
+  if (!raw) return fallback;
+  const lower = raw.trim().toLowerCase();
+  const accent = styles.getPropertyValue('--accent').trim() || '#5e6ad2';
+  const success = styles.getPropertyValue('--success').trim() || '#3fb950';
+  const danger = styles.getPropertyValue('--danger').trim() || '#e5484d';
+  const warning = styles.getPropertyValue('--warning-fg').trim() || '#d97706';
+  switch (lower) {
+    case 'green':
+    case 'success':
+      return success;
+    case 'red':
+    case 'danger':
+      return danger;
+    case 'amber':
+    case 'yellow':
+    case 'warning':
+      return warning;
+    case 'blue':
+    case 'accent':
+    case 'indigo':
+      return accent;
+    case 'orange':
+      return '#e2833a';
+    case 'pink':
+      return '#ec4899';
+    case 'cyan':
+      return '#06b6d4';
+    case 'purple':
+      return '#a855f7';
+    case 'gray':
+    case 'grey':
+    case 'neutral':
+    case 'muted':
+      return '#64748b';
+    default:
+      return raw.trim();
+  }
+}
+
+/** Generate clean whole-number ticks so small integer axes (e.g. 0-2) never repeat `0, 1, 1, 2, 2` */
+function computeIntegerTicks(
+  rows: Record<string, unknown>[],
+  field: string,
+  domain?: [number, number],
+  includeZero = false
+): number[] | undefined {
+  let min = Infinity;
+  let max = -Infinity;
+  if (domain) {
+    min = domain[0];
+    max = domain[1];
+  } else {
+    for (const r of rows) {
+      const v = r[field];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+    if (includeZero) {
+      min = Math.min(0, min);
+      max = Math.max(0, max);
+    }
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return undefined;
+  const lo = Math.floor(min);
+  const hi = Math.ceil(max);
+  const span = Math.max(1, hi - lo);
+  const rawStep = span / 6;
+  let step = 1;
+  if (rawStep > 1) {
+    const mag = 10 ** Math.floor(Math.log10(rawStep));
+    const norm = rawStep / mag;
+    if (norm <= 1) step = mag;
+    else if (norm <= 2) step = 2 * mag;
+    else if (norm <= 5) step = 5 * mag;
+    else step = 10 * mag;
+  }
+  const start = Math.floor(lo / step) * step;
+  const ticks: number[] = [];
+  for (let t = start; t <= hi + step * 0.001 && ticks.length < 30; t += step) {
+    if (t >= lo && t <= hi) ticks.push(t);
+  }
+  if (ticks.length === 0) ticks.push(lo, hi);
+  return ticks;
+}
+
+/**
+ * When `dateGaps: true` is enabled on line/area charts with ISO `YYYY-MM-DD` dates,
+ * insert explicit `null` points for missing UTC calendar days so lines break across gaps.
+ */
+function insertCalendarDateGaps(
+  rows: Record<string, unknown>[],
+  xField: string,
+  yField: string,
+  seriesField?: string
+): Record<string, unknown>[] {
+  const dayTimes: number[] = [];
+  for (const r of rows) {
+    const x = r[xField];
+    if (x instanceof Date && !Number.isNaN(x.getTime())) {
+      dayTimes.push(Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()));
+    }
+  }
+  if (dayTimes.length < 2) return rows;
+  const minDay = Math.min(...dayTimes);
+  const maxDay = Math.max(...dayTimes);
+  const spanDays = Math.round((maxDay - minDay) / DAY_MS);
+  if (spanDays <= 1 || spanDays > MAX_DATE_GAP_DAYS) return rows;
+
+  const seriesKeys: (unknown | undefined)[] = seriesField
+    ? Array.from(new Set(rows.map((r) => r[seriesField])))
+    : [undefined];
+
+  const existing = new Set<string>();
+  for (const r of rows) {
+    const x = r[xField];
+    if (x instanceof Date && !Number.isNaN(x.getTime())) {
+      const d = Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate());
+      const sk = seriesField ? String(r[seriesField] ?? '') : '';
+      existing.add(`${sk}::${d}`);
+    }
+  }
+
+  const out = [...rows];
+  for (const skVal of seriesKeys) {
+    const sk = seriesField ? String(skVal ?? '') : '';
+    for (let d = minDay; d <= maxDay; d += DAY_MS) {
+      if (!existing.has(`${sk}::${d}`)) {
+        const gapRow: Record<string, unknown> = {
+          [xField]: new Date(d),
+          [yField]: null,
+        };
+        if (seriesField) gapRow[seriesField] = skVal;
+        out.push(gapRow);
+      }
+    }
+  }
+
+  out.sort((a, b) => {
+    const ta = a[xField] instanceof Date ? (a[xField] as Date).getTime() : 0;
+    const tb = b[xField] instanceof Date ? (b[xField] as Date).getTime() : 0;
+    return ta - tb;
+  });
+  return out;
+}
+
 export const ReportChart: React.FC<ReportChartProps> = ({
   config,
   result,
@@ -68,17 +218,30 @@ export const ReportChart: React.FC<ReportChartProps> = ({
   const preparedRows = useMemo(() => {
     if (!result || result.rows.length === 0) return [];
     const isHorizontal = config.type === 'bar_horizontal';
-    return result.rows.map((row) => {
+    // Keep x as categorical strings on bar/stacked_bar so Observable Plot's band scale never warns on Date objects
+    const parseXDates =
+      config.type === 'line' || config.type === 'area' || config.type === 'scatter';
+
+    const mapped = result.rows.map((row) => {
       const copy: Record<string, unknown> = { ...row };
       if (isHorizontal) {
         copy[config.x] = toFiniteNumberOrNull(row[config.x]);
       } else {
-        copy[config.x] = maybeParseDate(row[config.x]);
+        copy[config.x] = parseXDates
+          ? maybeParseDate(row[config.x])
+          : row[config.x] == null
+            ? ''
+            : String(row[config.x]);
         copy[config.y] = toFiniteNumberOrNull(row[config.y]);
       }
       return copy;
     });
-  }, [result, config.x, config.y, config.type]);
+
+    if (config.dateGaps && (config.type === 'line' || config.type === 'area')) {
+      return insertCalendarDateGaps(mapped, config.x, config.y, config.series);
+    }
+    return mapped;
+  }, [result, config.x, config.y, config.type, config.dateGaps, config.series]);
 
   const canRenderPlot = Boolean(
     result && !result.error && !renderError && preparedRows.length > 0
@@ -129,17 +292,70 @@ export const ReportChart: React.FC<ReportChartProps> = ({
           styles.getPropertyValue('--border-subtle').trim() || 'rgba(128,128,128,0.14)';
         const borderDefault =
           styles.getPropertyValue('--border-default').trim() || 'rgba(128,128,128,0.22)';
-        const accent = config.color || styles.getPropertyValue('--accent').trim() || '#5e6ad2';
+        const defaultAccent = styles.getPropertyValue('--accent').trim() || '#5e6ad2';
+        const accent = resolveChartColor(config.color, styles, defaultAccent);
         const bgElevated = styles.getPropertyValue('--bg-elevated').trim() || '#1b1c21';
         const textPrimary = styles.getPropertyValue('--text-primary').trim() || '#f2f3f5';
 
         const seriesField = config.series;
         const isHorizontal = config.type === 'bar_horizontal';
+        // Omitting `curve` in Observable Plot renders straight segments between points
+        const plotCurve: 'monotone-x' | 'step-after' | undefined =
+          config.curve === 'straight'
+            ? undefined
+            : config.curve === 'step'
+              ? 'step-after'
+              : 'monotone-x';
+
         const formatValue = config.yFormat
-          ? (d: unknown) => formatReportValue(d, config.yFormat)
+          ? (d: unknown) => formatReportValue(d, config.yFormat, config.yPrecision)
           : undefined;
 
+        const integerTicks =
+          config.yFormat === 'integer'
+            ? computeIntegerTicks(
+                preparedRows,
+                isHorizontal ? config.x : config.y,
+                config.yDomain,
+                config.type === 'bar' ||
+                  config.type === 'stacked_bar' ||
+                  config.type === 'bar_horizontal' ||
+                  config.type === 'area'
+              )
+            : undefined;
+
         const marks: unknown[] = [];
+
+        // Reference bands behind primary data marks (targets / tolerance bands)
+        if (!isHorizontal && config.referenceBands && config.referenceBands.length > 0) {
+          for (const band of config.referenceBands) {
+            const bandColor = resolveChartColor(band.color, styles, defaultAccent);
+            const lo = Math.min(band.y1, band.y2);
+            const hi = Math.max(band.y1, band.y2);
+            marks.push(
+              Plot.rectY([{ y1: lo, y2: hi }], {
+                y1: 'y1',
+                y2: 'y2',
+                fill: bandColor,
+                fillOpacity: 0.1,
+              })
+            );
+            if (band.label) {
+              marks.push(
+                Plot.text([{ y: hi, label: band.label }], {
+                  y: 'y',
+                  text: 'label',
+                  frameAnchor: 'right',
+                  dx: -4,
+                  dy: -5,
+                  fill: bandColor,
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                })
+              );
+            }
+          }
+        }
 
         if (config.type === 'line') {
           marks.push(
@@ -148,7 +364,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
               y: config.y,
               stroke: seriesField ? seriesField : accent,
               strokeWidth: 2,
-              curve: 'monotone-x',
+              curve: plotCurve,
             }),
             Plot.dot(preparedRows, {
               x: config.x,
@@ -172,7 +388,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             y: config.y,
             stroke: seriesField ? seriesField : accent,
             strokeWidth: 2,
-            curve: 'monotone-x' as const,
+            curve: plotCurve,
           };
           marks.push(
             Plot.areaY(preparedRows, {
@@ -180,7 +396,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
               y: config.y,
               fill: seriesField ? seriesField : `url(#${areaGradId})`,
               fillOpacity: seriesField ? 0.2 : 1,
-              curve: 'monotone-x',
+              curve: plotCurve,
             }),
             // Match Plot.areaY's upper stack boundary (y2) when multiple series are present
             Plot.lineY(
@@ -232,12 +448,66 @@ export const ReportChart: React.FC<ReportChartProps> = ({
           );
         }
 
+        // Reference lines (targets / thresholds) drawn above data marks
+        if (!isHorizontal && config.referenceLines && config.referenceLines.length > 0) {
+          for (const line of config.referenceLines) {
+            const lineColor = resolveChartColor(line.color, styles, textMuted);
+            marks.push(
+              Plot.ruleY([line.y], {
+                stroke: lineColor,
+                strokeWidth: 1.25,
+                strokeDasharray: line.dashed !== false ? '4 4' : undefined,
+              })
+            );
+            if (line.label) {
+              marks.push(
+                Plot.text([{ y: line.y, label: line.label }], {
+                  y: 'y',
+                  text: 'label',
+                  frameAnchor: 'right',
+                  dx: -4,
+                  dy: -6,
+                  fill: lineColor,
+                  fontSize: 10.5,
+                  fontWeight: 500,
+                })
+              );
+            }
+          }
+        }
+
+        // Build per-series explicit color domain/range when `colors:` map is specified
+        let colorConfig:
+          | { legend: true; domain?: string[]; range: string[] }
+          | undefined;
+        if (seriesField) {
+          if (config.colors && Object.keys(config.colors).length > 0) {
+            const domainSet = new Set<string>(Object.keys(config.colors));
+            for (const r of preparedRows) {
+              const sVal = r[seriesField];
+              if (sVal !== null && sVal !== undefined && String(sVal) !== '') {
+                domainSet.add(String(sVal));
+              }
+            }
+            const domain = Array.from(domainSet);
+            const range = domain.map((key, idx) =>
+              config.colors![key]
+                ? resolveChartColor(config.colors![key], styles, SERIES_PALETTE[idx % SERIES_PALETTE.length])
+                : SERIES_PALETTE[idx % SERIES_PALETTE.length]
+            );
+            colorConfig = { legend: true, domain, range };
+          } else {
+            colorConfig = { legend: true, range: SERIES_PALETTE };
+          }
+        }
+
         const plotEl = Plot.plot({
           width: Math.max(240, containerWidth),
           height: config.height ?? 240,
-          marginLeft: isHorizontal ? 116 : 42,
-          marginRight: 10,
-          marginTop: 14,
+          marginLeft: isHorizontal ? 116 : 44,
+          marginRight: 14,
+          // Give yLabel clear breathing room above the top tick label (e.g. `100%`)
+          marginTop: config.yLabel ? 30 : 14,
           marginBottom: 32,
           style: {
             background: 'transparent',
@@ -254,6 +524,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             ...(isHorizontal
               ? {
                   domain: config.yDomain,
+                  ticks: integerTicks,
                   tickFormat: formatValue,
                 }
               : {}),
@@ -266,16 +537,12 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             ...(!isHorizontal
               ? {
                   domain: config.yDomain,
+                  ticks: integerTicks,
                   tickFormat: formatValue,
                 }
               : {}),
           },
-          color: seriesField
-            ? {
-                legend: true,
-                range: SERIES_PALETTE,
-              }
-            : undefined,
+          color: colorConfig,
           marks: marks as Markish[],
         });
 

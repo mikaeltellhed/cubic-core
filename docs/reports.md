@@ -32,7 +32,8 @@ GitHub Discussion       ──Markdown + SQL──▶  sql.js (SQLite-WASM Worke
 - **Private data repositories (least-privilege):** The hosted `cubic-issues` GitHub App intentionally does **not** request repository `Contents` access. When a report references a private data repository (e.g. `your-org/eval-results`), Cubic prompts you inline — or lets you auto-discover repos in **Settings → GitHub → Report Data Source Tokens** — using a **Fine-Grained Personal Access Token** scoped strictly to:
   - Repository access: **Only select repositories → `your-org/eval-results`** *(one token can also cover multiple data repos)*
   - Repository permissions: **`Contents: Read-only`**
-- **Cross-repository consent:** When a report in `org/app` references a different data repository (such as `org/eval-results`), Cubic asks you once to approve `(org/app → org/eval-results)` before fetching any files, preventing untrusted Discussions from silently probing other repositories you have access to.
+- **Cross-repository consent:** Same-organization reads (`your-org/app` → `your-org/eval-results`) are **automatically approved** once you bind a data token for that repo in Settings. Cross-organization reads still prompt once to approve `(orgA/app → orgB/data)` before fetching any files, preventing untrusted Discussions from probing other repos.
+- **Self-hosted teams:** If you [self-host Cubic](/self-hosting) with your own GitHub App, you can optionally grant **`Contents: Read-only`** on selected data repositories — Cubic automatically picks up your signed-in session without requiring each teammate to create a PAT.
 - **Never embed tokens in Discussion Markdown.** Data tokens and cross-repo approvals are stored strictly in your browser's local IndexedDB, sent only to `https://api.github.com`, and wiped automatically when you sign out.
 
 ---
@@ -63,6 +64,11 @@ sources:
     repo: your-org/eval-results
     path: runs/                   # directory of per-run files
     limit: 60                     # max files when path is a directory (default 60, max 200)
+    columns:                      # optional schema so empty [] files or all-null columns never break SQL
+      - run_date
+      - case_id
+      - result
+      - hours
 ---
 ```
 
@@ -74,6 +80,7 @@ sources:
 - **Single `.json` file:** Array of objects (`[{...}, {...}]`), single object (`{...}`), or nested object using `pathKey: "data.rows"`.
 - **Single `.jsonl` / `.ndjson` file:** One JSON object per line (malformed lines are skipped with a notice instead of failing the report).
 - **Single `.csv` file:** Standard RFC-4180 CSV with headers; numeric and boolean cells are automatically typed while quoted strings and leading-zero IDs are preserved as text.
+- **Empty sources & optional `columns:`:** If a JSON/CSV file can be empty (`[]`) or a column is `null` across all rows, declare `columns: [col_a, col_b]` (or `{ col_a: text, hours: real }`) under the source so SQLite always creates the full table schema.
 - **Directory of files (`path: runs/`):** Cubic lists the directory, sorts descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files, adds a `_source_file` column to each row, and caches immutable Git blobs by SHA in IndexedDB (bounded to 50 MB LRU).
 - **Nested JSON columns:** Nested objects/arrays inside a row are stored as JSON text so you can query them with SQLite's built-in JSON1 functions (`json_extract(metrics, '$.p95_ms')`, `json_each(...)`).
 
@@ -103,6 +110,8 @@ Even without a `sources:` block, every Cubic Report automatically includes two l
 ### Named SQL Blocks (` ```sql <name> `)
 
 Define named, single-statement, read-only SQLite queries (`SELECT`, `WITH`, `EXPLAIN`). The worker enforces `PRAGMA query_only = ON`, blocks multi-statements, `PRAGMA`, `ATTACH`, and writes (`INSERT`, `UPDATE`, `DELETE`, `DROP`), caps results at 10,000 rows per query, and enforces a 10-second execution watchdog.
+
+> **SQLite reserved keywords tip:** Common CI/eval field names like `case`, `group`, `order`, `index`, `values`, or `commit` are SQL keywords in SQLite. Quote them with double quotes (e.g. `SELECT "commit", "group", "case" FROM results`) or alias them in your data export to avoid syntax errors.
 
 Valid `sql` blocks are hidden from the document flow so reports read cleanly. Every KPI strip, chart, and table has a subtle **`</>`** icon in its top-right corner so readers can expand and inspect the exact SQL query, row count, and runtime on demand:
 
@@ -226,18 +235,23 @@ The `chart` block renders responsive, full-width, light/dark-themed **Observable
 | `type` | string | `line` \| `area` \| `bar` \| `bar_horizontal` \| `stacked_bar` \| `scatter` |
 | `x`, `y` | string *(required)* | Column names (`bar_horizontal` uses numeric `x` and categorical `y`) |
 | `series` | string | Optional categorical column for multi-series lines, stacked areas/bars, and color legend |
-| `color` | string | Optional single-series CSS hex accent color (defaults to Cubic accent) |
-| `title`, `subtitle` | string | Card heading and caption |
+| `color` | string | Single-series semantic name (`green`, `red`, `amber`, `blue`, `orange`, `purple`, `cyan`, `gray`) or hex color |
+| `colors` | map | Explicit per-series color map, e.g. `{ Accepted: green, "Not accepted": amber, Failed: red }` |
+| `title`, `subtitle` | string | Heading and caption |
 | `xLabel`, `yLabel` | string | Axis labels |
-| `yFormat` | string | Any [Value Formatter](#value-formatters) (applies to `x` on `bar_horizontal`) |
+| `yFormat`, `yPrecision` | string / number | Any [Value Formatter](#value-formatters) + fixed axis decimal places (applies to `x` on `bar_horizontal`; `integer` always uses whole-number ticks) |
 | `yDomain` | `[min, max]` | Explicit numeric axis bounds, e.g. `[0, 1]` for pass rates (applies to `x` on `bar_horizontal`) |
+| `curve` | `'monotone' \| 'straight' \| 'step'` | Line/area interpolation (`monotone` default; use `straight` or `step` to avoid smoothing between discrete runs) |
+| `dateGaps` | boolean | When `true` on daily ISO-date `line`/`area` charts, inserts `null` gaps for missing calendar days instead of bridging across them |
+| `referenceLines` | list | Horizontal target/threshold lines: `[{ y: 0.9, label: "Target", color: green, dashed: true }]` |
+| `referenceBands` | list | Shaded tolerance bands: `[{ y1: 0.85, y2: 0.95, label: "Tolerance", color: green }]` |
 | `height` | number | Pixel height (`140`–`720`, default `240`) |
 | `grid` | boolean | Show subtle axis grid hairlines (default `true`) |
 | `width` | `'full' \| 'half'` | Set `width: half` on consecutive charts/tables to place them side-by-side in a 2-column row |
 | `framed` | boolean | Wrap the chart in a bordered surface card (default `false` — frameless) |
 
 #### Line Chart
-Smooth `monotone-x` curve (never overshoots `[0, 1]` bounds) with dots and pointer crosshair tooltip.
+Supports `curve: monotone | straight | step`, `dateGaps: true` for missing calendar days, `colors:` per series, and `referenceLines` / `referenceBands`.
 ````markdown
 ```chart
 query: trend_by_suite
@@ -245,8 +259,20 @@ type: line
 x: run_date
 y: pass_rate
 series: suite
+curve: straight
+dateGaps: true
 yFormat: percent
+yPrecision: 0
 yDomain: [0, 1]
+referenceBands:
+  - y1: 0.9
+    y2: 1.0
+    label: Target zone
+    color: green
+referenceLines:
+  - y: 0.9
+    label: 90% SLA
+    color: green
 title: Pass Rate by Suite
 ```
 ````
@@ -294,7 +320,7 @@ height: 220
 ````
 
 #### Stacked Bar Chart
-Vertical bars grouped by `x` and stacked by `series` with an automatic legend.
+Vertical bars grouped by `x` (ISO dates render cleanly on a band scale with no warning) and stacked by `series` with explicit semantic `colors:`.
 ````markdown
 ```chart
 query: outcomes_by_day
@@ -302,6 +328,11 @@ type: stacked_bar
 x: run_date
 y: cases
 series: outcome
+yFormat: integer
+colors:
+  Accepted: green
+  Not accepted: amber
+  Failed: red
 title: Daily Case Outcomes
 ```
 ````
@@ -361,20 +392,23 @@ Configure `columns:` with objects to unlock rich analytical cells:
 | `format`, `precision` | string / number | Any [Value Formatter](#value-formatters) and optional decimal places |
 | `align` | `'left' \| 'right' \| 'center'` | Alignment (numeric columns auto-right-align with `tabular-nums`) |
 | `bold` | boolean | Emphasize primary cell text |
+| `nowrap` | boolean | Keep short cell values (e.g. case/model names) on a single line (`whitespace-nowrap`) |
+| `width` | string / number | Fixed column width/min-width (e.g. `140` or `12rem` or `20%`) |
 | `tagColumn` | string | Column whose value renders as a subtle pill beside the primary text (e.g. `Sample`) |
-| `subtextColumn` | string | Column rendered as a muted second line under the primary value (e.g. `kg CO₂ eq per kg`) |
+| `subtextColumn` | string | Column rendered as a muted second line under the primary value or `badge` (e.g. unit or run date) |
 | `linkColumn` | string | Column containing an `https://` URL — `github.com` links open directly in a new tab; non-GitHub hosts show an external-link icon and ask for confirmation before opening |
 | `toneColumn` | string | Colors a `badge` (`green`, `red`, `amber`, `blue`, `neutral`) or a `sparkline` terminal dot (`Moved`/`fail` → red) |
 | `sparklineLabelsColumn` | string | Optional JSON array of X labels (e.g. `["20 Dec", "21 Dec", ...]`) displayed in the sparkline hover tooltip |
+| `nullLabel` | string | Custom tooltip label for `null` points in a `sparkline` (default `"No run"`, e.g. `"Not accepted"`) |
 
 #### Table Column Cell Types
 
-1. **`type: text` *(default)*** — Formats numbers, dates (`YYYY-MM-DD`), clickable `#123` issue chips, optional `bold`, `tagColumn`, `subtextColumn`, and `linkColumn`. Status-named columns (`status`, `state`, `result`, `outcome`, `health`, `verdict`) automatically render matching keywords as subtle pills.
-2. **`type: sparkline`** — Renders an inline SVG trend line with hover crosshair + floating tooltip, terminal tone dot, and gap handling (`null` entries render as isolated dots and display **`No run`** on hover). Accepts:
+1. **`type: text` *(default)*** — Formats numbers, dates (`YYYY-MM-DD`), clickable `#123` issue chips, optional `bold`, `nowrap`, `width`, `tagColumn`, `subtextColumn`, and `linkColumn`. Setting `type: text` explicitly disables auto-badging; omitted `type` on status-named columns only auto-badges when **every** non-empty value in the column matches a known status tone (all-or-nothing).
+2. **`type: sparkline`** — Renders an inline SVG trend line with hover crosshair + floating tooltip, terminal tone dot, and gap handling (`null` entries render as isolated dots and display **`nullLabel`** or **`No run`** on hover). Accepts:
    - A JSON array of numbers/nulls (e.g. SQLite `json_group_array(value)`): `"[2.61, 2.60, null, 2.62]"` (pair with `sparklineLabelsColumn` for dated tooltips)
    - A JSON array of `{ x, y }` objects: `'[{"x":"26 Dec","y":89.0},{"x":"27 Dec","y":95.2}]'`
    - Comma-separated values: `"2.61,2.60,,2.62"`
-3. **`type: badge`** — Renders a semantic status pill colored automatically from value keywords (`Steady`/`Pass`/`OK` → green, `Moved`/`Fail`/`Error` → red, `Warning`/`Flaky`/`2 accepted runs` → amber, `Done`/`Merged` → blue) or explicitly via `toneColumn`.
+3. **`type: badge`** — Renders a semantic status pill (with optional `subtextColumn` underneath, e.g. run date) colored automatically from value keywords (`Accepted`/`Steady`/`Pass`/`OK` → green, `Moved`/`Fail`/`Failed`/`Error` → red, `Not accepted`/`Warning`/`Flaky`/`2 accepted runs` → amber, `Done`/`Merged` → blue) or explicitly via `toneColumn`.
 
 ---
 
@@ -539,7 +573,131 @@ columns:
 
 ---
 
-## Publishing a Report from CI or an Agent (`gh` CLI)
+## Recipe: Outlier-Resistant Median vs. Previous N Nights
+
+Comparing the latest eval run against an **average** of the previous 5 nights can trigger false "Moved" alarms after a single outlier night. Here is a pure-SQLite pattern using window functions to compute the **median** of the previous 5 accepted runs per case:
+
+```sql median_baseline
+WITH accepted AS (
+  SELECT
+    case_id,
+    run_date,
+    gwp_total,
+    ROW_NUMBER() OVER (PARTITION BY case_id ORDER BY run_date DESC) AS rn
+  FROM results
+  WHERE result = 'Accepted' AND gwp_total IS NOT NULL
+),
+prev_5 AS (
+  SELECT
+    case_id,
+    gwp_total,
+    ROW_NUMBER() OVER (PARTITION BY case_id ORDER BY gwp_total ASC) AS val_rn,
+    COUNT(*) OVER (PARTITION BY case_id) AS n
+  FROM accepted
+  WHERE rn BETWEEN 2 AND 6
+),
+medians AS (
+  SELECT
+    case_id,
+    AVG(gwp_total) AS median_prev_5,
+    MAX(n) AS baseline_n
+  FROM prev_5
+  WHERE val_rn IN ((n + 1) / 2, (n + 2) / 2)
+  GROUP BY case_id
+)
+SELECT
+  l.case_id,
+  l.run_date AS latest_date,
+  l.gwp_total AS latest_result,
+  m.median_prev_5,
+  CASE
+    WHEN m.baseline_n >= 3 AND ABS(m.median_prev_5) > 0
+      THEN (l.gwp_total - m.median_prev_5) / ABS(m.median_prev_5)
+    ELSE NULL
+  END AS delta_vs_median
+FROM accepted l
+LEFT JOIN medians m ON m.case_id = l.case_id
+WHERE l.rn = 1
+ORDER BY l.case_id
+```
+
+---
+
+## Testing Reports Locally & Auto-Syncing from Git (`.cubic/reports/`)
+
+To review report changes in pull requests and prevent drift between your repository and GitHub Discussions, keep report Markdown files in `.cubic/reports/*.md`, validate them in CI with `cubic-report`, and sync merged changes to Discussions with a GitHub Action.
+
+### 1. Validate Before Publishing (`pnpm report:check`)
+
+Cubic ships a zero-server CLI that parses your report, loads local JSON/JSONL/CSV files (or directories), executes every SQL query in real `sql.js`, and verifies that every `kpi`, `chart`, and `table` column reference matches the actual SQL output:
+
+```bash
+# Single source shorthand
+pnpm report:check .cubic/reports/evals.md --data results.json
+
+# Multiple named sources (files or directories)
+pnpm report:check .cubic/reports/evals.md \
+  --data cases=epd-e2e/cases.json \
+  --data history=epd-e2e/history.jsonl
+
+# Machine-readable JSON output for CI scripts
+pnpm report:check .cubic/reports/evals.md --data results=results.json --json
+```
+
+Exits with code `0` when all queries and column bindings pass, or `1` with exact block-level errors.
+
+### 2. GitHub Action: Auto-Sync `.cubic/reports/*.md` → Discussions
+
+Add `.github/workflows/sync-cubic-reports.yml` to your repository so every merged PR touching `.cubic/reports/*.md` automatically creates or updates the matching GitHub Discussion (no `Contents` permission needed on Cubic's GitHub App):
+
+```yaml
+name: Sync Cubic Reports to Discussions
+on:
+  push:
+    branches: [main]
+    paths: ['.cubic/reports/*.md']
+
+permissions:
+  contents: read
+  discussions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish reports to GitHub Discussions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CATEGORY_SLUG: reports
+        run: |
+          OWNER="${REPO%/*}"
+          NAME="${REPO#*/}"
+          REPO_ID=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){id}}' -f o="$OWNER" -f r="$NAME" --jq '.data.repository.id')
+          CAT_ID=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){discussionCategories(first:20){nodes{id slug}}}}' -f o="$OWNER" -f r="$NAME" --jq ".data.repository.discussionCategories.nodes[] | select(.slug==\"$CATEGORY_SLUG\") | .id")
+
+          for file in .cubic/reports/*.md; do
+            TITLE=$(awk '/^title:/{sub(/^title:[[:space:]]*/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit}' "$file")
+            [ -z "$TITLE" ] && TITLE=$(basename "$file" .md)
+
+            EXISTING_ID=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){discussions(first:100){nodes{id title}}}}' -f o="$OWNER" -f r="$NAME" --jq ".data.repository.discussions.nodes[] | select(.title==\"$TITLE\") | .id" | head -n 1)
+
+            if [ -n "$EXISTING_ID" ]; then
+              gh api graphql \
+                -f query='mutation($id:ID!,$title:String!,$body:String!){updateDiscussion(input:{discussionId:$id,title:$title,body:$body}){discussion{url}}}' \
+                -f id="$EXISTING_ID" -f title="$TITLE" -F body=@"$file"
+            else
+              gh api graphql \
+                -f query='mutation($repoId:ID!,$catId:ID!,$title:String!,$body:String!){createDiscussion(input:{repositoryId:$repoId,categoryId:$catId,title:$title,body:$body}){discussion{url}}}' \
+                -f repoId="$REPO_ID" -f catId="$CAT_ID" -f title="$TITLE" -F body=@"$file"
+            fi
+          done
+```
+
+---
+
+## Publishing a Report Manually from CI or an Agent (`gh` CLI)
 
 Push your nightly data update to your data repo (`history.jsonl` or `runs/2026-12-30.json`), and publish or update the Discussion definition once (or whenever you want to change the dashboard layout):
 

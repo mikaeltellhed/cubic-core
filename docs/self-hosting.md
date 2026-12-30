@@ -21,6 +21,7 @@ Because all issue data flows directly from your browser to `https://api.github.c
      - **Metadata:** Read-only *(required)*
      - **Pull requests:** Read-only *(recommended — shows linked PR badges and Pull Requests view)*
      - **Discussions:** Read-only *(optional — enables [Cubic Reports](/reports); choose Read & write if you want to create/edit/comment on reports inside Cubic)*
+     - **Contents:** *Not required* — however, if your team hosts private report data repositories (e.g. `your-org/eval-results`) and wants **token-free team sharing** of [Cubic Reports](/reports), you can optionally enable **Contents: Read-only** on your self-hosted GitHub App (installed only on selected data repos). Cubic will automatically use each signed-in user's OAuth session to fetch report JSON/CSV files without requiring per-user Fine-Grained PATs.
    - **Organization permissions:**
      - **Projects:** Read and write *(recommended — enables GitHub Projects v2)*
      - **Issue fields:** Read and write *(optional — enables native Priority, Effort, Start/Target dates)*

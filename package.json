@@ -14,7 +14,8 @@
     "test:watch": "vitest",
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
-    "docs:preview": "vitepress preview docs"
+    "docs:preview": "vitepress preview docs",
+    "report:check": "node scripts/cubic-report.mjs check"
   },
   "dependencies": {
     "@observablehq/plot": "^0.6.19",

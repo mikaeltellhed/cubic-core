@@ -1,5 +1,5 @@
 import type { SqlJsStatic } from 'sql.js';
-import type { ReportValueFormat } from './parser';
+import type { ReportSourceColumnSchema, ReportValueFormat } from './parser';
 import type { SqlQueryResult, SqlWorkerRequest, SqlWorkerResponse } from './sqlWorker';
 
 export type { SqlQueryResult };
@@ -70,7 +70,12 @@ let cachedNodeSqlJs: Promise<SqlJsStatic> | null = null;
 export async function executeReportQueries(
   tables: Record<string, Record<string, unknown>[]>,
   queries: { name: string; sql: string }[],
-  options: { signal?: AbortSignal; timeoutMs?: number; maxRowsPerQuery?: number } = {}
+  options: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    maxRowsPerQuery?: number;
+    tableSchemas?: Record<string, ReportSourceColumnSchema[]>;
+  } = {}
 ): Promise<ExecuteReportQueriesResult> {
   if (queries.length === 0) {
     return { results: {}, totalDurationMs: 0 };
@@ -118,6 +123,7 @@ export async function executeReportQueries(
       const payload: SqlWorkerRequest = {
         id,
         tables,
+        tableSchemas: options.tableSchemas,
         queries,
         maxRowsPerQuery: options.maxRowsPerQuery,
       };
@@ -143,12 +149,23 @@ export async function executeReportQueries(
     });
   }
   const SQL = await cachedNodeSqlJs;
-  return runQueriesOnDatabase(SQL, tables, queries, options.maxRowsPerQuery);
+  return runQueriesOnDatabase(
+    SQL,
+    tables,
+    queries,
+    options.maxRowsPerQuery,
+    options.tableSchemas
+  );
 }
 
 function clampPrecision(precision?: number): number | undefined {
   if (typeof precision !== 'number' || !Number.isFinite(precision)) return undefined;
   return Math.max(0, Math.min(20, Math.floor(precision)));
+}
+
+/** Normalize ASCII hyphen-minus into typographic Unicode minus (`−`) for visual consistency */
+function withUnicodeMinus(str: string): string {
+  return str.replace(/^-/, '−');
 }
 
 /**
@@ -175,13 +192,13 @@ export function formatReportValue(
       const digits = safePrecision ?? (Math.abs(pct) >= 100 ? 0 : 1);
       const rounded = Number(pct.toFixed(digits));
       const safePct = Math.abs(rounded) === 0 ? 0 : pct;
-      return `${safePct.toFixed(digits)}%`;
+      return withUnicodeMinus(`${safePct.toFixed(digits)}%`);
     }
     case 'percent_points': {
       const digits = safePrecision ?? (Math.abs(cleanNum) >= 100 ? 0 : 1);
       const rounded = Number(cleanNum.toFixed(digits));
       const safeVal = Math.abs(rounded) === 0 ? 0 : cleanNum;
-      return `${safeVal.toFixed(digits)}%`;
+      return withUnicodeMinus(`${safeVal.toFixed(digits)}%`);
     }
     case 'signed_percent': {
       const pct = cleanNum * 100;
@@ -209,17 +226,23 @@ export function formatReportValue(
       }).format(Math.abs(rounded === 0 ? 0 : cleanNum));
       return `${sign}${formatted}`;
     }
-    case 'integer':
-      return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(
-        Math.round(cleanNum)
+    case 'integer': {
+      const rounded = Math.round(cleanNum);
+      return withUnicodeMinus(
+        new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(
+          rounded === 0 ? 0 : rounded
+        )
       );
+    }
     case 'currency':
-      return new Intl.NumberFormat(undefined, {
-        style: 'currency',
-        currency: 'USD',
-        minimumFractionDigits: safePrecision ?? 2,
-        maximumFractionDigits: safePrecision ?? 2,
-      }).format(cleanNum);
+      return withUnicodeMinus(
+        new Intl.NumberFormat(undefined, {
+          style: 'currency',
+          currency: 'USD',
+          minimumFractionDigits: safePrecision ?? 2,
+          maximumFractionDigits: safePrecision ?? 2,
+        }).format(cleanNum)
+      );
     case 'duration_s': {
       const sign = cleanNum < 0 ? '−' : '';
       const abs = Math.abs(cleanNum);
@@ -244,12 +267,14 @@ export function formatReportValue(
     case 'number':
     default: {
       if (Number.isInteger(cleanNum) && safePrecision === undefined) {
-        return new Intl.NumberFormat().format(cleanNum);
+        return withUnicodeMinus(new Intl.NumberFormat().format(cleanNum));
       }
-      return new Intl.NumberFormat(undefined, {
-        minimumFractionDigits: safePrecision ?? 0,
-        maximumFractionDigits: safePrecision ?? 2,
-      }).format(cleanNum);
+      return withUnicodeMinus(
+        new Intl.NumberFormat(undefined, {
+          minimumFractionDigits: safePrecision ?? 0,
+          maximumFractionDigits: safePrecision ?? 2,
+        }).format(cleanNum)
+      );
     }
   }
 }

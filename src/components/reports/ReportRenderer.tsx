@@ -6,7 +6,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { MarkdownRenderer } from '../MarkdownRenderer';
-import { parseReportMarkdown, type ReportBlock } from '../../services/reports/parser';
+import {
+  parseReportMarkdown,
+  type ReportBlock,
+  type ReportSourceColumnSchema,
+} from '../../services/reports/parser';
 import {
   loadReportSources,
   type CrossRepoApprovalNeeded,
@@ -175,8 +179,18 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         });
         setBlockedQueries(nextBlocked);
 
+        const tableSchemas: Record<string, ReportSourceColumnSchema[]> = {};
+        for (const s of parsed.sources) {
+          if (s.columns && s.columns.length > 0) {
+            tableSchemas[s.name] = s.columns;
+          }
+        }
+
         if (runnableQueries.length > 0) {
-          const execRes = await executeReportQueries(loaded.tables, runnableQueries, { signal });
+          const execRes = await executeReportQueries(loaded.tables, runnableQueries, {
+            signal,
+            tableSchemas,
+          });
           if (signal.aborted) return;
           if (execRes.tableErrors) {
             for (const [tbl, msg] of Object.entries(execRes.tableErrors)) {

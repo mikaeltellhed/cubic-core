@@ -135,11 +135,19 @@ export async function loadReportSources(
       continue;
     }
 
-    // Enforce explicit cross-repository approval when a report references a different repo
+    const tokenRecord = await db.reportDataTokens.get(repoFullName.toLowerCase());
+    const usedDedicatedToken = Boolean(tokenRecord?.token);
+
+    // Enforce explicit cross-repository approval when a report references a different repo.
+    // Same-org reads with a dedicated Fine-Grained PAT explicitly bound by the user in Settings
+    // are auto-approved so teams using `org/app` + `org/eval-results` get zero friction, while
+    // cross-org reads always require explicit consent.
+    const contextOwner = contextRepoFullName?.split('/')[0]?.toLowerCase();
+    const sameOrg = Boolean(contextOwner && contextOwner === owner.toLowerCase());
     const isCrossRepo =
       Boolean(contextRepoFullName) &&
       repoFullName.toLowerCase() !== contextRepoFullName!.toLowerCase();
-    if (isCrossRepo) {
+    if (isCrossRepo && !(sameOrg && usedDedicatedToken)) {
       const grantKey = `${contextRepoFullName!.toLowerCase()}->${repoFullName.toLowerCase()}`;
       const grant = await db.reportSourceGrants.get(grantKey);
       if (!grant) {
@@ -180,9 +188,7 @@ export async function loadReportSources(
       continue;
     }
 
-    const tokenRecord = await db.reportDataTokens.get(repoFullName.toLowerCase());
     const effectiveToken = tokenRecord?.token || sessionToken;
-    const usedDedicatedToken = Boolean(tokenRecord?.token);
 
     try {
       const metaRes = await githubApi.getRepoContentMeta(owner, repo, spec.path, effectiveToken, {

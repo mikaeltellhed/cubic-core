@@ -11,6 +11,11 @@ export interface ReportHeading {
   level: 2 | 3;
 }
 
+export interface ReportSourceColumnSchema {
+  name: string;
+  type?: 'TEXT' | 'INTEGER' | 'REAL';
+}
+
 export interface ReportSourceSpec {
   /** SQLite table name (must be a valid SQL identifier) */
   name: string;
@@ -26,6 +31,8 @@ export interface ReportSourceSpec {
   pathKey?: string;
   /** Maximum files to load when `path` is a directory (default 60, max 200) */
   limit?: number;
+  /** Optional column schema so empty `[]` sources or all-null columns still materialize in SQLite */
+  columns?: ReportSourceColumnSchema[];
 }
 
 export type ReportValueFormat =
@@ -65,6 +72,22 @@ export type ReportChartType =
   | 'scatter'
   | 'stacked_bar';
 
+export type ReportChartCurve = 'monotone' | 'straight' | 'step';
+
+export interface ReportReferenceLine {
+  y: number;
+  label?: string;
+  color?: string;
+  dashed?: boolean;
+}
+
+export interface ReportReferenceBand {
+  y1: number;
+  y2: number;
+  label?: string;
+  color?: string;
+}
+
 export interface ReportChartConfig {
   query: string;
   type: ReportChartType;
@@ -72,12 +95,18 @@ export interface ReportChartConfig {
   y: string;
   series?: string;
   color?: string;
+  colors?: Record<string, string>;
   title?: string;
   subtitle?: string;
   xLabel?: string;
   yLabel?: string;
   yFormat?: ReportValueFormat;
+  yPrecision?: number;
   yDomain?: [number, number];
+  curve?: ReportChartCurve;
+  dateGaps?: boolean;
+  referenceLines?: ReportReferenceLine[];
+  referenceBands?: ReportReferenceBand[];
   height?: number;
   grid?: boolean;
   width?: ReportBlockWidth;
@@ -92,10 +121,13 @@ export interface ReportTableColumnConfig {
   precision?: number;
   align?: 'left' | 'right' | 'center';
   bold?: boolean;
+  nowrap?: boolean;
+  width?: string;
   subtextColumn?: string;
   tagColumn?: string;
   toneColumn?: string;
   sparklineLabelsColumn?: string;
+  nullLabel?: string;
   linkColumn?: string;
 }
 
@@ -193,6 +225,7 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
                 typeof s.limit === 'number' && Number.isFinite(s.limit)
                   ? Math.max(1, Math.min(200, Math.floor(s.limit)))
                   : undefined;
+              const declaredColumns = normalizeSourceColumns(s.columns);
               sources.push({
                 name: tableName,
                 repo,
@@ -201,6 +234,7 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
                 format,
                 pathKey: typeof s.pathKey === 'string' && s.pathKey.trim() ? s.pathKey.trim() : undefined,
                 limit: limitNum,
+                columns: declaredColumns,
               });
             }
           }
@@ -491,6 +525,68 @@ function normalizeChartConfig(raw: unknown): ReportChartConfig {
     yDomain = [o.yDomain[0], o.yDomain[1]];
   }
 
+  let colors: Record<string, string> | undefined;
+  if (o.colors && typeof o.colors === 'object' && !Array.isArray(o.colors)) {
+    const entries = Object.entries(o.colors as Record<string, unknown>).filter(
+      ([k, v]) => Boolean(k.trim()) && typeof v === 'string' && Boolean(v.trim())
+    );
+    if (entries.length > 0) {
+      colors = {};
+      for (const [k, v] of entries) colors[k.trim()] = (v as string).trim();
+    }
+  }
+
+  let curve: ReportChartCurve | undefined;
+  if (typeof o.curve === 'string') {
+    const c = o.curve.trim().toLowerCase();
+    if (c === 'monotone' || c === 'straight' || c === 'step') curve = c;
+  }
+
+  let referenceLines: ReportReferenceLine[] | undefined;
+  if (Array.isArray(o.referenceLines)) {
+    const lines: ReportReferenceLine[] = [];
+    for (const item of o.referenceLines) {
+      if (typeof item === 'number' && Number.isFinite(item)) {
+        lines.push({ y: item });
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const ro = item as Record<string, unknown>;
+        if (typeof ro.y === 'number' && Number.isFinite(ro.y)) {
+          lines.push({
+            y: ro.y,
+            label: typeof ro.label === 'string' ? ro.label : undefined,
+            color: typeof ro.color === 'string' ? ro.color.trim() : undefined,
+            dashed: ro.dashed !== false,
+          });
+        }
+      }
+    }
+    if (lines.length > 0) referenceLines = lines;
+  }
+
+  let referenceBands: ReportReferenceBand[] | undefined;
+  if (Array.isArray(o.referenceBands)) {
+    const bands: ReportReferenceBand[] = [];
+    for (const item of o.referenceBands) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const ro = item as Record<string, unknown>;
+        if (
+          typeof ro.y1 === 'number' &&
+          typeof ro.y2 === 'number' &&
+          Number.isFinite(ro.y1) &&
+          Number.isFinite(ro.y2)
+        ) {
+          bands.push({
+            y1: ro.y1,
+            y2: ro.y2,
+            label: typeof ro.label === 'string' ? ro.label : undefined,
+            color: typeof ro.color === 'string' ? ro.color.trim() : undefined,
+          });
+        }
+      }
+    }
+    if (bands.length > 0) referenceBands = bands;
+  }
+
   return {
     query,
     type,
@@ -498,12 +594,18 @@ function normalizeChartConfig(raw: unknown): ReportChartConfig {
     y,
     series: typeof o.series === 'string' ? o.series.trim() : undefined,
     color: typeof o.color === 'string' ? o.color.trim() : undefined,
+    colors,
     title: typeof o.title === 'string' ? o.title : undefined,
     subtitle: typeof o.subtitle === 'string' ? o.subtitle : undefined,
     xLabel: typeof o.xLabel === 'string' ? o.xLabel : undefined,
     yLabel: typeof o.yLabel === 'string' ? o.yLabel : undefined,
     yFormat: normalizeValueFormat(o.yFormat),
+    yPrecision: clampPrecisionOpt(o.yPrecision),
     yDomain,
+    curve,
+    dateGaps: o.dateGaps === true,
+    referenceLines,
+    referenceBands,
     height:
       typeof o.height === 'number' && Number.isFinite(o.height)
         ? Math.max(140, Math.min(720, Math.round(o.height)))
@@ -549,6 +651,8 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
                 ? co.align
                 : undefined,
             bold: typeof co.bold === 'boolean' ? co.bold : undefined,
+            nowrap: typeof co.nowrap === 'boolean' ? co.nowrap : undefined,
+            width: normalizeCssWidth(co.width),
             subtextColumn:
               typeof co.subtextColumn === 'string' && co.subtextColumn.trim()
                 ? co.subtextColumn.trim()
@@ -564,6 +668,10 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
             sparklineLabelsColumn:
               typeof co.sparklineLabelsColumn === 'string' && co.sparklineLabelsColumn.trim()
                 ? co.sparklineLabelsColumn.trim()
+                : undefined,
+            nullLabel:
+              typeof co.nullLabel === 'string' && co.nullLabel.trim()
+                ? co.nullLabel.trim()
                 : undefined,
             linkColumn:
               typeof co.linkColumn === 'string' && co.linkColumn.trim()
@@ -592,6 +700,50 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
     width: normalizeBlockWidth(o.width ?? o.span),
     framed: o.framed === true,
   };
+}
+
+function normalizeCssWidth(raw: unknown): string | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 1200) {
+    return `${Math.round(raw)}px`;
+  }
+  if (typeof raw === 'string') {
+    const t = raw.trim();
+    if (/^\d+(?:\.\d+)?(?:px|rem|em|%|ch)$/.test(t)) return t;
+  }
+  return undefined;
+}
+
+function normalizeSourceColumns(raw: unknown): ReportSourceColumnSchema[] | undefined {
+  const mapSqlType = (t: unknown): 'TEXT' | 'INTEGER' | 'REAL' | undefined => {
+    if (typeof t !== 'string') return undefined;
+    const u = t.trim().toUpperCase();
+    if (u === 'INT' || u === 'INTEGER' || u === 'BOOL' || u === 'BOOLEAN') return 'INTEGER';
+    if (u === 'REAL' || u === 'FLOAT' || u === 'DOUBLE' || u === 'NUMBER' || u === 'NUMERIC') return 'REAL';
+    if (u === 'TEXT' || u === 'STRING' || u === 'DATE') return 'TEXT';
+    return undefined;
+  };
+  if (Array.isArray(raw)) {
+    const cols: ReportSourceColumnSchema[] = [];
+    for (const item of raw) {
+      if (typeof item === 'string' && item.trim()) {
+        cols.push({ name: item.trim() });
+      } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const io = item as Record<string, unknown>;
+        if (typeof io.name === 'string' && io.name.trim()) {
+          cols.push({ name: io.name.trim(), type: mapSqlType(io.type) });
+        }
+      }
+    }
+    return cols.length > 0 ? cols : undefined;
+  }
+  if (raw && typeof raw === 'object') {
+    const cols: ReportSourceColumnSchema[] = [];
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (k.trim()) cols.push({ name: k.trim(), type: mapSqlType(v) });
+    }
+    return cols.length > 0 ? cols : undefined;
+  }
+  return undefined;
 }
 
 function normalizeBlockWidth(raw: unknown): ReportBlockWidth | undefined {

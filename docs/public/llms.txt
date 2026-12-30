@@ -12,7 +12,7 @@ Cubic uses 100% native GitHub data structures and invents zero proprietary `stat
 - **Issue Fields**: Native GitHub Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, and custom fields) via REST API version `2026-03-10` (`/orgs/{org}/issue-fields`, `/repos/{owner}/{repo}/issues/{number}/issue-field-values`).
 - **Sub-issues**: Native GitHub Sub-issues REST API (`/repos/{owner}/{repo}/issues/{number}/sub_issues`).
 - **Labels**: Displayed completely as-is with zero hidden or reserved labels.
-- **Cubic Reports & Dashboards**: Live, browser-executed SQLite (`sql.js`) + Observable Plot reports stored in **GitHub Discussions** (YAML frontmatter `sources:` pointing at `.json`/`.jsonl`/`.csv` files or folders in any GitHub repo, plus built-in `cubic_issues` and `cubic_pull_requests` tables, KPI cards/minimal summary strips, 6 chart types, and grouped data grids with interactive hover sparklines).
+- **Cubic Reports & Dashboards**: Live, browser-executed SQLite (`sql.js`) + Observable Plot reports stored in **GitHub Discussions** (YAML frontmatter `layout: report | dashboard` and `sources:` with optional `columns:` schemas pointing at `.json`/`.jsonl`/`.csv` files or folders in any GitHub repo, plus built-in `cubic_issues` and `cubic_pull_requests` tables, frameless KPIs, 6 chart types with per-series `colors`, `curve`, `dateGaps`, `referenceLines`/`referenceBands`, grouped data grids with interactive hover sparklines, and `pnpm report:check` local validation CLI).
 
 ## Agent Guidelines (`gh` CLI)
 

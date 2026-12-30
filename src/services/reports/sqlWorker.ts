@@ -1,9 +1,11 @@
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
+import type { ReportSourceColumnSchema } from './parser';
 
 export interface SqlWorkerRequest {
   id: number;
   tables: Record<string, Record<string, unknown>[]>;
+  tableSchemas?: Record<string, ReportSourceColumnSchema[]>;
   queries: { name: string; sql: string }[];
   maxRowsPerQuery?: number;
 }
@@ -53,7 +55,7 @@ const BUILTIN_TABLE_SCHEMAS: Record<string, string> = {
 };
 
 const FORBIDDEN_SQL_KEYWORDS =
-  /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT)\b/i;
+  /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA|SAVEPOINT)\b/i;
 
 /**
  * Strip SQL comments (`-- ...`, `/* ... *\/`) and quoted string/identifier literals so we can
@@ -149,14 +151,24 @@ function quoteIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
 }
 
-/** Deduplicate case-insensitive column names & reject empty keys cleanly */
-function normalizeTableColumns(rows: Record<string, unknown>[]): {
+/** Deduplicate case-insensitive column names, merge declared schema columns, & reject empty keys cleanly */
+function normalizeTableColumns(
+  rows: Record<string, unknown>[],
+  declaredSchema?: ReportSourceColumnSchema[]
+): {
   columns: { rawKey: string; sqlName: string }[];
   types: Record<string, 'INTEGER' | 'REAL' | 'TEXT'>;
 } {
   const columns: { rawKey: string; sqlName: string }[] = [];
   const rawSeen = new Set<string>();
   const lowerUsed = new Set<string>();
+  const declaredTypes = new Map<string, 'INTEGER' | 'REAL' | 'TEXT'>();
+
+  if (declaredSchema) {
+    for (const col of declaredSchema) {
+      if (col.type) declaredTypes.set(col.name.toLowerCase(), col.type);
+    }
+  }
 
   for (let i = 0; i < rows.length; i++) {
     for (const rawKey of Object.keys(rows[i])) {
@@ -170,6 +182,16 @@ function normalizeTableColumns(rows: Record<string, unknown>[]): {
       }
       lowerUsed.add(candidate.toLowerCase());
       columns.push({ rawKey, sqlName: candidate });
+    }
+  }
+
+  // Ensure any declared schema column not present in data rows still exists on the table
+  if (declaredSchema) {
+    for (const col of declaredSchema) {
+      const name = col.name.trim();
+      if (!name || lowerUsed.has(name.toLowerCase())) continue;
+      lowerUsed.add(name.toLowerCase());
+      columns.push({ rawKey: name, sqlName: name });
     }
   }
 
@@ -195,7 +217,7 @@ function normalizeTableColumns(rows: Record<string, unknown>[]): {
     if (sawText) types[col.sqlName] = 'TEXT';
     else if (sawFloat) types[col.sqlName] = 'REAL';
     else if (sawInt) types[col.sqlName] = 'INTEGER';
-    else types[col.sqlName] = 'TEXT';
+    else types[col.sqlName] = declaredTypes.get(col.sqlName.toLowerCase()) ?? 'TEXT';
   }
 
   return { columns, types };
@@ -213,17 +235,36 @@ function toSqlBinding(val: unknown): string | number | null {
   }
 }
 
-function populateTable(db: Database, tableName: string, rows: Record<string, unknown>[]): void {
+function populateTable(
+  db: Database,
+  tableName: string,
+  rows: Record<string, unknown>[],
+  declaredSchema?: ReportSourceColumnSchema[]
+): void {
   if (!VALID_TABLE_NAME.test(tableName)) return;
   if (rows.length === 0) {
     const knownSchema = BUILTIN_TABLE_SCHEMAS[tableName.toLowerCase()];
+    if (declaredSchema && declaredSchema.length > 0) {
+      const used = new Set<string>();
+      const defs: string[] = [];
+      for (const c of declaredSchema) {
+        const name = c.name.trim();
+        if (!name || used.has(name.toLowerCase())) continue;
+        used.add(name.toLowerCase());
+        defs.push(`${quoteIdent(name)} ${c.type ?? 'TEXT'}`);
+      }
+      if (defs.length > 0) {
+        db.run(`CREATE TABLE ${quoteIdent(tableName)} (${defs.join(', ')})`);
+        return;
+      }
+    }
     db.run(
       `CREATE TABLE ${quoteIdent(tableName)} (${knownSchema ?? '"_empty" INTEGER'})`
     );
     return;
   }
 
-  const { columns, types } = normalizeTableColumns(rows);
+  const { columns, types } = normalizeTableColumns(rows, declaredSchema);
   if (columns.length === 0) {
     const knownSchema = BUILTIN_TABLE_SCHEMAS[tableName.toLowerCase()];
     db.run(
@@ -282,7 +323,8 @@ export function runQueriesOnDatabase(
   SQL: SqlJsStatic,
   tables: Record<string, Record<string, unknown>[]>,
   queries: { name: string; sql: string }[],
-  maxRowsPerQuery = DEFAULT_MAX_ROWS_PER_QUERY
+  maxRowsPerQuery = DEFAULT_MAX_ROWS_PER_QUERY,
+  tableSchemas?: Record<string, ReportSourceColumnSchema[]>
 ): {
   results: Record<string, SqlQueryResult>;
   tableErrors: Record<string, string>;
@@ -296,7 +338,7 @@ export function runQueriesOnDatabase(
   try {
     for (const [name, rows] of Object.entries(tables)) {
       try {
-        populateTable(db, name, rows);
+        populateTable(db, name, rows, tableSchemas?.[name]);
       } catch (err) {
         tableErrors[name] = err instanceof Error ? err.message : String(err);
       }
@@ -380,14 +422,15 @@ if (
     postMessage: (msg: SqlWorkerResponse) => void;
   };
   workerSelf.onmessage = async (event: MessageEvent<SqlWorkerRequest>) => {
-    const { id, tables, queries, maxRowsPerQuery } = event.data;
+    const { id, tables, tableSchemas, queries, maxRowsPerQuery } = event.data;
     try {
       const SQL = await getSqlJs();
       const { results, tableErrors, totalDurationMs } = runQueriesOnDatabase(
         SQL,
         tables,
         queries,
-        maxRowsPerQuery
+        maxRowsPerQuery,
+        tableSchemas
       );
       workerSelf.postMessage({ id, results, tableErrors, totalDurationMs });
     } catch (err) {
