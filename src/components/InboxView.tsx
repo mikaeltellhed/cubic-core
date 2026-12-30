@@ -29,6 +29,7 @@ interface InboxViewProps {
   projects?: GitHubProject[];
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   collaborators: GitHubUser[];
   syncRuntime?: SyncRuntimeState;
   livePollingEnabled?: boolean;
@@ -46,6 +47,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
   projects = [],
   projectItems = [],
   onOpenProject,
+  onOpenPullRequest,
   collaborators,
   syncRuntime,
   livePollingEnabled = true,
@@ -229,6 +231,7 @@ export const InboxView: React.FC<InboxViewProps> = ({
             projects={projects}
             projectItems={projectItems}
             onOpenProject={onOpenProject}
+            onOpenPullRequest={onOpenPullRequest}
             collaborators={collaborators}
             syncRuntime={syncRuntime}
             livePollingEnabled={livePollingEnabled}

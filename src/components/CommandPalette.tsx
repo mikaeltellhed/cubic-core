@@ -3,6 +3,7 @@ import {
   BookOpen,
   Database,
   FolderGit2,
+  GitPullRequest,
   Inbox,
   Keyboard,
   Layers,
@@ -15,14 +16,14 @@ import {
   Sun,
   Tag,
 } from 'lucide-react';
-import type { AppSettings, GitHubIssue, GitHubProject } from '../types/github';
+import type { AppSettings, GitHubIssue, GitHubProject, GitHubPullRequest } from '../types/github';
 import { getIssueNativeState, getIssuePriority, NATIVE_STATE_META } from '../utils/priority';
-import { getProjectAccentColor, PriorityIcon, ProjectCubeIcon, StatusIcon } from './Icons';
+import { getProjectAccentColor, PriorityIcon, ProjectCubeIcon, PullRequestIcon, StatusIcon } from './Icons';
 import { ModalDialog } from './ModalDialog';
 
 interface CommandItem {
   id: string;
-  group: 'Actions' | 'Navigation' | 'Projects' | 'Issues';
+  group: 'Actions' | 'Navigation' | 'Projects' | 'Pull requests' | 'Issues';
   title: string;
   subtitle?: string;
   shortcut?: string;
@@ -34,9 +35,11 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   issues: GitHubIssue[];
+  pullRequests?: GitHubPullRequest[];
   projects?: GitHubProject[];
   settings: AppSettings;
   onOpenIssue: (issueId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   onOpenProject?: (projectId: string) => void;
   onNewIssue: () => void;
   onNavigate: (
@@ -44,6 +47,7 @@ interface CommandPaletteProps {
       | 'inbox'
       | 'my_issues'
       | 'all_issues'
+      | 'pull_requests'
       | 'projects'
       | 'milestones'
       | 'labels'
@@ -60,9 +64,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onClose,
   issues,
+  pullRequests = [],
   projects = [],
   settings,
   onOpenIssue,
+  onOpenPullRequest,
   onOpenProject,
   onNewIssue,
   onNavigate,
@@ -192,6 +198,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: 'nav-pulls',
+        group: 'Navigation',
+        title: 'Go to Pull requests',
+        shortcut: 'G R',
+        icon: <GitPullRequest className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('pull_requests');
+        },
+      },
+      {
         id: 'nav-projects',
         group: 'Navigation',
         title: 'Go to Projects',
@@ -302,6 +319,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       }));
 
+    const matchedPrs: CommandItem[] = pullRequests
+      .filter((pr) => {
+        if (!q) return false;
+        return (
+          pr.title.toLowerCase().includes(q) ||
+          `#${pr.number}`.includes(q) ||
+          pr.headRef.toLowerCase().includes(q) ||
+          pr.repoFullName.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 6)
+      .map((pr) => ({
+        id: `pr-${pr.id}`,
+        group: 'Pull requests',
+        title: pr.title,
+        subtitle: `${pr.repoFullName.split('/')[1]} #${pr.number}`,
+        icon: <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={13.5} />,
+        onSelect: () => {
+          onClose();
+          onOpenPullRequest?.(pr.id);
+        },
+      }));
+
     const filterList = (list: CommandItem[]) =>
       !q
         ? list
@@ -310,9 +350,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           );
 
     return q
-      ? [...matchedProjects, ...matchedIssues, ...filterList(actions), ...filterList(navItems)]
+      ? [...matchedProjects, ...matchedPrs, ...matchedIssues, ...filterList(actions), ...filterList(navItems)]
       : [...actions, ...navItems, ...matchedIssues];
-  }, [query, issues, projects, settings.theme, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue, onOpenProject]);
+  }, [query, issues, pullRequests, projects, settings.theme, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue, onOpenPullRequest, onOpenProject]);
 
   useEffect(() => {
     setActiveIndex(0);

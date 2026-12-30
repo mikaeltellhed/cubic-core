@@ -11,6 +11,9 @@ import type {
   GitHubMilestone,
   GitHubProject,
   GitHubProjectItem,
+  GitHubPullRequest,
+  GitHubPullReview,
+  GitHubPullReviewComment,
   GitHubTimelineEvent,
   HttpCacheRecord,
   MutationRecord,
@@ -32,6 +35,9 @@ export class CubicDatabase extends Dexie {
   issueFields!: EntityTable<GitHubIssueFieldDef, 'id'>;
   projects!: EntityTable<GitHubProject, 'id'>;
   projectItems!: EntityTable<GitHubProjectItem, 'id'>;
+  pullRequests!: EntityTable<GitHubPullRequest, 'id'>;
+  pullReviews!: EntityTable<GitHubPullReview, 'id'>;
+  pullReviewComments!: EntityTable<GitHubPullReviewComment, 'id'>;
   collaborators!: EntityTable<CollaboratorRecord, 'id'>;
   mutations!: EntityTable<MutationRecord, 'id'>;
   savedViews!: EntityTable<SavedView, 'id'>;
@@ -133,6 +139,33 @@ export class CubicDatabase extends Dexie {
       rateBudgets: 'resource',
       syncLeases: 'name, expiresAt',
     });
+
+    this.version(5).stores({
+      repos: 'fullName, isDemo, lastSyncedAt',
+      issues:
+        'id, repoFullName, number, state, updated_at, localUpdatedAt, milestoneNumber, parentIssueKey, syncStatus, [repoFullName+state], [repoFullName+number]',
+      comments: 'id, repoFullName, issueKey, issueNumber, created_at, syncStatus',
+      timeline: 'id, repoFullName, issueKey, created_at',
+      labels: 'id, repoFullName, name, syncStatus',
+      milestones: 'id, repoFullName, number, state, syncStatus',
+      issueTypes: 'id, ownerLogin, name',
+      issueFields: 'id, ownerLogin, fieldId, name',
+      projects: 'id, ownerLogin, number, closed, updatedAt',
+      projectItems: 'id, projectId, issueKey, [projectId+issueKey]',
+      pullRequests:
+        'id, repoFullName, number, state, updated_at, [repoFullName+state], [repoFullName+number]',
+      pullReviews: 'id, prKey, repoFullName, submitted_at',
+      pullReviewComments: 'id, prKey, repoFullName, created_at',
+      collaborators: 'id, repoFullName',
+      mutations: 'id, repoFullName, entityKey, status, createdAt, *affectedKeys',
+      savedViews: 'id, repoFullName, createdAt',
+      readState: 'issueKey, lastReadAt',
+      drafts: 'key, updatedAt',
+      settings: 'id',
+      httpCache: 'key, scope, repoFullName, checkedAt',
+      rateBudgets: 'resource',
+      syncLeases: 'name, expiresAt',
+    });
   }
 }
 
@@ -186,6 +219,9 @@ export async function clearAllWorkspaceData(): Promise<void> {
       db.issueFields,
       db.projects,
       db.projectItems,
+      db.pullRequests,
+      db.pullReviews,
+      db.pullReviewComments,
       db.collaborators,
       db.mutations,
       db.savedViews,
@@ -207,6 +243,9 @@ export async function clearAllWorkspaceData(): Promise<void> {
         db.issueFields.clear(),
         db.projects.clear(),
         db.projectItems.clear(),
+        db.pullRequests.clear(),
+        db.pullReviews.clear(),
+        db.pullReviewComments.clear(),
         db.collaborators.clear(),
         db.mutations.clear(),
         db.savedViews.clear(),

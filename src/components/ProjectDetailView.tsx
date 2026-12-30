@@ -74,6 +74,7 @@ interface ProjectDetailViewProps {
   onChangeDisplay: (next: DisplayOptions) => void;
   onBack: () => void;
   onOpenIssue: (issueId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   syncRuntime?: SyncRuntimeState;
   livePollingEnabled?: boolean;
   rateBudgets?: RateBudgetRecord[];
@@ -120,6 +121,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
   onChangeDisplay,
   onBack,
   onOpenIssue,
+  onOpenPullRequest,
   syncRuntime,
   livePollingEnabled = true,
   rateBudgets = [],
@@ -1340,6 +1342,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                                   labelColorMap={labelColorMap}
                                   milestoneMap={milestoneMap}
                                   projectStatusControl={projectStatusControl}
+                                  onOpenPullRequest={onOpenPullRequest}
                                   priorityField={priorityFieldByOwner.get(ownerKey)}
                                   isSubIssue={row.isSubIssue}
                                   isLastSubIssue={row.isLastSubIssue}

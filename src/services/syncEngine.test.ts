@@ -10,7 +10,7 @@ import {
   parsePriorityName,
 } from '../utils/priority';
 import { buildNestedGroupRows } from '../utils/subIssues';
-import { mapRawIssue, parseParentIssueUrl } from './githubApi';
+import { mapRawIssue, mapRawPullRequest, parseParentIssueUrl } from './githubApi';
 import { syncEngine } from './syncEngine';
 
 async function seedTestFixture() {
@@ -140,6 +140,9 @@ describe('Local-first IndexedDB Sync Engine', () => {
       [
         db.repos,
         db.issues,
+        db.pullRequests,
+        db.pullReviews,
+        db.pullReviewComments,
         db.comments,
         db.timeline,
         db.labels,
@@ -148,11 +151,15 @@ describe('Local-first IndexedDB Sync Engine', () => {
         db.projectItems,
         db.collaborators,
         db.mutations,
+        db.httpCache,
         db.settings,
       ],
       async () => {
         await db.repos.clear();
         await db.issues.clear();
+        await db.pullRequests.clear();
+        await db.pullReviews.clear();
+        await db.pullReviewComments.clear();
         await db.comments.clear();
         await db.timeline.clear();
         await db.labels.clear();
@@ -161,6 +168,7 @@ describe('Local-first IndexedDB Sync Engine', () => {
         await db.projectItems.clear();
         await db.collaborators.clear();
         await db.mutations.clear();
+        await db.httpCache.clear();
         await db.settings.clear();
       }
     );
@@ -920,5 +928,116 @@ describe('GitHub Projects v2 local-first sync & mutations', () => {
       isDraft: false,
       url: 'https://github.com/acme/real/pull/53',
     });
+  });
+
+  it('syncs repository pull requests with conditional ETag caching and maps open, draft, merged, and closed states', async () => {
+    const now = new Date().toISOString();
+    await db.pullRequests.clear();
+    await db.httpCache.clear();
+    await db.repos.put({
+      fullName: 'acme/real',
+      owner: 'acme',
+      name: 'real',
+      description: '',
+      private: true,
+      defaultBranch: 'main',
+      openIssuesCount: 1,
+      html_url: 'https://github.com/acme/real',
+      isDemo: false,
+      cacheHits304: 0,
+      addedAt: now,
+    });
+    await updateSettings({
+      offlineMode: false,
+      githubToken: 'ghp_pulls_token',
+      viewer: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+    });
+
+    const mappedMerged = mapRawPullRequest(
+      {
+        id: 101,
+        number: 53,
+        title: 'Merged PR',
+        state: 'closed',
+        merged_at: now,
+        draft: false,
+        head: { ref: 'feat/merged' },
+        base: { ref: 'main' },
+        created_at: now,
+        updated_at: now,
+      },
+      'acme/real'
+    );
+    expect(mappedMerged.id).toBe('acme/real!53');
+    expect(mappedMerged.state).toBe('merged');
+
+    let calls = 0;
+    let sawIfNoneMatch = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/repos/acme/real/pulls')) {
+        calls++;
+        const headers = new Headers(init?.headers);
+        if (headers.get('If-None-Match') === '"pr-etag-1"') {
+          sawIfNoneMatch = true;
+          return new Response(null, { status: 304, headers: { ETag: '"pr-etag-1"' } });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 201,
+              number: 60,
+              title: 'Open draft PR',
+              body: 'WIP',
+              state: 'open',
+              draft: true,
+              merged_at: null,
+              head: { ref: 'feat/wip' },
+              base: { ref: 'main' },
+              user: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+              labels: [{ name: 'enhancement' }],
+              created_at: now,
+              updated_at: now,
+              html_url: 'https://github.com/acme/real/pull/60',
+            },
+            {
+              id: 202,
+              number: 59,
+              title: 'Merged PR',
+              body: 'Closes #52',
+              state: 'closed',
+              draft: false,
+              merged_at: now,
+              head: { ref: 'feat/done' },
+              base: { ref: 'main' },
+              user: { id: 101, login: 'alice', avatar_url: '', html_url: 'https://github.com/alice' },
+              labels: [],
+              created_at: now,
+              updated_at: now,
+              html_url: 'https://github.com/acme/real/pull/59',
+            },
+          ]),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"pr-etag-1"' },
+          }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    await syncEngine.syncRepoPullRequests('acme/real', { force: true });
+    expect(calls).toBe(1);
+    const pr60 = await db.pullRequests.get('acme/real!60');
+    const pr59 = await db.pullRequests.get('acme/real!59');
+    expect(pr60?.state).toBe('open');
+    expect(pr60?.isDraft).toBe(true);
+    expect(pr60?.headRef).toBe('feat/wip');
+    expect(pr59?.state).toBe('merged');
+
+    // Second sync reuses cached ETag and gets a 0-cost 304 Not Modified
+    await syncEngine.syncRepoPullRequests('acme/real', { force: false });
+    expect(calls).toBe(2);
+    expect(sawIfNoneMatch).toBe(true);
   });
 });

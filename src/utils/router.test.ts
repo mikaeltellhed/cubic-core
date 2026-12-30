@@ -144,4 +144,72 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
       })
     ).toBe('/');
   });
+
+  it('parses and builds workspace, repo-scoped, and detail Pull Request routes', () => {
+    expect(parseAppUrl('/pulls')).toMatchObject({
+      nav: { type: 'pull_requests', repo: 'all', tab: 'open' },
+      prTab: 'open',
+      openPrId: null,
+    });
+
+    expect(parseAppUrl('/pulls/merged')).toMatchObject({
+      nav: { type: 'pull_requests', repo: 'all', tab: 'merged' },
+      prTab: 'merged',
+      openPrId: null,
+    });
+
+    expect(parseAppUrl('/acme/app/pulls')).toMatchObject({
+      nav: { type: 'pull_requests', repo: 'acme/app', tab: 'open' },
+      prTab: 'open',
+      repoParam: 'acme/app',
+    });
+
+    expect(parseAppUrl('/acme/app/pulls/draft')).toMatchObject({
+      nav: { type: 'pull_requests', repo: 'acme/app', tab: 'draft' },
+      prTab: 'draft',
+      repoParam: 'acme/app',
+    });
+
+    const prDetail = parseAppUrl('/acme/app/pull/53');
+    expect(prDetail).toMatchObject({
+      nav: { type: 'pull_requests', repo: 'acme/app', tab: 'open' },
+      openPrId: 'acme/app!53',
+      repoParam: 'acme/app',
+    });
+
+    expect(
+      buildAppUrl({
+        nav: prDetail.nav,
+        activeTab: 'all',
+        openIssueId: null,
+        openPrId: 'acme/app!53',
+        activeOrg: 'all',
+        activeRepo: 'acme/app',
+      })
+    ).toBe('/acme/app/pull/53');
+
+    expect(
+      buildAppUrl({
+        nav: { type: 'pull_requests', repo: 'acme/app', tab: 'merged' },
+        activeTab: 'all',
+        openIssueId: null,
+        openPrId: null,
+        prTab: 'merged',
+        activeOrg: 'all',
+        activeRepo: 'acme/app',
+      })
+    ).toBe('/acme/app/pulls/merged');
+
+    expect(
+      buildAppUrl({
+        nav: { type: 'pull_requests', repo: 'all', tab: 'open' },
+        activeTab: 'all',
+        openIssueId: null,
+        openPrId: null,
+        prTab: 'open',
+        activeOrg: 'aftermatter',
+        activeRepo: 'all',
+      })
+    ).toBe('/pulls?org=aftermatter');
+  });
 });

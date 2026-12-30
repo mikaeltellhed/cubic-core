@@ -91,6 +91,7 @@ interface IssueDetailViewProps {
   projects?: GitHubProject[];
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   collaborators: GitHubUser[];
   syncRuntime?: SyncRuntimeState;
   livePollingEnabled?: boolean;
@@ -117,6 +118,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   projects = [],
   projectItems = [],
   onOpenProject,
+  onOpenPullRequest,
   collaborators,
   syncRuntime,
   livePollingEnabled = true,
@@ -549,8 +551,11 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
       onOpenIssue(targetId);
       return;
     }
-    // Pull requests (and issues outside local cache) open directly on GitHub,
-    // which automatically redirects PR numbers from /issues/:n -> /pull/:n
+    const prTargetId = `${issue.repoFullName}!${refNumber}`;
+    if (onOpenPullRequest && (await db.pullRequests.get(prTargetId))) {
+      onOpenPullRequest(prTargetId);
+      return;
+    }
     window.open(
       `https://github.com/${issue.repoFullName}/issues/${refNumber}`,
       '_blank',
@@ -1134,7 +1139,9 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                       <TimelineEventRow
                         key={item.data.id}
                         event={item.data}
+                        repoFullName={issue.repoFullName}
                         onClickIssueRef={(n) => void handleClickIssueRef(n)}
+                        onOpenPullRequest={onOpenPullRequest}
                       />
                     );
                   }
@@ -2021,9 +2028,31 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                         : pr.isDraft
                           ? 'Draft'
                           : 'Open';
+                  const prId = `${pr.repoFullName ?? issue.repoFullName}!${pr.number}`;
+                  if (onOpenPullRequest) {
+                    return (
+                      <button
+                        key={prId}
+                        type="button"
+                        onClick={() => onOpenPullRequest(prId)}
+                        title={`${statusLabel} · #${pr.number} ${pr.title}`}
+                        className="group w-full flex items-center justify-between gap-2 -mx-2.5 px-2.5 h-[30px] rounded-[7px] hover:bg-[var(--bg-hover)] text-left cursor-pointer transition-colors"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={14} />
+                          <span className="font-mono-tabular text-[12px] text-[var(--text-muted)] shrink-0">
+                            #{pr.number}
+                          </span>
+                          <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                            {pr.title}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  }
                   return (
                     <a
-                      key={pr.number}
+                      key={prId}
                       href={pr.url}
                       target="_blank"
                       rel="noopener noreferrer"
@@ -2127,8 +2156,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
 
 const TimelineEventRow: React.FC<{
   event: GitHubTimelineEvent;
+  repoFullName: string;
   onClickIssueRef: (num: number) => void;
-}> = ({ event, onClickIssueRef }) => {
+  onOpenPullRequest?: (prId: string) => void;
+}> = ({ event, repoFullName, onClickIssueRef, onOpenPullRequest }) => {
   const actorName = event.actor.name ?? event.actor.login;
 
   let detail: React.ReactNode = <span>{event.event.replace(/_/g, ' ')}</span>;
@@ -2183,16 +2214,29 @@ const TimelineEventRow: React.FC<{
     detail = (
       <span className="inline-flex items-center gap-1 flex-wrap">
         referenced this in
-        {src.isPullRequest && isSafeGhUrl ? (
-          <a
-            href={src.html_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-mono-tabular text-[var(--accent-fg)] hover:underline"
-          >
-            <GitPullRequest className="w-3 h-3 shrink-0" />
-            <span>#{src.number}</span>
-          </a>
+        {src.isPullRequest ? (
+          onOpenPullRequest ? (
+            <button
+              type="button"
+              onClick={() => onOpenPullRequest(`${repoFullName}!${src.number}`)}
+              className="inline-flex items-center gap-1 font-mono-tabular text-[var(--accent-fg)] hover:underline cursor-pointer"
+            >
+              <GitPullRequest className="w-3 h-3 shrink-0" />
+              <span>#{src.number}</span>
+            </button>
+          ) : isSafeGhUrl ? (
+            <a
+              href={src.html_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono-tabular text-[var(--accent-fg)] hover:underline"
+            >
+              <GitPullRequest className="w-3 h-3 shrink-0" />
+              <span>#{src.number}</span>
+            </a>
+          ) : (
+            <span className="font-mono-tabular">#{src.number}</span>
+          )
         ) : (
           <button
             type="button"

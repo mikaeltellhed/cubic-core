@@ -10,6 +10,7 @@ import {
   Flame,
   FolderGit2,
   Github,
+  GitPullRequest,
   Inbox,
   Layers,
   LogOut,
@@ -37,6 +38,7 @@ export type NavSection =
   | { type: 'inbox' }
   | { type: 'my_issues' }
   | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'closed' }
+  | { type: 'pull_requests'; repo?: string | 'all'; tab?: 'open' | 'draft' | 'merged' | 'closed' | 'all' }
   | { type: 'projects'; projectId?: string; owner?: string; repo?: string }
   | { type: 'milestones'; repo?: string | 'all'; milestoneId?: string }
   | { type: 'labels'; repo?: string | 'all' }
@@ -414,6 +416,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => {
                   onSelectRepo('all');
+                  onNavigate({ type: 'pull_requests', repo: 'all', tab: 'open' });
+                }}
+                className={navItemClass(
+                  nav.type === 'pull_requests' && (!nav.repo || nav.repo === 'all')
+                )}
+              >
+                <span className="flex items-center gap-2">
+                  <GitPullRequest className="w-[14px] h-[14px] text-[var(--text-muted)]" />
+                  <span>Pull requests</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectRepo('all');
                   onNavigate({ type: 'projects' });
                 }}
                 className={navItemClass(nav.type === 'projects' && !nav.repo)}
@@ -579,6 +596,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <span className="flex items-center gap-2">
                             <CircleDot className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
                             <span>Issues</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectRepo(repo.fullName);
+                            onNavigate({ type: 'pull_requests', repo: repo.fullName, tab: 'open' });
+                          }}
+                          className={navItemClass(
+                            nav.type === 'pull_requests' && nav.repo === repo.fullName
+                          )}
+                        >
+                          <span className="flex items-center gap-2">
+                            <GitPullRequest className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
+                            <span>Pull requests</span>
                           </span>
                         </button>
                         <button

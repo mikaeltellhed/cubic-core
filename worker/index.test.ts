@@ -334,6 +334,20 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
       twitterCard: 'summary',
     });
 
+    const pr = buildOpenGraphMeta(new URL('https://cubicissues.dev/acme/app/pull/53'));
+    expect(pr).toMatchObject({
+      ogTitle: 'Pull request #53 · acme/app',
+      ogDescription: 'Open pull request #53 in acme/app on Cubic.',
+      twitterCard: 'summary',
+    });
+
+    const pulls = buildOpenGraphMeta(new URL('https://cubicissues.dev/acme/app/pulls'));
+    expect(pulls).toMatchObject({
+      ogTitle: 'Pull requests · acme/app',
+      ogDescription: 'Browse pull requests in acme/app on Cubic.',
+      twitterCard: 'summary',
+    });
+
     const proj = buildOpenGraphMeta(new URL('https://cubicissues.dev/projects/madetrail/4'));
     expect(proj).toMatchObject({
       ogTitle: 'Project #4 · madetrail',

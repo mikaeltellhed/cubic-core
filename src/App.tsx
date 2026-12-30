@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { IssueListView, type IssueTab } from './components/IssueListView';
+import type { PullRequestTab } from './components/PullRequestListView';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 
@@ -33,6 +34,12 @@ const ProjectsView = lazy(() =>
 );
 const ProjectDetailView = lazy(() =>
   import('./components/ProjectDetailView').then((m) => ({ default: m.ProjectDetailView }))
+);
+const PullRequestDetailView = lazy(() =>
+  import('./components/PullRequestDetailView').then((m) => ({ default: m.PullRequestDetailView }))
+);
+const PullRequestListView = lazy(() =>
+  import('./components/PullRequestListView').then((m) => ({ default: m.PullRequestListView }))
 );
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
@@ -69,12 +76,14 @@ export function App() {
   );
   const [nav, setNav] = useState<NavSection>(initialRoute.nav);
   const [openIssueId, setOpenIssueId] = useState<string | null>(initialRoute.openIssueId);
+  const [openPrId, setOpenPrId] = useState<string | null>(initialRoute.openPrId ?? null);
   const [activeTab, setActiveTab] = useState<IssueTab>(initialRoute.activeTab);
+  const [prTab, setPrTab] = useState<PullRequestTab>(initialRoute.prTab ?? 'open');
   const [pendingProjectSlug, setPendingProjectSlug] = useState<ProjectSlug | null>(
     initialRoute.projectSlug
   );
   const [deepLinkLoading, setDeepLinkLoading] = useState<boolean>(
-    Boolean(initialRoute.openIssueId)
+    Boolean(initialRoute.openIssueId || initialRoute.openPrId)
   );
   const [filters, setFilters] = useState<IssueFilterState>(DEFAULT_FILTERS);
   const [display, setDisplay] = useState<DisplayOptions>(DEFAULT_DISPLAY);
@@ -122,9 +131,11 @@ export function App() {
         );
         setNav(parsed.nav);
         setActiveTab(parsed.activeTab);
+        setPrTab(parsed.prTab ?? 'open');
         setOpenIssueId(parsed.openIssueId);
+        setOpenPrId(parsed.openPrId ?? null);
         setPendingProjectSlug(parsed.projectSlug);
-        if (parsed.openIssueId) setDeepLinkLoading(true);
+        if (parsed.openIssueId || parsed.openPrId) setDeepLinkLoading(true);
         if (parsed.orgParam) {
           void updateSettings({ activeOrg: parsed.orgParam, activeRepo: 'all' });
         } else if (parsed.repoParam && parsed.repoParam !== 'all') {
@@ -189,13 +200,22 @@ export function App() {
         }
       }
 
-      // Resolve any initial issue or project deep link after auth hydration completes
+      // Resolve any initial issue, pull request, or project deep link after auth hydration completes
       const currentRoute = parseAppUrl(window.location.pathname, window.location.search);
       if (currentRoute.openIssueId) {
         try {
           const dlRes = await syncEngine.resolveDeepLinkIssue(currentRoute.openIssueId);
           if (dlRes.canonicalIssueId && dlRes.canonicalIssueId !== currentRoute.openIssueId) {
             setOpenIssueId(dlRes.canonicalIssueId);
+          }
+        } finally {
+          setDeepLinkLoading(false);
+        }
+      } else if (currentRoute.openPrId) {
+        try {
+          const dlRes = await syncEngine.resolveDeepLinkPullRequest(currentRoute.openPrId);
+          if (dlRes.canonicalPrId && dlRes.canonicalPrId !== currentRoute.openPrId) {
+            setOpenPrId(dlRes.canonicalPrId);
           }
         } finally {
           setDeepLinkLoading(false);
@@ -243,6 +263,7 @@ export function App() {
   const reposQuery = useLiveQuery(() => db.repos.toArray(), []);
   const repos = reposQuery ?? [];
   const allIssues = useLiveQuery(() => db.issues.toArray(), []) ?? [];
+  const allPullRequests = useLiveQuery(() => db.pullRequests.toArray(), []) ?? [];
   const allLabels = useLiveQuery(() => db.labels.toArray(), []) ?? [];
   const allMilestones = useLiveQuery(() => db.milestones.toArray(), []) ?? [];
   const allIssueTypes = useLiveQuery(() => db.issueTypes.toArray(), []) ?? [];
@@ -277,11 +298,13 @@ export function App() {
     const effectiveRepo =
       nav.type === 'my_issues' || nav.type === 'saved_view' || nav.type === 'inbox'
         ? 'all'
-        : nav.type === 'milestones' && nav.repo
+        : nav.type === 'pull_requests' && nav.repo
           ? nav.repo
-          : nav.type === 'labels' && nav.repo
+          : nav.type === 'milestones' && nav.repo
             ? nav.repo
-            : activeRepo;
+            : nav.type === 'labels' && nav.repo
+              ? nav.repo
+              : activeRepo;
     syncEngine.setActiveRepo(effectiveRepo);
   }, [activeRepo, nav]);
 
@@ -290,7 +313,7 @@ export function App() {
   }, [activeOrg]);
 
   useEffect(() => {
-    if (openIssueId) {
+    if (openIssueId || openPrId) {
       syncEngine.setActiveView('issue_detail');
       return;
     }
@@ -302,7 +325,7 @@ export function App() {
       syncEngine.setActiveView(nav.projectId ? 'project_detail' : 'projects');
     } else if (nav.type === 'settings') syncEngine.setActiveView('settings');
     else syncEngine.setActiveView('issues');
-  }, [nav, openIssueId]);
+  }, [nav, openIssueId, openPrId]);
 
   // Resolve `/projects/:owner/:number` deep link once projects are hydrated in IndexedDB
   useEffect(() => {
@@ -325,7 +348,9 @@ export function App() {
       const parsed = parseAppUrl(window.location.pathname, window.location.search);
       setNav(parsed.nav);
       setActiveTab(parsed.activeTab);
+      setPrTab(parsed.prTab ?? 'open');
       setOpenIssueId(parsed.openIssueId);
+      setOpenPrId(parsed.openPrId ?? null);
       setPendingProjectSlug(parsed.projectSlug);
       setSelectedIds([]);
       if (parsed.orgParam) {
@@ -335,6 +360,9 @@ export function App() {
       }
       if (parsed.openIssueId) {
         void syncEngine.resolveDeepLinkIssue(parsed.openIssueId);
+      }
+      if (parsed.openPrId) {
+        void syncEngine.resolveDeepLinkPullRequest(parsed.openPrId);
       }
       if (parsed.projectSlug) {
         void syncEngine.syncProjects({ syncItems: true });
@@ -353,6 +381,8 @@ export function App() {
       nav,
       activeTab,
       openIssueId,
+      openPrId,
+      prTab,
       activeOrg,
       activeRepo,
       projects: allProjects,
@@ -371,6 +401,14 @@ export function App() {
     urlInitializedRef.current = true;
 
     // Update browser tab title cleanly for History & bookmarks
+    if (openPrId) {
+      const openPr = allPullRequests.find((p) => p.id === openPrId);
+      if (openPr) {
+        const repoShort = openPr.repoFullName.split('/')[1] ?? openPr.repoFullName;
+        document.title = `#${openPr.number} ${openPr.title} · ${repoShort} — Cubic`;
+        return;
+      }
+    }
     if (openIssueId) {
       const openIssue = allIssues.find((i) => i.id === openIssueId);
       if (openIssue) {
@@ -379,7 +417,9 @@ export function App() {
         return;
       }
     }
-    if (nav.type === 'projects' && nav.projectId) {
+    if (nav.type === 'pull_requests') {
+      document.title = 'Pull requests — Cubic';
+    } else if (nav.type === 'projects' && nav.projectId) {
       const proj = allProjects.find((p) => p.id === nav.projectId);
       document.title = proj ? `${proj.title} — Cubic` : 'Projects — Cubic';
     } else if (nav.type === 'projects') {
@@ -406,11 +446,15 @@ export function App() {
     pendingProjectSlug,
     nav,
     activeTab,
+    prTab,
     openIssueId,
+    openPrId,
     activeOrg,
     activeRepo,
     allProjects,
     allIssues,
+    allPullRequests,
+    allMilestones,
   ]);
 
   // Build deduplicated list of available Organizations & Personal account for the workspace switcher
@@ -476,6 +520,30 @@ export function App() {
             (i) => (i.repoFullName.split('/')[0] ?? '').toLowerCase() === activeOrg.toLowerCase()
           ),
     [allIssues, activeOrg]
+  );
+
+  const scopedPullRequests = useMemo(
+    () =>
+      activeOrg === 'all'
+        ? allPullRequests
+        : allPullRequests.filter(
+            (p) => (p.repoFullName.split('/')[0] ?? '').toLowerCase() === activeOrg.toLowerCase()
+          ),
+    [allPullRequests, activeOrg]
+  );
+
+  const repoScopedPullRequests = useMemo(() => {
+    const repoFilter = nav.type === 'pull_requests' ? nav.repo ?? 'all' : 'all';
+    const base =
+      repoFilter === 'all'
+        ? scopedPullRequests
+        : scopedPullRequests.filter((p) => p.repoFullName === repoFilter);
+    return [...base].sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }, [scopedPullRequests, nav]);
+
+  const orderedPrIds = useMemo(
+    () => repoScopedPullRequests.map((p) => p.id),
+    [repoScopedPullRequests]
   );
 
   const scopedLabels = useMemo(
@@ -678,13 +746,30 @@ export function App() {
   const orderedIssueIds = useMemo(() => filteredIssues.map((i) => i.id), [filteredIssues]);
 
   // Handlers
+  const handleOpenIssue = useCallback((issueId: string) => {
+    setOpenPrId(null);
+    setOpenIssueId(issueId);
+  }, []);
+
+  const handleOpenPullRequest = useCallback((prId: string) => {
+    setOpenIssueId(null);
+    setOpenPrId(prId);
+    setSelectedIds([]);
+  }, []);
+
   const handleNavigate = useCallback((next: NavSection) => {
     setOpenIssueId(null);
+    setOpenPrId(null);
     setSelectedIds([]);
     setNav(next);
     if (next.type === 'all_issues') {
       if (next.tab) setActiveTab(next.tab);
       setFilters(DEFAULT_FILTERS);
+    } else if (next.type === 'pull_requests') {
+      if (next.tab) setPrTab(next.tab);
+      if (!next.repo || next.repo === 'all') {
+        void updateSettings({ activeRepo: 'all' });
+      }
     } else if (next.type === 'saved_view') {
       const sv = savedViews.find((v) => v.id === next.viewId);
       if (sv) {
@@ -704,15 +789,20 @@ export function App() {
 
   const handleOpenProject = useCallback((projectId: string) => {
     setOpenIssueId(null);
+    setOpenPrId(null);
     setSelectedIds([]);
     setNav({ type: 'projects', projectId });
   }, []);
 
   const handleSelectOrg = useCallback((org: string | 'all') => {
     setOpenIssueId(null);
+    setOpenPrId(null);
     setSelectedIds([]);
     void updateSettings({ activeOrg: org, activeRepo: 'all' });
     setNav((curr) => {
+      if (curr.type === 'pull_requests') {
+        return { type: 'pull_requests', repo: 'all', tab: curr.tab ?? 'open' };
+      }
       if (curr.type === 'milestones') {
         return { type: 'milestones', repo: 'all' };
       }
@@ -799,6 +889,11 @@ export function App() {
           handleNavigate({ type: 'all_issues', repo: 'all', tab: 'all' });
           return;
         }
+        if (key === 'r') {
+          e.preventDefault();
+          handleNavigate({ type: 'pull_requests', repo: 'all', tab: 'open' });
+          return;
+        }
         if (key === 'p') {
           e.preventDefault();
           handleNavigate({ type: 'projects' });
@@ -848,20 +943,22 @@ export function App() {
         return;
       }
 
-      if (key === 'v' && !openIssueId) {
+      if (key === 'v' && !openIssueId && !openPrId) {
         e.preventDefault();
         setDisplay((prev) => ({ ...prev, layout: prev.layout === 'list' ? 'board' : 'list' }));
         return;
       }
 
-      if (key === 'f' && !openIssueId && !e.metaKey && !e.ctrlKey) {
+      if (key === 'f' && !openIssueId && !openPrId && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         setFilterMenuOpen(true);
         return;
       }
 
       if (e.key === 'Escape') {
-        if (openIssueId) {
+        if (openPrId) {
+          setOpenPrId(null);
+        } else if (openIssueId) {
           setOpenIssueId(null);
         } else if (selectedIds.length > 0) {
           setSelectedIds([]);
@@ -870,7 +967,7 @@ export function App() {
       }
 
       // List J/K navigation & X selection & Enter open
-      if (!openIssueId && orderedIssueIds.length > 0) {
+      if (!openIssueId && !openPrId && nav.type !== 'pull_requests' && orderedIssueIds.length > 0) {
         if (key === 'j' || e.key === 'ArrowDown') {
           e.preventDefault();
           const idx = focusedId ? orderedIssueIds.indexOf(focusedId) : -1;
@@ -899,7 +996,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, orderedIssueIds, focusedId, selectedIds.length, handleNavigate, nav]);
+  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, openPrId, orderedIssueIds, focusedId, selectedIds.length, handleNavigate, nav]);
 
   const pendingMutationsCount = mutations.filter((m) => m.status !== 'error').length;
   const failedMutationsCount = mutations.filter((m) => m.status === 'error').length;
@@ -917,7 +1014,7 @@ export function App() {
   if (reposQuery === undefined || (repos.length === 0 && deepLinkLoading)) {
     return (
       <div className="h-screen w-screen bg-[var(--bg-shell)] flex items-center justify-center text-[13px] text-[var(--text-muted)]">
-        {deepLinkLoading ? 'Loading issue…' : null}
+        {deepLinkLoading ? (openPrId ? 'Loading pull request…' : 'Loading issue…') : null}
       </div>
     );
   }
@@ -960,12 +1057,28 @@ export function App() {
       <div className="flex-1 min-w-0 h-full p-2 pl-0 flex">
         <div className="flex-1 min-w-0 h-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden flex flex-col">
           <Suspense fallback={null}>
-            {openIssueId ? (
+            {openPrId ? (
+              <PullRequestDetailView
+                prId={openPrId}
+                orderedPrIds={orderedPrIds}
+                allIssues={allIssues}
+                labels={allLabels}
+                milestones={allMilestones}
+                onBack={() => setOpenPrId(null)}
+                onOpenPullRequest={handleOpenPullRequest}
+                onOpenIssue={handleOpenIssue}
+                syncRuntime={syncRuntime}
+                livePollingEnabled={settings.livePollingEnabled !== false}
+                rateBudgets={rateBudgets}
+                onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+              />
+            ) : openIssueId ? (
               <IssueDetailView
                 issueId={openIssueId}
                 orderedIssueIds={orderedIssueIds}
                 onBack={() => setOpenIssueId(null)}
-                onOpenIssue={(id) => setOpenIssueId(id)}
+                onOpenIssue={handleOpenIssue}
+                onOpenPullRequest={handleOpenPullRequest}
                 labels={allLabels}
                 milestones={allMilestones}
                 issueTypes={allIssueTypes}
@@ -979,6 +1092,37 @@ export function App() {
                 rateBudgets={rateBudgets}
                 onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
               />
+            ) : nav.type === 'pull_requests' ? (
+              (() => {
+                const prRepo = nav.repo ?? 'all';
+                const prTitle =
+                  prRepo === 'all'
+                    ? 'Pull requests'
+                    : `${prRepo.split('/')[1] ?? prRepo} · Pull requests`;
+                return (
+                  <PullRequestListView
+                    title={prTitle}
+                    repoFilter={prRepo}
+                    activeTab={prTab}
+                    onSelectTab={(tab) => {
+                      setPrTab(tab);
+                      setNav({ type: 'pull_requests', repo: prRepo, tab });
+                    }}
+                    pullRequests={repoScopedPullRequests}
+                    allIssues={allIssues}
+                    labels={scopedLabels}
+                    showRepoPrefix={prRepo === 'all' && scopedRepos.length > 1}
+                    onOpenPullRequest={handleOpenPullRequest}
+                    onOpenIssue={handleOpenIssue}
+                    onSyncNow={() => void syncEngine.syncAllPullRequests(prRepo, true)}
+                    isSyncing={syncRuntime.isSyncing || syncRuntime.isFlushing}
+                    syncRuntime={syncRuntime}
+                    livePollingEnabled={settings.livePollingEnabled !== false}
+                    rateBudgets={rateBudgets}
+                    onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                  />
+                );
+              })()
             ) : nav.type === 'inbox' ? (
               <InboxView
                 issues={scopedIssues}
@@ -990,6 +1134,7 @@ export function App() {
                 projects={scopedProjects}
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
+                onOpenPullRequest={handleOpenPullRequest}
                 collaborators={uniqueCollaborators}
                 syncRuntime={syncRuntime}
                 livePollingEnabled={settings.livePollingEnabled !== false}
@@ -1013,7 +1158,8 @@ export function App() {
                       display={display}
                       onChangeDisplay={setDisplay}
                       onBack={() => handleNavigate({ type: 'projects', owner: nav.owner })}
-                      onOpenIssue={(id) => setOpenIssueId(id)}
+                      onOpenIssue={handleOpenIssue}
+                      onOpenPullRequest={handleOpenPullRequest}
                       syncRuntime={syncRuntime}
                       livePollingEnabled={settings.livePollingEnabled !== false}
                       rateBudgets={rateBudgets}
@@ -1086,8 +1232,9 @@ export function App() {
                       display={display}
                       onChangeDisplay={setDisplay}
                       onBack={() => handleNavigate({ type: 'milestones', repo: milestoneRepo })}
-                      onOpenIssue={(id) => setOpenIssueId(id)}
+                      onOpenIssue={handleOpenIssue}
                       onOpenProject={handleOpenProject}
+                      onOpenPullRequest={handleOpenPullRequest}
                       syncRuntime={syncRuntime}
                       livePollingEnabled={settings.livePollingEnabled !== false}
                       rateBudgets={rateBudgets}
@@ -1153,6 +1300,7 @@ export function App() {
                 projects={scopedProjects}
                 projectItems={allProjectItems}
                 onOpenProject={handleOpenProject}
+                onOpenPullRequest={handleOpenPullRequest}
                 collaborators={uniqueCollaborators}
                 filters={filters}
                 onChangeFilters={setFilters}
@@ -1165,7 +1313,7 @@ export function App() {
                 onClearSelection={() => setSelectedIds([])}
                 focusedId={focusedId}
                 onFocusId={setFocusedId}
-                onOpenIssue={(id) => setOpenIssueId(id)}
+                onOpenIssue={handleOpenIssue}
                 onCreateIssue={(state) => {
                   setCreateDefaultState(state ?? 'todo');
                   setCreateProjectCtx({ projectId: null });
@@ -1194,9 +1342,11 @@ export function App() {
             open={commandOpen}
             onClose={() => setCommandOpen(false)}
             issues={allIssues}
+            pullRequests={allPullRequests}
             projects={allProjects}
             settings={settings}
-            onOpenIssue={(id) => setOpenIssueId(id)}
+            onOpenIssue={handleOpenIssue}
+            onOpenPullRequest={handleOpenPullRequest}
             onOpenProject={handleOpenProject}
             onNewIssue={() => {
               setCreateDefaultState('todo');
@@ -1206,6 +1356,8 @@ export function App() {
             onNavigate={(target) => {
               if (target === 'all_issues') {
                 handleNavigate({ type: 'all_issues', repo: 'all', tab: 'all' });
+              } else if (target === 'pull_requests') {
+                handleNavigate({ type: 'pull_requests', repo: 'all', tab: 'open' });
               } else if (target === 'settings_sync') {
                 handleNavigate({ type: 'settings', tab: 'sync' });
               } else if (target === 'settings') {

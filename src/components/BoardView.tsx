@@ -19,6 +19,7 @@ interface BoardViewProps {
   labelColorMap: Map<string, GitHubLabel>;
   milestoneMap: Map<string, GitHubMilestone>;
   onOpenIssue: (issueId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   onCreateInStatus: (state: IssueNativeState) => void;
 }
 
@@ -28,6 +29,7 @@ export const BoardView: React.FC<BoardViewProps> = ({
   labelColorMap,
   milestoneMap,
   onOpenIssue,
+  onOpenPullRequest,
   onCreateInStatus,
 }) => {
   const [draggedIssueId, setDraggedIssueId] = useState<string | null>(null);
@@ -178,20 +180,37 @@ export const BoardView: React.FC<BoardViewProps> = ({
 
                       {display.showPullRequests !== false &&
                         issue.linkedPullRequests &&
-                        issue.linkedPullRequests.slice(0, 2).map((pr) => (
-                          <a
-                            key={pr.number}
-                            href={pr.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            title={`PR #${pr.number}: ${pr.title}`}
-                            className="inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] text-[11px] font-mono-tabular text-[var(--text-secondary)]"
-                          >
-                            <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={11} />
-                            <span>#{pr.number}</span>
-                          </a>
-                        ))}
+                        issue.linkedPullRequests.slice(0, 2).map((pr) => {
+                          const prId = `${pr.repoFullName ?? issue.repoFullName}!${pr.number}`;
+                          return onOpenPullRequest ? (
+                            <button
+                              key={prId}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenPullRequest(prId);
+                              }}
+                              title={`PR #${pr.number}: ${pr.title}`}
+                              className="inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] text-[11px] font-mono-tabular text-[var(--text-secondary)] cursor-pointer"
+                            >
+                              <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={11} />
+                              <span>#{pr.number}</span>
+                            </button>
+                          ) : (
+                            <a
+                              key={prId}
+                              href={pr.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`PR #${pr.number}: ${pr.title}`}
+                              className="inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] text-[11px] font-mono-tabular text-[var(--text-secondary)]"
+                            >
+                              <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={11} />
+                              <span>#{pr.number}</span>
+                            </a>
+                          );
+                        })}
 
                       {display.showMilestone && milestone && (
                         <span className="inline-flex items-center gap-1 h-[21px] px-1.5 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] max-w-[115px]">

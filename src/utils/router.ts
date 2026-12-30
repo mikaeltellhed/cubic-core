@@ -1,4 +1,5 @@
 import type { IssueTab } from '../components/IssueListView';
+import type { PullRequestTab } from '../components/PullRequestListView';
 import type { NavSection } from '../components/Sidebar';
 import type { SettingsTab } from '../components/SettingsView';
 import type { GitHubProject } from '../types/github';
@@ -11,13 +12,16 @@ export interface ProjectSlug {
 export interface ParsedRoute {
   nav: NavSection;
   activeTab: IssueTab;
+  prTab?: PullRequestTab;
   openIssueId: string | null;
+  openPrId?: string | null;
   projectSlug: ProjectSlug | null;
   orgParam: string | null;
   repoParam: string | 'all' | null;
 }
 
 const VALID_ISSUE_TABS = new Set<IssueTab>(['all', 'active', 'backlog', 'closed']);
+const VALID_PR_TABS = new Set<PullRequestTab>(['open', 'draft', 'merged', 'closed', 'all']);
 const VALID_SETTINGS_TABS = new Set<SettingsTab>(['general', 'github', 'sync']);
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
 
@@ -28,10 +32,17 @@ function normalizeIssueTab(raw?: string): IssueTab {
   return 'active';
 }
 
+function normalizePrTab(raw?: string): PullRequestTab {
+  if (!raw) return 'open';
+  if (VALID_PR_TABS.has(raw as PullRequestTab)) return raw as PullRequestTab;
+  return 'open';
+}
+
 const RESERVED_TOP_SEGMENTS = new Set([
   'inbox',
   'my-issues',
   'issues',
+  'pulls',
   'projects',
   'milestones',
   'labels',
@@ -101,6 +112,21 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
       nav: { type: 'all_issues', repo: 'all', tab },
       activeTab: tab,
       openIssueId: null,
+      openPrId: null,
+      projectSlug: null,
+      orgParam,
+      repoParam: 'all',
+    };
+  }
+
+  if (first === 'pulls') {
+    const prTab = normalizePrTab(second);
+    return {
+      nav: { type: 'pull_requests', repo: 'all', tab: prTab },
+      activeTab: 'active',
+      prTab,
+      openIssueId: null,
+      openPrId: null,
       projectSlug: null,
       orgParam,
       repoParam: 'all',
@@ -218,6 +244,33 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
       };
     }
 
+    if (third === 'pull' && fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
+      return {
+        nav: { type: 'pull_requests', repo: repoFullName, tab: 'open' },
+        activeTab: 'active',
+        prTab: 'open',
+        openIssueId: null,
+        openPrId: `${repoFullName}!${Number(fourth)}`,
+        projectSlug: null,
+        orgParam: null,
+        repoParam: repoFullName,
+      };
+    }
+
+    if (third === 'pulls') {
+      const prTab = normalizePrTab(fourth);
+      return {
+        nav: { type: 'pull_requests', repo: repoFullName, tab: prTab },
+        activeTab: 'active',
+        prTab,
+        openIssueId: null,
+        openPrId: null,
+        projectSlug: null,
+        orgParam: null,
+        repoParam: repoFullName,
+      };
+    }
+
     if (third === 'milestones') {
       if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
         return {
@@ -286,12 +339,35 @@ function appendOrgQuery(path: string, activeOrg: string | 'all'): string {
 export function buildAppUrl(params: {
   nav: NavSection;
   activeTab: IssueTab;
+  prTab?: PullRequestTab;
   openIssueId: string | null;
+  openPrId?: string | null;
   activeOrg: string | 'all';
   activeRepo: string | 'all';
   projects?: GitHubProject[];
 }): string {
-  const { nav, activeTab, openIssueId, activeOrg, activeRepo, projects = [] } = params;
+  const {
+    nav,
+    activeTab,
+    prTab = 'open',
+    openIssueId,
+    openPrId = null,
+    activeOrg,
+    activeRepo,
+    projects = [],
+  } = params;
+
+  // Pull Request detail deep link takes precedence when a PR is open
+  if (openPrId) {
+    const bangIdx = openPrId.lastIndexOf('!');
+    if (bangIdx > 0) {
+      const repoFullName = openPrId.slice(0, bangIdx);
+      const num = Number(openPrId.slice(bangIdx + 1));
+      if (repoFullName.includes('/') && Number.isFinite(num) && num > 0) {
+        return `/${repoFullName}/pull/${num}`;
+      }
+    }
+  }
 
   // Issue Detail deep link takes precedence when an issue with a canonical #number is open
   if (openIssueId) {
@@ -351,6 +427,16 @@ export function buildAppUrl(params: {
     case 'settings':
       return nav.tab && nav.tab !== 'general' ? `/settings/${nav.tab}` : '/settings';
 
+    case 'pull_requests': {
+      const repo = nav.repo && nav.repo !== 'all' ? nav.repo : activeRepo;
+      const tab = nav.tab ?? prTab;
+      if (repo && repo !== 'all' && repo.includes('/')) {
+        return tab === 'open' ? `/${repo}/pulls` : `/${repo}/pulls/${tab}`;
+      }
+      const base = tab === 'open' ? '/pulls' : `/pulls/${tab}`;
+      return appendOrgQuery(base, activeOrg);
+    }
+
     case 'all_issues': {
       const repo = nav.repo && nav.repo !== 'all' ? nav.repo : activeRepo;
       if (repo && repo !== 'all' && repo.includes('/')) {
@@ -371,6 +457,14 @@ export function buildIssueShareUrl(issue: { repoFullName: string; number: number
     return `${origin}/${issue.repoFullName}/issues/${issue.number}`;
   }
   return `${origin}/${issue.repoFullName}/issues`;
+}
+
+export function buildPullRequestShareUrl(pr: { repoFullName: string; number: number }): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  if (pr.number > 0) {
+    return `${origin}/${pr.repoFullName}/pull/${pr.number}`;
+  }
+  return `${origin}/${pr.repoFullName}/pulls`;
 }
 
 export function buildProjectShareUrl(project: {

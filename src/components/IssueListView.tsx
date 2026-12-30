@@ -64,6 +64,7 @@ interface IssueListViewProps {
   projects?: GitHubProject[];
   projectItems?: GitHubProjectItem[];
   onOpenProject?: (projectId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   collaborators: GitHubUser[];
   filters: IssueFilterState;
   onChangeFilters: (next: IssueFilterState) => void;
@@ -112,6 +113,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
   projects = [],
   projectItems = [],
   onOpenProject,
+  onOpenPullRequest,
   collaborators,
   filters,
   onChangeFilters,
@@ -467,6 +469,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
           labelColorMap={labelColorMap}
           milestoneMap={milestoneMap}
           onOpenIssue={onOpenIssue}
+          onOpenPullRequest={onOpenPullRequest}
           onCreateInStatus={(state) => onCreateIssue(state)}
         />
       ) : (
@@ -549,6 +552,7 @@ export const IssueListView: React.FC<IssueListViewProps> = ({
                           milestoneMap={milestoneMap}
                           project={primaryProjectByIssueKey.get(row.issue.id)}
                           onOpenProject={onOpenProject}
+                          onOpenPullRequest={onOpenPullRequest}
                           priorityField={priorityFieldByOwner.get(ownerKey)}
                           isSubIssue={row.isSubIssue}
                           isLastSubIssue={row.isLastSubIssue}

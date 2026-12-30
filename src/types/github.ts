@@ -93,6 +93,78 @@ export interface LinkedPullRequest {
   authorAvatarUrl?: string;
 }
 
+export type PullRequestState = 'open' | 'closed' | 'merged';
+
+export interface GitHubPullRequest {
+  id: string; // `${repoFullName}!${number}`
+  githubId?: number;
+  nodeId?: string;
+  repoFullName: string;
+  number: number;
+  title: string;
+  body: string;
+  state: PullRequestState;
+  isDraft: boolean;
+  locked: boolean;
+  user: GitHubUser;
+  assignees: GitHubUser[];
+  requestedReviewers: GitHubUser[];
+  labels: string[];
+  milestoneNumber: number | null;
+  headRef: string;
+  headSha?: string;
+  baseRef: string;
+  baseSha?: string;
+  mergedAt: string | null;
+  mergedBy?: GitHubUser | null;
+  mergeableState?: string | null;
+  commentsCount: number;
+  reviewCommentsCount?: number;
+  commitsCount?: number;
+  additions?: number;
+  deletions?: number;
+  changedFiles?: number;
+  created_at: string;
+  updated_at: string;
+  closed_at: string | null;
+  html_url: string;
+  detailsLoadedAt?: string;
+  commentsLoadedAt?: string;
+  timelineLoadedAt?: string;
+  syncStatus: SyncStatus;
+}
+
+export interface GitHubPullReview {
+  id: string; // `${prKey}#rev-${githubId}`
+  githubId: number;
+  prKey: string;
+  repoFullName: string;
+  prNumber: number;
+  user: GitHubUser;
+  state: 'APPROVED' | 'CHANGES_REQUESTED' | 'COMMENTED' | 'DISMISSED' | 'PENDING' | string;
+  body: string;
+  submitted_at: string;
+  html_url: string;
+}
+
+export interface GitHubPullReviewComment {
+  id: string; // `${prKey}#rc-${githubId}`
+  githubId: number;
+  prKey: string;
+  repoFullName: string;
+  prNumber: number;
+  user: GitHubUser;
+  body: string;
+  path: string;
+  line?: number | null;
+  originalLine?: number | null;
+  diffHunk?: string;
+  inReplyToId?: number | null;
+  created_at: string;
+  updated_at: string;
+  html_url: string;
+}
+
 export type ReactionContent =
   | '+1'
   | '-1'
@@ -412,7 +484,10 @@ export interface HttpCacheRecord {
   key: string; // `${actorId}:${mapperVersion}:${canonicalUrl}`
   scope:
     | 'repo_issues'
+    | 'repo_pulls'
     | 'issue'
+    | 'pull_detail'
+    | 'pull_reviews'
     | 'issue_fields'
     | 'timeline'
     | 'comments'

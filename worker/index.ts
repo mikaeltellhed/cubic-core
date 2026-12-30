@@ -485,6 +485,7 @@ const RESERVED_ROUTE_SEGMENTS = new Set([
   'inbox',
   'my-issues',
   'issues',
+  'pulls',
   'projects',
   'milestones',
   'labels',
@@ -551,6 +552,9 @@ export function buildOpenGraphMeta(url: URL): OpenGraphMeta | null {
   if (first === 'my-issues') {
     return compact('My issues', 'View assigned and authored GitHub issues on Cubic.');
   }
+  if (first === 'pulls') {
+    return compact('Pull requests', 'Browse and discuss GitHub pull requests on Cubic.');
+  }
   if (first === 'milestones') {
     return compact('Milestones', 'Track GitHub repository milestones and release progress on Cubic.');
   }
@@ -571,6 +575,13 @@ export function buildOpenGraphMeta(url: URL): OpenGraphMeta | null {
         return compact(`Issue #${num} · ${repoFullName}`, `Open issue #${num} in ${repoFullName} on Cubic.`);
       }
       return compact(`Issues · ${repoFullName}`, `Browse issues in ${repoFullName} on Cubic.`);
+    }
+    if (third === 'pull' && fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
+      const num = Number(fourth);
+      return compact(`Pull request #${num} · ${repoFullName}`, `Open pull request #${num} in ${repoFullName} on Cubic.`);
+    }
+    if (third === 'pulls') {
+      return compact(`Pull requests · ${repoFullName}`, `Browse pull requests in ${repoFullName} on Cubic.`);
     }
     if (third === 'milestones') {
       if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {

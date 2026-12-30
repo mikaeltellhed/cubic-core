@@ -7,6 +7,9 @@ import type {
   GitHubIssueType,
   GitHubLabel,
   GitHubMilestone,
+  GitHubPullRequest,
+  GitHubPullReview,
+  GitHubPullReviewComment,
   GitHubTimelineEvent,
   GitHubUser,
   IssueFieldDataType,
@@ -413,12 +416,18 @@ export function mapRawIssue(raw: any, repoFullName: string, existing?: GitHubIss
   };
 }
 
-export function mapRawComment(raw: any, repoFullName: string, issueNumber: number): GitHubComment {
+export function mapRawComment(
+  raw: any,
+  repoFullName: string,
+  issueNumber: number,
+  entityKey?: string
+): GitHubComment {
+  const key = entityKey ?? `${repoFullName}#${issueNumber}`;
   return {
     id: `${repoFullName}#c-${raw.id}`,
     githubId: raw.id,
     repoFullName,
-    issueKey: `${repoFullName}#${issueNumber}`,
+    issueKey: key,
     issueNumber,
     user: mapUser(raw.user),
     body: raw.body ?? '',
@@ -427,6 +436,116 @@ export function mapRawComment(raw: any, repoFullName: string, issueNumber: numbe
     updated_at: raw.updated_at,
     html_url: raw.html_url ?? '',
     syncStatus: 'synced',
+  };
+}
+
+export function mapRawPullRequest(
+  raw: any,
+  repoFullName: string,
+  existing?: GitHubPullRequest
+): GitHubPullRequest {
+  const isMerged = Boolean(raw.merged || raw.merged_at);
+  const state: GitHubPullRequest['state'] = isMerged
+    ? 'merged'
+    : raw.state === 'closed'
+      ? 'closed'
+      : 'open';
+
+  return {
+    id: `${repoFullName}!${raw.number}`,
+    githubId: typeof raw.id === 'number' ? raw.id : existing?.githubId,
+    nodeId: typeof raw.node_id === 'string' ? raw.node_id : existing?.nodeId,
+    repoFullName,
+    number: Number(raw.number),
+    title: String(raw.title ?? ''),
+    body: typeof raw.body === 'string' ? raw.body : '',
+    state,
+    isDraft: state === 'open' ? Boolean(raw.draft) : false,
+    locked: Boolean(raw.locked),
+    user: mapUser(raw.user),
+    assignees: Array.isArray(raw.assignees) ? raw.assignees.map(mapUser) : [],
+    requestedReviewers: Array.isArray(raw.requested_reviewers)
+      ? raw.requested_reviewers.map(mapUser)
+      : existing?.requestedReviewers ?? [],
+    labels: Array.isArray(raw.labels)
+      ? raw.labels.map((l: any) => (typeof l === 'string' ? l : l.name))
+      : [],
+    milestoneNumber: raw.milestone ? Number(raw.milestone.number) : null,
+    headRef: String(raw.head?.ref ?? existing?.headRef ?? ''),
+    headSha: raw.head?.sha ? String(raw.head.sha) : existing?.headSha,
+    baseRef: String(raw.base?.ref ?? existing?.baseRef ?? ''),
+    baseSha: raw.base?.sha ? String(raw.base.sha) : existing?.baseSha,
+    mergedAt: raw.merged_at ?? existing?.mergedAt ?? null,
+    mergedBy: raw.merged_by ? mapUser(raw.merged_by) : existing?.mergedBy ?? null,
+    mergeableState:
+      typeof raw.mergeable_state === 'string'
+        ? raw.mergeable_state
+        : existing?.mergeableState ?? null,
+    commentsCount: typeof raw.comments === 'number' ? raw.comments : existing?.commentsCount ?? 0,
+    reviewCommentsCount:
+      typeof raw.review_comments === 'number'
+        ? raw.review_comments
+        : existing?.reviewCommentsCount,
+    commitsCount: typeof raw.commits === 'number' ? raw.commits : existing?.commitsCount,
+    additions: typeof raw.additions === 'number' ? raw.additions : existing?.additions,
+    deletions: typeof raw.deletions === 'number' ? raw.deletions : existing?.deletions,
+    changedFiles: typeof raw.changed_files === 'number' ? raw.changed_files : existing?.changedFiles,
+    created_at: String(raw.created_at ?? existing?.created_at ?? new Date().toISOString()),
+    updated_at: String(raw.updated_at ?? existing?.updated_at ?? new Date().toISOString()),
+    closed_at: raw.closed_at ?? null,
+    html_url: String(raw.html_url ?? `https://github.com/${repoFullName}/pull/${raw.number}`),
+    detailsLoadedAt:
+      typeof raw.changed_files === 'number' ? new Date().toISOString() : existing?.detailsLoadedAt,
+    commentsLoadedAt: existing?.commentsLoadedAt,
+    timelineLoadedAt: existing?.timelineLoadedAt,
+    syncStatus: 'synced',
+  };
+}
+
+export function mapRawPullReview(
+  raw: any,
+  repoFullName: string,
+  prNumber: number
+): GitHubPullReview | null {
+  if (!raw || !raw.id) return null;
+  const prKey = `${repoFullName}!${prNumber}`;
+  return {
+    id: `${prKey}#rev-${raw.id}`,
+    githubId: Number(raw.id),
+    prKey,
+    repoFullName,
+    prNumber,
+    user: mapUser(raw.user),
+    state: String(raw.state ?? 'COMMENTED'),
+    body: typeof raw.body === 'string' ? raw.body : '',
+    submitted_at: String(raw.submitted_at ?? raw.created_at ?? new Date().toISOString()),
+    html_url: String(raw.html_url ?? `https://github.com/${repoFullName}/pull/${prNumber}`),
+  };
+}
+
+export function mapRawPullReviewComment(
+  raw: any,
+  repoFullName: string,
+  prNumber: number
+): GitHubPullReviewComment | null {
+  if (!raw || !raw.id) return null;
+  const prKey = `${repoFullName}!${prNumber}`;
+  return {
+    id: `${prKey}#rc-${raw.id}`,
+    githubId: Number(raw.id),
+    prKey,
+    repoFullName,
+    prNumber,
+    user: mapUser(raw.user),
+    body: typeof raw.body === 'string' ? raw.body : '',
+    path: String(raw.path ?? ''),
+    line: typeof raw.line === 'number' ? raw.line : null,
+    originalLine: typeof raw.original_line === 'number' ? raw.original_line : null,
+    diffHunk: typeof raw.diff_hunk === 'string' ? raw.diff_hunk : undefined,
+    inReplyToId: typeof raw.in_reply_to_id === 'number' ? raw.in_reply_to_id : null,
+    created_at: String(raw.created_at ?? new Date().toISOString()),
+    updated_at: String(raw.updated_at ?? raw.created_at ?? new Date().toISOString()),
+    html_url: String(raw.html_url ?? `https://github.com/${repoFullName}/pull/${prNumber}`),
   };
 }
 
@@ -1641,6 +1760,118 @@ export const githubApi = {
         apiVersion: '2026-03-10',
         body: { issue_field_values: entries },
       }
+    );
+    return data ?? [];
+  },
+
+  /** Conditional ETag list of Pull Requests for a repository (state=all, sorted by updated desc) */
+  async listPullRequestsConditional(
+    owner: string,
+    repo: string,
+    token: string,
+    options: { etag?: string; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    pulls: Record<string, unknown>[];
+    notModified: boolean;
+    forbidden: boolean;
+    etag?: string;
+    startedAt: number;
+  }> {
+    const url = `${API_BASE}/repos/${owner}/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=50`;
+    try {
+      const res = await ghRequest<Record<string, unknown>[]>(url, token, {
+        etag: options.etag,
+        signal: options.signal,
+      });
+      if (res.notModified) {
+        return {
+          url,
+          pulls: [],
+          notModified: true,
+          forbidden: false,
+          etag: res.etag,
+          startedAt: res.startedAt,
+        };
+      }
+      return {
+        url,
+        pulls: res.data ?? [],
+        notModified: false,
+        forbidden: false,
+        etag: res.etag,
+        startedAt: res.startedAt,
+      };
+    } catch (err) {
+      if (err instanceof GitHubApiError && (err.status === 403 || err.status === 401)) {
+        return {
+          url,
+          pulls: [],
+          notModified: false,
+          forbidden: true,
+          startedAt: Date.now(),
+        };
+      }
+      throw err;
+    }
+  },
+
+  /** Conditional ETag fetch of a single Pull Request (includes additions/deletions/changed_files/commits) */
+  async getPullRequestConditional(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { etag?: string; signal?: AbortSignal } = {}
+  ): Promise<{
+    url: string;
+    pull: Record<string, unknown> | null;
+    notModified: boolean;
+    etag?: string;
+    startedAt: number;
+  }> {
+    const url = `${API_BASE}/repos/${owner}/${repo}/pulls/${number}`;
+    const res = await ghRequest<Record<string, unknown>>(url, token, {
+      etag: options.etag,
+      signal: options.signal,
+    });
+    return {
+      url,
+      pull: res.data,
+      notModified: res.notModified,
+      etag: res.etag,
+      startedAt: res.startedAt,
+    };
+  },
+
+  /** Fetch reviews (APPROVED, CHANGES_REQUESTED, COMMENTED) for a Pull Request */
+  async listPullReviews(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<Record<string, unknown>[]> {
+    const { data } = await ghRequest<Record<string, unknown>[]>(
+      `/repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`,
+      token,
+      { signal: options.signal }
+    );
+    return data ?? [];
+  },
+
+  /** Fetch inline diff review comments for a Pull Request */
+  async listPullReviewComments(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<Record<string, unknown>[]> {
+    const { data } = await ghRequest<Record<string, unknown>[]>(
+      `/repos/${owner}/${repo}/pulls/${number}/comments?per_page=100`,
+      token,
+      { signal: options.signal }
     );
     return data ?? [];
   },

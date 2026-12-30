@@ -8,6 +8,10 @@ import type {
   GitHubMilestone,
   GitHubProject,
   GitHubProjectItem,
+  GitHubPullRequest,
+  GitHubPullReview,
+  GitHubPullReviewComment,
+  GitHubTimelineEvent,
   GitHubUser,
   IssueFieldValueEntry,
   IssueNativeState,
@@ -30,6 +34,10 @@ import {
   mapRawIssue,
   mapRawLabel,
   mapRawMilestone,
+  mapRawPullRequest,
+  mapRawPullReview,
+  mapRawPullReviewComment,
+  mapRawTimelineEvent,
 } from './githubApi';
 import { githubGraphql, GitHubGraphqlError } from './githubGraphql';
 import { requestGovernor } from './sync/governor';
@@ -66,6 +74,7 @@ export interface SyncRuntimeState {
   projectsSyncing: boolean;
   projectsAccessError: 'insufficient_scopes' | 'unauthenticated' | 'error' | null;
   projectsErrorMessage: string | null;
+  pullsAccessError: 'forbidden' | null;
   mode: SyncMode;
   livePollingEnabled: boolean;
   isLeader: boolean;
@@ -88,6 +97,7 @@ class SyncEngine {
     projectsSyncing: false,
     projectsAccessError: null,
     projectsErrorMessage: null,
+    pullsAccessError: null,
     mode: 'active',
     livePollingEnabled: true,
     isLeader: false,
@@ -109,6 +119,9 @@ class SyncEngine {
   private ownerSchemaSyncedAt = new Map<string, number>();
   private repoLinkedPrsSyncedAt = new Map<string, number>();
   private repoLinkedPrsForbiddenUntil = new Map<string, number>();
+  private repoPullsInFlight = new Set<string>();
+  private prDetailInFlight = new Set<string>();
+  private repoPullsForbiddenUntil = new Map<string, number>();
   private issuePollInFlight = new Set<string>();
   private lastIssueProjectCheckAt = new Map<string, number>();
   private lastTimelinePageFull = new Map<string, boolean>();
@@ -298,8 +311,9 @@ class SyncEngine {
     requestGovernor.clearCooldown();
     this.repoLinkedPrsForbiddenUntil.clear();
     this.repoLinkedPrsSyncedAt.clear();
+    this.repoPullsForbiddenUntil.clear();
     this.ownerSchemaSyncedAt.clear();
-    this.emit({ pausedUntil: null });
+    this.emit({ pausedUntil: null, pullsAccessError: null });
     for (const key of this.jobNextDue.keys()) {
       if (
         key.startsWith('open_issue:') ||
@@ -414,6 +428,9 @@ class SyncEngine {
     this.ownerSchemaSyncedAt.clear();
     this.repoLinkedPrsSyncedAt.clear();
     this.repoLinkedPrsForbiddenUntil.clear();
+    this.repoPullsInFlight.clear();
+    this.prDetailInFlight.clear();
+    this.repoPullsForbiddenUntil.clear();
     this.issuePollInFlight.clear();
     this.lastIssueProjectCheckAt.clear();
     this.lastTimelinePageFull.clear();
@@ -2522,7 +2539,9 @@ class SyncEngine {
         const issueNumber = Number(mut.payload.issueNumber);
         if (issueNumber <= 0) throw new Error('Waiting for issue creation');
         const raw = await githubApi.createComment(owner, name, issueNumber, token, String(mut.payload.body));
-        const mapped = mapRawComment(raw, repo.fullName, issueNumber);
+        const entityKeyOverride =
+          typeof mut.payload.issueKey === 'string' ? mut.payload.issueKey : undefined;
+        const mapped = mapRawComment(raw, repo.fullName, issueNumber, entityKeyOverride);
         await db.transaction('rw', db.comments, async () => {
           await db.comments.delete(String(mut.payload.tempCommentId));
           await db.comments.put(mapped);
@@ -2817,6 +2836,9 @@ class SyncEngine {
         db.timeline,
         db.labels,
         db.milestones,
+        db.pullRequests,
+        db.pullReviews,
+        db.pullReviewComments,
         db.collaborators,
         db.mutations,
         db.httpCache,
@@ -2828,6 +2850,9 @@ class SyncEngine {
         await db.timeline.where('repoFullName').equals(fullName).delete();
         await db.labels.where('repoFullName').equals(fullName).delete();
         await db.milestones.where('repoFullName').equals(fullName).delete();
+        await db.pullRequests.where('repoFullName').equals(fullName).delete();
+        await db.pullReviews.where('repoFullName').equals(fullName).delete();
+        await db.pullReviewComments.where('repoFullName').equals(fullName).delete();
         await db.collaborators.where('repoFullName').equals(fullName).delete();
         await db.mutations.where('repoFullName').equals(fullName).delete();
         await db.httpCache.where('repoFullName').equals(fullName).delete();
@@ -3638,6 +3663,8 @@ class SyncEngine {
       );
       // Quietly batch-sync official linked PRs for recent repo issues (1 GraphQL point, 2m TTL; forced on manual refresh)
       void this.syncRepoLinkedPullRequests(fullName, manualRefresh);
+      // Quietly sync repository Pull Requests list (0-cost ETag 304)
+      void this.syncRepoPullRequests(fullName, { force: manualRefresh, background: options.background });
     } catch {
       // Non-fatal
     } finally {
@@ -3866,6 +3893,376 @@ class SyncEngine {
       }
     });
     return changed;
+  }
+
+  // ==================== PULL REQUESTS LOCAL-FIRST SYNC & COMMENTS ====================
+
+  async createPullRequestCommentLocal(prId: string, body: string): Promise<GitHubComment | null> {
+    const pr = await db.pullRequests.get(prId);
+    if (!pr) return null;
+    const actor = await this.getCurrentActor();
+    const now = new Date().toISOString();
+    const commentId = this.makeId(`${prId}#c-temp`);
+
+    const comment: GitHubComment = {
+      id: commentId,
+      repoFullName: pr.repoFullName,
+      issueKey: prId,
+      issueNumber: pr.number,
+      user: actor,
+      body,
+      reactions: emptyReactions(),
+      created_at: now,
+      updated_at: now,
+      html_url: pr.html_url,
+      syncStatus: 'pending',
+    };
+
+    await db.transaction('rw', [db.comments, db.pullRequests], async () => {
+      await db.comments.put(comment);
+      await db.pullRequests.update(prId, {
+        commentsCount: (pr.commentsCount ?? 0) + 1,
+        updated_at: now,
+      });
+    });
+
+    await this.enqueueMutation({
+      repoFullName: pr.repoFullName,
+      entityType: 'comment',
+      entityKey: commentId,
+      op: 'create_comment',
+      payload: { tempCommentId: commentId, issueKey: prId, issueNumber: pr.number, body },
+      description: `Comment on PR #${pr.number}`,
+    });
+    return comment;
+  }
+
+  /** Conditional 0-cost ETag sync of Pull Requests for a repository */
+  async syncRepoPullRequests(
+    repoFullName: string,
+    options: { force?: boolean; background?: boolean; signal?: AbortSignal } = {}
+  ): Promise<{ changed: boolean; forbidden: boolean }> {
+    const key = repoFullName.toLowerCase();
+    const now = Date.now();
+    if (!options.force && (this.repoPullsForbiddenUntil.get(key) ?? 0) > now) {
+      return { changed: false, forbidden: true };
+    }
+    if (this.repoPullsInFlight.has(repoFullName)) {
+      return { changed: false, forbidden: false };
+    }
+
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { changed: false, forbidden: false };
+    }
+    const repo = await db.repos.get(repoFullName);
+    if (!repo || repo.isDemo) return { changed: false, forbidden: false };
+    const token = await ensureFreshToken(settings.githubToken);
+
+    if (
+      options.background &&
+      !requestGovernor.canRunBackgroundPoll('core', Boolean(token), now, true)
+    ) {
+      return { changed: false, forbidden: false };
+    }
+
+    this.repoPullsInFlight.add(repoFullName);
+    try {
+      const actorId = settings.viewer?.id ?? null;
+      const pullsUrl = `https://api.github.com/repos/${repo.owner}/${repo.name}/pulls?state=all&sort=updated&direction=desc&per_page=50`;
+      const cacheKey = makeHttpCacheKey(actorId, pullsUrl);
+      const cached = options.force ? undefined : await db.httpCache.get(cacheKey);
+
+      const res = await githubApi.listPullRequestsConditional(repo.owner, repo.name, token, {
+        etag: cached?.etag,
+        signal: options.signal,
+      });
+
+      if (res.forbidden) {
+        this.repoPullsForbiddenUntil.set(key, Date.now() + 600_000);
+        this.emit({ pullsAccessError: 'forbidden' });
+        return { changed: false, forbidden: true };
+      }
+
+      if (this.state.pullsAccessError) {
+        this.emit({ pullsAccessError: null });
+      }
+
+      if (res.notModified) {
+        if (cached) await db.httpCache.update(cacheKey, { checkedAt: Date.now() });
+        return { changed: false, forbidden: false };
+      }
+
+      let changed = false;
+      await db.transaction('rw', [db.pullRequests, db.httpCache, db.settings], async () => {
+        const cur = await db.settings.get('singleton');
+        if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
+
+        const existingList = await db.pullRequests
+          .where('repoFullName')
+          .equals(repo.fullName)
+          .toArray();
+        const existingMap = new Map(existingList.map((p) => [p.id, p]));
+
+        const mappedList: GitHubPullRequest[] = [];
+        for (const raw of res.pulls) {
+          const id = `${repo.fullName}!${raw.number}`;
+          const prev = existingMap.get(id);
+          const mapped = mapRawPullRequest(raw, repo.fullName, prev);
+          if (
+            !prev ||
+            prev.title !== mapped.title ||
+            prev.state !== mapped.state ||
+            prev.isDraft !== mapped.isDraft ||
+            prev.updated_at !== mapped.updated_at ||
+            prev.body !== mapped.body
+          ) {
+            changed = true;
+          }
+          mappedList.push(mapped);
+        }
+
+        if (mappedList.length > 0) {
+          await db.pullRequests.bulkPut(mappedList);
+        }
+
+        await db.httpCache.put({
+          key: cacheKey,
+          scope: 'repo_pulls',
+          repoFullName: repo.fullName,
+          url: pullsUrl,
+          etag: res.etag,
+          checkedAt: Date.now(),
+          changedAt: changed ? Date.now() : cached?.changedAt,
+        });
+      });
+
+      return { changed, forbidden: false };
+    } catch {
+      return { changed: false, forbidden: false };
+    } finally {
+      this.repoPullsInFlight.delete(repoFullName);
+    }
+  }
+
+  async syncAllPullRequests(repoFullName: string | 'all' = 'all', force = false): Promise<void> {
+    if (repoFullName !== 'all') {
+      await this.syncRepoPullRequests(repoFullName, { force, background: false });
+      return;
+    }
+    const repos = await db.repos.filter((r) => !r.isDemo).toArray();
+    for (const r of repos) {
+      await this.syncRepoPullRequests(r.fullName, { force, background: false });
+    }
+  }
+
+  /** Fetch full PR details (diff stats, conversation comments, timeline, reviews & inline review comments) */
+  async syncPullRequestDetails(
+    prId: string,
+    options: { force?: boolean; signal?: AbortSignal } = {}
+  ): Promise<boolean> {
+    if (this.prDetailInFlight.has(prId)) return false;
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return false;
+    }
+
+    const bangIdx = prId.lastIndexOf('!');
+    if (bangIdx <= 0) return false;
+    const repoFullName = prId.slice(0, bangIdx);
+    const prNumber = Number(prId.slice(bangIdx + 1));
+    if (!repoFullName.includes('/') || !Number.isFinite(prNumber) || prNumber <= 0) return false;
+
+    const [owner, name] = repoFullName.split('/');
+    const token = await ensureFreshToken(settings.githubToken);
+
+    this.prDetailInFlight.add(prId);
+    try {
+      const actorId = settings.viewer?.id ?? null;
+      const existing = await db.pullRequests.get(prId);
+      const prUrl = `https://api.github.com/repos/${owner}/${name}/pulls/${prNumber}`;
+      const cacheKey = makeHttpCacheKey(actorId, prUrl);
+      const cached = options.force ? undefined : await db.httpCache.get(cacheKey);
+
+      const [prRes, rawComments, rawTimeline, rawReviews, rawReviewComments] = await Promise.all([
+        githubApi
+          .getPullRequestConditional(owner, name, prNumber, token, {
+            etag: cached?.etag,
+            signal: options.signal,
+          })
+          .catch(() => null),
+        githubApi.listComments(owner, name, prNumber, token).catch(() => null),
+        githubApi.listTimeline(owner, name, prNumber, token).catch(() => null),
+        githubApi.listPullReviews(owner, name, prNumber, token, { signal: options.signal }).catch(() => null),
+        githubApi
+          .listPullReviewComments(owner, name, prNumber, token, { signal: options.signal })
+          .catch(() => null),
+      ]);
+
+      const nowIso = new Date().toISOString();
+      await db.transaction(
+        'rw',
+        [
+          db.pullRequests,
+          db.comments,
+          db.timeline,
+          db.pullReviews,
+          db.pullReviewComments,
+          db.httpCache,
+          db.settings,
+        ],
+        async () => {
+          const cur = await db.settings.get('singleton');
+          if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
+
+          if (prRes && !prRes.notModified && prRes.pull) {
+            const mapped = mapRawPullRequest(prRes.pull, repoFullName, existing);
+            mapped.detailsLoadedAt = nowIso;
+            mapped.commentsLoadedAt = rawComments ? nowIso : mapped.commentsLoadedAt;
+            mapped.timelineLoadedAt = rawTimeline ? nowIso : mapped.timelineLoadedAt;
+            await db.pullRequests.put(mapped);
+            await db.httpCache.put({
+              key: cacheKey,
+              scope: 'pull_detail',
+              repoFullName,
+              url: prUrl,
+              etag: prRes.etag,
+              checkedAt: Date.now(),
+              changedAt: Date.now(),
+            });
+          } else if (existing && (rawComments || rawTimeline)) {
+            await db.pullRequests.update(prId, {
+              commentsLoadedAt: rawComments ? nowIso : existing.commentsLoadedAt,
+              timelineLoadedAt: rawTimeline ? nowIso : existing.timelineLoadedAt,
+            });
+          }
+
+          if (rawComments) {
+            const mappedComments = rawComments.map((c) =>
+              mapRawComment(c, repoFullName, prNumber, prId)
+            );
+            const existingComments = await db.comments.where('issueKey').equals(prId).toArray();
+            const pendingIds = new Set(
+              existingComments.filter((c) => c.syncStatus === 'pending').map((c) => c.id)
+            );
+            const freshIds = new Set(mappedComments.map((c) => c.id));
+            for (const old of existingComments) {
+              if (!freshIds.has(old.id) && !pendingIds.has(old.id)) {
+                await db.comments.delete(old.id);
+              }
+            }
+            const toPut = mappedComments.filter((c) => !pendingIds.has(c.id));
+            if (toPut.length > 0) await db.comments.bulkPut(toPut);
+          }
+
+          if (rawTimeline) {
+            const mappedEvents = rawTimeline
+              .map((ev, idx) => mapRawTimelineEvent(ev, repoFullName, prId, idx))
+              .filter((e): e is GitHubTimelineEvent => e !== null);
+            const existingEvents = await db.timeline.where('issueKey').equals(prId).toArray();
+            const freshEvIds = new Set(mappedEvents.map((e) => e.id));
+            for (const old of existingEvents) {
+              if (!freshEvIds.has(old.id) && !old.local) {
+                await db.timeline.delete(old.id);
+              }
+            }
+            if (mappedEvents.length > 0) await db.timeline.bulkPut(mappedEvents);
+          }
+
+          if (rawReviews) {
+            const mappedReviews = rawReviews
+              .map((r) => mapRawPullReview(r, repoFullName, prNumber))
+              .filter((r): r is GitHubPullReview => r !== null);
+            await db.pullReviews.where('prKey').equals(prId).delete();
+            if (mappedReviews.length > 0) await db.pullReviews.bulkPut(mappedReviews);
+          }
+
+          if (rawReviewComments) {
+            const mappedRc = rawReviewComments
+              .map((rc) => mapRawPullReviewComment(rc, repoFullName, prNumber))
+              .filter((rc): rc is GitHubPullReviewComment => rc !== null);
+            await db.pullReviewComments.where('prKey').equals(prId).delete();
+            if (mappedRc.length > 0) await db.pullReviewComments.bulkPut(mappedRc);
+          }
+        }
+      );
+
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.prDetailInFlight.delete(prId);
+    }
+  }
+
+  /** Hydrate a Pull Request deep link (/:owner/:repo/pull/:number) if not yet in IndexedDB */
+  async resolveDeepLinkPullRequest(prId: string): Promise<{
+    status: 'found' | 'auth_required' | 'not_found' | 'error';
+    canonicalPrId?: string;
+    message?: string;
+  }> {
+    const bangIdx = prId.lastIndexOf('!');
+    if (bangIdx <= 0) return { status: 'not_found', message: 'Invalid pull request link.' };
+    const repoFullName = prId.slice(0, bangIdx);
+    const prNumber = Number(prId.slice(bangIdx + 1));
+    const [owner, repo] = repoFullName.split('/');
+    if (!owner || !repo || !Number.isFinite(prNumber) || prNumber <= 0) {
+      return { status: 'not_found', message: 'Invalid pull request link.' };
+    }
+
+    const lowerRepo = repoFullName.toLowerCase();
+    const matchedRepo = (await db.repos.toArray()).find((r) => r.fullName.toLowerCase() === lowerRepo);
+    if (matchedRepo) {
+      const existing = await db.pullRequests.get(`${matchedRepo.fullName}!${prNumber}`);
+      if (existing) {
+        void this.syncPullRequestDetails(existing.id);
+        return { status: 'found', canonicalPrId: existing.id };
+      }
+    }
+
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { status: 'error', message: 'You are offline and this pull request is not cached locally yet.' };
+    }
+
+    const token = await ensureFreshToken(settings.githubToken);
+    try {
+      let canonicalRepo = matchedRepo?.fullName ?? repoFullName;
+      if (!matchedRepo) {
+        const repoRecord = await githubApi.getRepo(owner, repo, token);
+        canonicalRepo = repoRecord.fullName;
+        await db.repos.put(repoRecord);
+        void this.syncRepo(repoRecord.fullName, { full: true });
+      }
+      const [canonOwner, canonRepo] = canonicalRepo.split('/');
+      const res = await githubApi.getPullRequestConditional(canonOwner, canonRepo, prNumber, token);
+      if (!res.pull) {
+        return { status: 'not_found', message: `Pull request ${repoFullName}#${prNumber} was not found.` };
+      }
+      const mapped = mapRawPullRequest(res.pull, canonicalRepo);
+      await db.pullRequests.put(mapped);
+      void this.syncPullRequestDetails(mapped.id, { force: true });
+      return { status: 'found', canonicalPrId: mapped.id };
+    } catch (err) {
+      if (err instanceof GitHubApiError) {
+        if (!token && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          return { status: 'auth_required', message: `Sign in with GitHub to view PR ${repoFullName}#${prNumber}.` };
+        }
+        if (err.status === 403) {
+          return {
+            status: 'error',
+            message: 'Grant Pull requests (Read-only) access on GitHub to view pull requests in Cubic.',
+          };
+        }
+        if (err.status === 404) {
+          return { status: 'not_found', message: `Could not find PR ${repoFullName}#${prNumber}.` };
+        }
+      }
+      return {
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Failed to load pull request from GitHub.',
+      };
+    }
   }
 
   /** Trigger a conditional 0-cost ETag metadata refresh (milestones + labels) for one or all repos */

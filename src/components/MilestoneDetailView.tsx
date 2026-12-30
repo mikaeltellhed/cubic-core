@@ -71,6 +71,7 @@ interface MilestoneDetailViewProps {
   onBack: () => void;
   onOpenIssue: (issueId: string) => void;
   onOpenProject?: (projectId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   onCreateIssueInMilestone: (opts: {
     repoFullName: string;
     milestoneNumber: number;
@@ -102,6 +103,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
   onBack,
   onOpenIssue,
   onOpenProject,
+  onOpenPullRequest,
   onCreateIssueInMilestone,
   syncRuntime,
   livePollingEnabled = true,
@@ -1142,6 +1144,7 @@ export const MilestoneDetailView: React.FC<MilestoneDetailViewProps> = ({
                                 milestoneMap={milestoneMap}
                                 project={primaryProjectByIssueKey.get(row.issue.id)}
                                 onOpenProject={onOpenProject}
+                                onOpenPullRequest={onOpenPullRequest}
                                 priorityField={ownerPriorityField}
                                 selected={false}
                                 focused={false}

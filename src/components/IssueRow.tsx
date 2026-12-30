@@ -53,6 +53,7 @@ interface IssueRowProps {
   milestoneMap: Map<string, GitHubMilestone>;
   project?: GitHubProject;
   onOpenProject?: (projectId: string) => void;
+  onOpenPullRequest?: (prId: string) => void;
   projectStatusControl?: ProjectStatusControl;
   priorityField?: GitHubIssueFieldDef;
   isSubIssue?: boolean;
@@ -78,6 +79,7 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
     milestoneMap,
     project,
     onOpenProject,
+    onOpenPullRequest,
     projectStatusControl,
     priorityField,
     isSubIssue = false,
@@ -339,9 +341,27 @@ export const IssueRow: React.FC<IssueRowProps> = React.memo(
                         : pr.isDraft
                           ? 'Draft'
                           : 'Open';
+                  const prId = `${pr.repoFullName ?? issue.repoFullName}!${pr.number}`;
+                  if (onOpenPullRequest) {
+                    return (
+                      <button
+                        key={prId}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenPullRequest(prId);
+                        }}
+                        title={`${statusLabel} PR #${pr.number}: ${pr.title}`}
+                        className="inline-flex items-center gap-1 h-[23px] px-2 rounded-full bg-[var(--bg-canvas)] border border-[var(--border-default)] hover:border-[var(--border-strong)] text-[11.5px] font-mono-tabular text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        <PullRequestIcon state={pr.state} isDraft={pr.isDraft} size={12} />
+                        <span>#{pr.number}</span>
+                      </button>
+                    );
+                  }
                   return (
                     <a
-                      key={`${pr.repoFullName ?? issue.repoFullName}#${pr.number}`}
+                      key={prId}
                       href={pr.url}
                       target="_blank"
                       rel="noopener noreferrer"
