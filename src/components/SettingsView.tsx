@@ -790,33 +790,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       const chosenList = discoveredDataRepos
                         .filter((r) => selectedDataRepos[r.full_name])
                         .map((r) => r.full_name);
+                      const allVisibleSelected =
+                        visible.length > 0 && visible.every((r) => Boolean(selectedDataRepos[r.full_name]));
 
                       return (
                         <div className="rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-canvas)] overflow-hidden">
                           <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
                             <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
                               Token has access to {discoveredDataRepos.length}{' '}
-                              {discoveredDataRepos.length === 1 ? 'repository' : 'repositories'} — select which to bind:
+                              {discoveredDataRepos.length === 1 ? 'repository' : 'repositories'} — select which to bind
+                              {chosenList.length > 0 ? ` (${chosenList.length} selected)` : ''}:
                             </span>
-                            <div className="flex items-center gap-2 text-[11px]">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const all: Record<string, boolean> = {};
-                                  for (const r of visible) all[r.full_name] = true;
-                                  setSelectedDataRepos((prev) => ({ ...prev, ...all }));
-                                }}
-                                className="text-[var(--accent-fg)] hover:underline cursor-pointer"
-                              >
-                                Select all
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSelectedDataRepos({})}
-                                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                              >
-                                Clear
-                              </button>
+                            <div className="flex items-center gap-1.5 text-[11px] shrink-0">
+                              {!allVisibleSelected && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const all: Record<string, boolean> = {};
+                                    for (const r of visible) all[r.full_name] = true;
+                                    setSelectedDataRepos((prev) => ({ ...prev, ...all }));
+                                  }}
+                                  className="px-2 py-0.5 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--accent-fg)] font-medium cursor-pointer"
+                                >
+                                  Select all
+                                </button>
+                              )}
+                              {chosenList.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedDataRepos({})}
+                                  className="px-2 py-0.5 rounded border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium cursor-pointer"
+                                >
+                                  Deselect all
+                                </button>
+                              )}
                             </div>
                           </div>
 
