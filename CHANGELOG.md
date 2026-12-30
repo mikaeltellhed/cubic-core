@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Cubic Reports & Dashboards (100% Browser-Executed BI on GitHub Discussions)**:
+  - Turns GitHub Discussions into live, browser-executed analytical dashboards backed by a self-hosted **SQLite-WASM (`sql.js`) Web Worker** (with `PRAGMA query_only = ON`, single-statement read-only enforcement, 10s watchdog + `AbortSignal` recovery, and 10,000-row cap) and **Observable Plot** SVGs.
+  - Supports external `.json`, `.jsonl`/`.ndjson`, and `.csv` data files or folders via YAML frontmatter `sources:` (including optional `columns:` schemas for empty `[]` files and multi-line bracketed lists), immutable SHA-addressed blob caching (50 MB LRU cap), offline listing fallback, plus built-in `cubic_issues` and `cubic_pull_requests` tables.
+  - **Frameless Editorial Design & Layouts**: Frameless KPI strips (`frameless` default, `minimal`, `cards`), 6 Observable Plot chart types (`line`, `area` with vertical gradient fills, `bar`, `bar_horizontal`, `stacked_bar`, `scatter`) with per-series `colors:`, `curve: monotone | straight | step`, `dateGaps: true`, `referenceLines`, `referenceBands`, `yPrecision`, whole-number integer ticks, and constant-value domain padding.
+  - **Grouped Analytical Data Grids**: Searchable, sortable, paginated tables and grouped scorecards (`groupBy`) with inline hover sparklines (`sparklineLabelsColumn`, configurable `nullLabel`), `subtextColumn` (including under badges), `tagColumn`, `toneColumn`, `linkColumn` (with external-host confirmation), `width`, `nowrap`, and all-or-nothing status badging.
+  - **Document & Dashboard Ergonomics**: `layout: report | dashboard` frontmatter with automatic scroll-spied **"On this page"** outline, consecutive `width: half` 2-column rows, per-visual `</>` SQL inspector drawers, top-bar SQLite engine popover, collapsible right-hand Comments sidebar, and optimistic concurrency checks on inline edits.
+  - **Least-Privilege Data Repo Access**: Multi-repo Fine-Grained PAT auto-discovery in **Settings → GitHub** (with **Select all** / **Deselect all**), cross-org approval prompts, and zero-click same-org auto-approval for private repos (including self-hosted GitHub Apps granted `Contents: Read-only`) and bound tokens.
+  - **Report Validation CLI (`pnpm report:check`)**: Zero-server Node CLI that parses report Markdown, loads local JSON/JSONL/CSV files or folders, executes all SQLite queries in `sql.js`, and verifies every KPI/chart/table column binding (`--json` supported for CI).
+  - **Docs & Recipes (`docs.cubicissues.dev/reports`)**: Complete Component Catalog with 2x Retina screenshots, SQLite reserved keyword guide, outlier-resistant **Median vs. Previous N Nights** recipe, `.cubic/reports/*.md` → Discussions GitHub Action workflow, and self-hosted optional `Contents: Read-only` setup.
+- **Native Pull Requests Workspace**:
+  - Dedicated **Pull Requests** view per repository and workspace-wide with Open/Merged/Closed tabs, filter menu & segmented chips (author, assignee, reviewer, labels, draft/review status), and sorting.
+  - Full Pull Request detail view with activity history, reviews, comments, linked issues, shareable deep links (`/:owner/:repo/pull/:number`), and URL-aware Open Graph previews.
+
+### Changed & Fixed
+- **UI Performance & Smart Windowed Caching**: Eliminated list hover lag, virtualized long issue/PR lists (`@tanstack/react-virtual`), code-split heavy views and chart/SQLite vendors, and added smart windowed sync with bounded LRU cache pruning.
+- **Cloudflare Worker Asset Fallback**: Missing hashed `/assets/*` files now return non-cached `404 text/plain` instead of SPA HTML fallback to prevent stale-tab MIME errors across deployments.
+- **Reports Fixes**: Fixed bar chart ISO date band scaling (#7), multi-line Prettier-formatted YAML lists (#8), and degenerate single-value chart axis labels (#9).
+
 ## [0.2.0] - 2026-12-29
 
 ### Added
@@ -34,6 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Security Hardening**: Strict Content Security Policy (`public/_headers`), HTML escaping & DOM sanitization on untrusted Markdown, account-bound outbox mutations, full local cache wipe + cross-tab sync on logout, and automated regression tests (`worker/index.test.ts`, `src/services/security.test.ts`, `src/services/syncEngine.test.ts`).
 - **Open-Source Community Setup**: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, Issue & PR templates, Dependabot, and GitHub Actions CI.
 
-[Unreleased]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mikaeltellhed/cubic-issues/releases/tag/v0.1.0

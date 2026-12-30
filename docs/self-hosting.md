@@ -39,13 +39,13 @@ Cloudflare Workers Builds tracks Git **branches** rather than Git tags directly.
 Keep your fork completely unmodified so every upgrade is a clean fast-forward:
 
 1. Fork [`mikaeltellhed/cubic-issues`](https://github.com/mikaeltellhed/cubic-issues).
-2. Create a `release` branch pointing at a specific release tag (e.g. `v0.2.0`):
+2. Create a `release` branch pointing at a specific release tag (e.g. `v0.3.0`):
    ```bash
    git clone https://github.com/<your-org>/cubic-issues.git
    cd cubic-issues
    git remote add upstream https://github.com/mikaeltellhed/cubic-issues.git
    git fetch upstream --tags
-   git checkout -b release v0.2.0
+   git checkout -b release v0.3.0
    git push -u origin release
    ```
 3. In **Cloudflare Dashboard → Workers & Pages → Create → Import a repository**, select your fork:
@@ -56,11 +56,11 @@ Keep your fork completely unmodified so every upgrade is a clean fast-forward:
    - `GITHUB_CLIENT_ID` = `<your-github-app-client-id>`
    - `VITE_GITHUB_APP_SLUG` = `<your-github-app-slug>` *(ensures "Add organization on GitHub" links open your own app)*
 
-**Upgrading later to a new release (e.g. `v0.3.0`):**
+**Upgrading later to a new release (e.g. `v0.4.0`):**
 ```bash
 git fetch upstream --tags
 git checkout release
-git merge --ff-only v0.3.0
+git merge --ff-only v0.4.0
 git push origin release
 ```
 Cloudflare immediately builds and deploys that exact release with zero merge conflicts.
@@ -68,7 +68,7 @@ Cloudflare immediately builds and deploys that exact release with zero merge con
 ### Option B — Deploy Directly from an Upstream Release Tag via CLI *(No Fork Needed)*
 
 ```bash
-git clone --depth 1 --branch v0.2.0 https://github.com/mikaeltellhed/cubic-issues.git
+git clone --depth 1 --branch v0.3.0 https://github.com/mikaeltellhed/cubic-issues.git
 cd cubic-issues
 pnpm install
 VITE_GITHUB_APP_SLUG=<your-github-app-slug> pnpm build
@@ -87,7 +87,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Upstream release tag (e.g. v0.2.0)'
+        description: 'Upstream release tag (e.g. v0.3.0)'
         required: true
         type: string
 
