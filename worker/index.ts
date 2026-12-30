@@ -873,11 +873,48 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
     return jsonResponse({ error: 'Not found' }, 404);
   }
 
+  // Never serve SPA HTML fallback for hashed/static bundle requests under /assets/*
+  // (returning text/html with immutable caching causes MIME errors across deployments)
+  if (url.pathname.startsWith('/assets/')) {
+    return new Response('Not found', {
+      status: 404,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
   // 7. Serve SPA static assets with URL-aware Open Graph metadata for deep links
   if (env.ASSETS) {
-    const assetRes = await env.ASSETS.fetch(request);
+    let assetRes = await env.ASSETS.fetch(request);
+
+    // With not_found_handling: "none", resolve SPA navigation routes to the root HTML shell
+    const isRootStaticFile =
+      /^\/[^/]+\.(?:ico|png|svg|jpg|jpeg|webp|gif|txt|xml|json|webmanifest|js|css|map|woff2?)$/i.test(
+        url.pathname
+      );
+
+    if (
+      assetRes.status === 404 &&
+      (request.method === 'GET' || request.method === 'HEAD') &&
+      !isRootStaticFile
+    ) {
+      const shellHeaders = new Headers(request.headers);
+      shellHeaders.delete('If-None-Match');
+      shellHeaders.delete('If-Modified-Since');
+      assetRes = await env.ASSETS.fetch(
+        new Request(new URL('/', url.origin), {
+          method: request.method,
+          headers: shellHeaders,
+        })
+      );
+    }
+
     const contentType = assetRes.headers.get('Content-Type') ?? '';
     if (
+      assetRes.ok &&
       (request.method === 'GET' || request.method === 'HEAD') &&
       contentType.includes('text/html')
     ) {
@@ -885,6 +922,8 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
       if (ogMeta) {
         const headers = new Headers(assetRes.headers);
         headers.delete('Content-Length');
+        headers.delete('ETag');
+        headers.set('Cache-Control', 'public, max-age=0, must-revalidate');
         if (request.method === 'HEAD') {
           return new Response(null, { status: assetRes.status, headers });
         }

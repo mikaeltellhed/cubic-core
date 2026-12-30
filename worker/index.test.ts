@@ -413,4 +413,45 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
     expect(escaped).toContain('content="Test &quot;quoted&quot; &lt;tag&gt;"');
     expect(escaped).toContain('content="Desc &amp; &lt;more&gt;"');
   });
+
+  it('returns non-cached 404 for missing /assets/* files instead of SPA HTML fallback', async () => {
+    const mockAssets = {
+      fetch: vi.fn(async (req: Request | string) => {
+        const target = new URL(typeof req === 'string' ? req : req.url);
+        if (target.pathname === '/') {
+          return new Response(SAMPLE_HTML, {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+        return new Response('Not Found', { status: 404 });
+      }),
+    };
+
+    // Missing JS/CSS bundle must return 404 text/plain with Cache-Control: no-store
+    const missingJs = await handleRequest(
+      new Request('https://cubicissues.dev/assets/vendor-icons-OLDHASH.js'),
+      { ...TEST_ENV, ASSETS: mockAssets }
+    );
+    expect(missingJs.status).toBe(404);
+    expect(missingJs.headers.get('Content-Type')).toContain('text/plain');
+    expect(missingJs.headers.get('Cache-Control')).toBe('no-store');
+
+    const missingCss = await handleRequest(
+      new Request('https://cubicissues.dev/assets/index-OLDHASH.css'),
+      { ...TEST_ENV, ASSETS: mockAssets }
+    );
+    expect(missingCss.status).toBe(404);
+    expect(missingCss.headers.get('Cache-Control')).toBe('no-store');
+
+    // SPA deep link falls back to root HTML shell via '/' and rewrites OG metadata
+    const spaRes = await handleRequest(
+      new Request('https://cubicissues.dev/acme/app/pull/53'),
+      { ...TEST_ENV, ASSETS: mockAssets }
+    );
+    expect(spaRes.status).toBe(200);
+    expect(spaRes.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
+    const html = await spaRes.text();
+    expect(html).toContain('Pull request #53 · acme/app');
+  });
 });
