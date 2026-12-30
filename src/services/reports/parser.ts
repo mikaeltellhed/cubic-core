@@ -1,4 +1,15 @@
+import { slugifyHeading } from '../../utils/markdown';
+
 export type ReportSourceFormat = 'json' | 'jsonl' | 'ndjson' | 'csv';
+
+export type ReportLayoutMode = 'report' | 'dashboard';
+export type ReportBlockWidth = 'full' | 'half';
+
+export interface ReportHeading {
+  id: string;
+  text: string;
+  level: 2 | 3;
+}
 
 export interface ReportSourceSpec {
   /** SQLite table name (must be a valid SQL identifier) */
@@ -29,7 +40,7 @@ export type ReportValueFormat =
   | 'duration_s'
   | 'bytes';
 
-export type ReportKpiVariant = 'cards' | 'minimal';
+export type ReportKpiVariant = 'frameless' | 'cards' | 'minimal';
 
 export interface ReportKpiItem {
   query: string;
@@ -69,6 +80,8 @@ export interface ReportChartConfig {
   yDomain?: [number, number];
   height?: number;
   grid?: boolean;
+  width?: ReportBlockWidth;
+  framed?: boolean;
 }
 
 export interface ReportTableColumnConfig {
@@ -97,6 +110,8 @@ export interface ReportTableConfig {
   pageSize?: number;
   sortBy?: string;
   sortDir?: 'asc' | 'desc';
+  width?: ReportBlockWidth;
+  framed?: boolean;
 }
 
 export type ReportBlock =
@@ -116,6 +131,8 @@ export interface ParsedReport {
   isCubicReport: boolean;
   title?: string;
   description?: string;
+  layout: ReportLayoutMode;
+  headings: ReportHeading[];
   sources: ReportSourceSpec[];
   blocks: ReportBlock[];
   sqlQueries: { name: string; sql: string }[];
@@ -133,6 +150,7 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
   const sources: ReportSourceSpec[] = [];
   let title: string | undefined;
   let description: string | undefined;
+  let layout: ReportLayoutMode = 'report';
   let body = rawMarkdown ?? '';
 
   // 1. Extract optional YAML frontmatter at top of document
@@ -145,6 +163,10 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
         const obj = fm as Record<string, unknown>;
         if (typeof obj.title === 'string') title = obj.title;
         if (typeof obj.description === 'string') description = obj.description;
+        if (typeof obj.layout === 'string') {
+          const l = obj.layout.trim().toLowerCase();
+          if (l === 'dashboard' || l === 'report') layout = l;
+        }
         if (obj.sources && typeof obj.sources === 'object' && !Array.isArray(obj.sources)) {
           for (const [tableName, rawSpec] of Object.entries(obj.sources as Record<string, unknown>)) {
             if (!VALID_IDENT.test(tableName)) {
@@ -313,10 +335,58 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
   const hasInteractiveBlocks = blocks.some((b) => b.kind !== 'markdown');
   const isCubicReport = sources.length > 0 || hasInteractiveBlocks;
 
+  // Extract H2/H3 section headings across all markdown prose blocks (skipping fenced code blocks)
+  const headings: ReportHeading[] = [];
+  const slugCounts = new Map<string, number>();
+  for (const b of blocks) {
+    if (b.kind !== 'markdown') continue;
+    const mdLines = b.content.split(/\r?\n/);
+    let inFenceChar: string | null = null;
+    let inFenceLen = 0;
+    for (const rawLine of mdLines) {
+      const trimmed = rawLine.trim();
+      if (!inFenceChar) {
+        const fm = rawLine.match(/^\s*(`{3,}|~{3,})/);
+        if (fm) {
+          inFenceChar = fm[1][0];
+          inFenceLen = fm[1].length;
+          continue;
+        }
+      } else {
+        const closeRe = new RegExp(`^\\s*${inFenceChar === '`' ? '`' : '~'}{${inFenceLen},}\\s*$`);
+        if (closeRe.test(rawLine)) {
+          inFenceChar = null;
+          inFenceLen = 0;
+        }
+        continue;
+      }
+      const hm = trimmed.match(/^(#{2,3})\s+(.+?)\s*#*$/);
+      if (hm) {
+        const level = hm[1].length as 2 | 3;
+        const cleanText = hm[2]
+          .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+          .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+          .replace(/[`*_~]/g, '')
+          .trim();
+        if (!cleanText) continue;
+        const base = slugifyHeading(cleanText);
+        const count = (slugCounts.get(base) ?? 0) + 1;
+        slugCounts.set(base, count);
+        headings.push({
+          id: count === 1 ? base : `${base}-${count}`,
+          text: cleanText,
+          level,
+        });
+      }
+    }
+  }
+
   return {
     isCubicReport,
     title,
     description,
+    layout,
+    headings,
     sources,
     blocks,
     sqlQueries,
@@ -338,18 +408,18 @@ function normalizeKpiBlock(raw: unknown): {
   variant: ReportKpiVariant;
 } {
   let list: unknown[];
-  let variant: ReportKpiVariant = 'cards';
+  let variant: ReportKpiVariant = 'frameless';
   if (Array.isArray(raw)) {
     list = raw;
   } else if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).items)) {
     const obj = raw as Record<string, unknown>;
     list = obj.items as unknown[];
-    if (obj.variant === 'minimal' || obj.variant === 'cards') {
+    if (obj.variant === 'minimal' || obj.variant === 'cards' || obj.variant === 'frameless') {
       variant = obj.variant;
     }
   } else if (raw && typeof raw === 'object') {
     const obj = raw as Record<string, unknown>;
-    if (obj.variant === 'minimal' || obj.variant === 'cards') {
+    if (obj.variant === 'minimal' || obj.variant === 'cards' || obj.variant === 'frameless') {
       variant = obj.variant;
     }
     list = [raw];
@@ -439,6 +509,8 @@ function normalizeChartConfig(raw: unknown): ReportChartConfig {
         ? Math.max(140, Math.min(720, Math.round(o.height)))
         : undefined,
     grid: o.grid !== false,
+    width: normalizeBlockWidth(o.width ?? o.span),
+    framed: o.framed === true,
   };
 }
 
@@ -517,7 +589,17 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
         : 25,
     sortBy: typeof o.sortBy === 'string' ? o.sortBy.trim() : undefined,
     sortDir: o.sortDir === 'asc' || o.sortDir === 'desc' ? o.sortDir : undefined,
+    width: normalizeBlockWidth(o.width ?? o.span),
+    framed: o.framed === true,
   };
+}
+
+function normalizeBlockWidth(raw: unknown): ReportBlockWidth | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const w = raw.trim().toLowerCase();
+  if (w === 'half' || w === '1/2' || w === '50%') return 'half';
+  if (w === 'full' || w === '100%') return 'full';
+  return undefined;
 }
 
 function clampPrecisionOpt(raw: unknown): number | undefined {

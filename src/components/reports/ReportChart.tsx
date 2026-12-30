@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Code2 } from 'lucide-react';
 import type { Markish } from '@observablehq/plot';
 import type { ReportChartConfig } from '../../services/reports/parser';
@@ -8,6 +8,7 @@ interface ReportChartProps {
   config: ReportChartConfig;
   result?: SqlQueryResult;
   sqlText?: string;
+  compactMargin?: boolean;
 }
 
 const SERIES_PALETTE = [
@@ -48,7 +49,15 @@ function toFiniteNumberOrNull(raw: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlText }) => {
+export const ReportChart: React.FC<ReportChartProps> = ({
+  config,
+  result,
+  sqlText,
+  compactMargin = false,
+}) => {
+  const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const areaGradId = `cubic-area-grad-${reactId}`;
+
   // Callback ref state ensures ResizeObserver attaches even when the chart container mounts asynchronously
   const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(640);
@@ -62,7 +71,6 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
     return result.rows.map((row) => {
       const copy: Record<string, unknown> = { ...row };
       if (isHorizontal) {
-        // Horizontal bar: x is numeric value, y is category label
         copy[config.x] = toFiniteNumberOrNull(row[config.x]);
       } else {
         copy[config.x] = maybeParseDate(row[config.x]);
@@ -113,8 +121,14 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
         if (cancelled || !hostEl) return;
 
         const styles = getComputedStyle(document.documentElement);
-        const textSecondary = styles.getPropertyValue('--text-secondary').trim() || '#8b8f9a';
-        const borderDefault = styles.getPropertyValue('--border-default').trim() || 'rgba(128,128,128,0.2)';
+        const textMuted =
+          styles.getPropertyValue('--text-muted').trim() ||
+          styles.getPropertyValue('--text-secondary').trim() ||
+          '#8b8f9a';
+        const borderSubtle =
+          styles.getPropertyValue('--border-subtle').trim() || 'rgba(128,128,128,0.14)';
+        const borderDefault =
+          styles.getPropertyValue('--border-default').trim() || 'rgba(128,128,128,0.22)';
         const accent = config.color || styles.getPropertyValue('--accent').trim() || '#5e6ad2';
         const bgElevated = styles.getPropertyValue('--bg-elevated').trim() || '#1b1c21';
         const textPrimary = styles.getPropertyValue('--text-primary').trim() || '#f2f3f5';
@@ -140,7 +154,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
               x: config.x,
               y: config.y,
               fill: seriesField ? seriesField : accent,
-              r: preparedRows.length > 40 ? 2 : 3,
+              r: preparedRows.length > 40 ? 2 : 2.8,
             }),
             Plot.tip(
               preparedRows,
@@ -164,8 +178,8 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
             Plot.areaY(preparedRows, {
               x: config.x,
               y: config.y,
-              fill: seriesField ? seriesField : accent,
-              fillOpacity: 0.18,
+              fill: seriesField ? seriesField : `url(#${areaGradId})`,
+              fillOpacity: seriesField ? 0.2 : 1,
               curve: 'monotone-x',
             }),
             // Match Plot.areaY's automatic vertical stacking when multiple series are present
@@ -192,7 +206,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
               rx: 3,
               tip: { fill: bgElevated, stroke: borderDefault },
             }),
-            Plot.ruleY([0], { stroke: borderDefault })
+            Plot.ruleY([0], { stroke: borderSubtle })
           );
         } else if (isHorizontal) {
           marks.push(
@@ -203,7 +217,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
               rx: 3,
               tip: { fill: bgElevated, stroke: borderDefault },
             }),
-            Plot.ruleX([0], { stroke: borderDefault })
+            Plot.ruleX([0], { stroke: borderSubtle })
           );
         } else if (config.type === 'scatter') {
           marks.push(
@@ -219,21 +233,23 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
         }
 
         const plotEl = Plot.plot({
-          width: Math.max(260, containerWidth),
-          height: config.height ?? 260,
-          marginLeft: isHorizontal ? 120 : 54,
-          marginRight: 18,
-          marginTop: 18,
-          marginBottom: 38,
+          width: Math.max(240, containerWidth),
+          height: config.height ?? 240,
+          marginLeft: isHorizontal ? 116 : 42,
+          marginRight: 10,
+          marginTop: 14,
+          marginBottom: 32,
           style: {
             background: 'transparent',
-            color: textSecondary,
+            color: textMuted,
             fontFamily: "'Inter', system-ui, sans-serif",
-            fontSize: '11.5px',
+            fontSize: '11px',
             overflow: 'visible',
           },
           x: {
             label: config.xLabel ?? null,
+            tickSize: 0,
+            tickPadding: 8,
             grid: isHorizontal ? config.grid !== false : false,
             ...(isHorizontal
               ? {
@@ -244,6 +260,8 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
           },
           y: {
             label: config.yLabel ?? null,
+            tickSize: 0,
+            tickPadding: 8,
             grid: isHorizontal ? false : config.grid !== false,
             ...(!isHorizontal
               ? {
@@ -261,7 +279,41 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
           marks: marks as Markish[],
         });
 
-        // Keep axis ticks subtly secondary while giving tooltips/legends crisp primary contrast
+        // Inject soft vertical gradient for single-series area charts & quiet gridline hairlines
+        const svgEl =
+          plotEl.tagName.toLowerCase() === 'svg'
+            ? (plotEl as SVGSVGElement)
+            : plotEl.querySelector('svg');
+        if (svgEl) {
+          if (config.type === 'area' && !seriesField) {
+            const ns = 'http://www.w3.org/2000/svg';
+            const defs = document.createElementNS(ns, 'defs');
+            const grad = document.createElementNS(ns, 'linearGradient');
+            grad.setAttribute('id', areaGradId);
+            grad.setAttribute('x1', '0');
+            grad.setAttribute('y1', '0');
+            grad.setAttribute('x2', '0');
+            grad.setAttribute('y2', '1');
+            const stopTop = document.createElementNS(ns, 'stop');
+            stopTop.setAttribute('offset', '0%');
+            stopTop.setAttribute('stop-color', accent);
+            stopTop.setAttribute('stop-opacity', '0.24');
+            const stopBot = document.createElementNS(ns, 'stop');
+            stopBot.setAttribute('offset', '100%');
+            stopBot.setAttribute('stop-color', accent);
+            stopBot.setAttribute('stop-opacity', '0.01');
+            grad.appendChild(stopTop);
+            grad.appendChild(stopBot);
+            defs.appendChild(grad);
+            svgEl.prepend(defs);
+          }
+          svgEl.querySelectorAll('g[aria-label*="grid"] line').forEach((line) => {
+            (line as SVGElement).style.stroke = borderSubtle;
+            (line as SVGElement).style.strokeOpacity = '0.85';
+          });
+        }
+
+        // Keep axis ticks subtly muted while giving interactive tooltips crisp primary contrast
         plotEl.querySelectorAll('g[aria-label="tip"]').forEach((g) => {
           (g as SVGElement).style.color = textPrimary;
         });
@@ -276,10 +328,15 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
     return () => {
       cancelled = true;
     };
-  }, [hostEl, config, result, preparedRows, containerWidth, themeTick]);
+  }, [hostEl, config, result, preparedRows, containerWidth, themeTick, areaGradId]);
+
+  const isFramed = config.framed === true;
+  const wrapperClass = isFramed
+    ? `${compactMargin ? 'my-0' : 'my-5'} rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 group`
+    : `${compactMargin ? 'my-0' : 'my-6'} group`;
 
   return (
-    <div className="my-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 group">
+    <div className={wrapperClass}>
       <div className="flex items-start justify-between gap-2 mb-2">
         <div className="min-w-0">
           {config.title && (
@@ -304,7 +361,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
             className={`p-1 rounded transition-opacity cursor-pointer shrink-0 ${
               showSql
                 ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
-                : 'opacity-45 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                : 'opacity-35 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
             <Code2 className="w-3.5 h-3.5" />

@@ -20,6 +20,7 @@ interface ReportDataTableProps {
   config: ReportTableConfig;
   result?: SqlQueryResult;
   sqlText?: string;
+  compactMargin?: boolean;
   onClickIssueRef?: (issueNumber: number) => void;
 }
 
@@ -408,6 +409,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
   config,
   result,
   sqlText,
+  compactMargin = false,
   onClickIssueRef,
 }) => {
   const [search, setSearch] = useState('');
@@ -694,17 +696,26 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     return primaryNode;
   };
 
+  const isFramed = config.framed === true;
+
   const renderDataRow = (row: Record<string, unknown>, rIdx: number) => (
     <tr
       key={rIdx}
-      className="border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]"
+      className="border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]/60 transition-colors"
     >
-      {columns.map((col) => {
+      {columns.map((col, colIdx) => {
         const isNumeric = col.align === 'right' || (!col.align && numericCols.has(col.key));
+        const edgePad = !isFramed
+          ? colIdx === 0
+            ? 'pl-0 pr-3'
+            : colIdx === columns.length - 1
+              ? 'pl-3 pr-0'
+              : 'px-3'
+          : 'px-3';
         return (
           <td
             key={col.key}
-            className={`px-3 py-2.5 align-middle text-[var(--text-primary)] ${
+            className={`${edgePad} py-2.5 align-middle text-[var(--text-primary)] ${
               isNumeric
                 ? 'text-right tabular-nums'
                 : col.align === 'center'
@@ -723,10 +734,20 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     config.title || config.subtitle || config.rightLabel || config.search !== false || sqlText
   );
 
+  const containerClass = isFramed
+    ? `${compactMargin ? 'my-0' : 'my-5'} rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden group`
+    : `${compactMargin ? 'my-0' : 'my-6'} group`;
+
   return (
-    <div className="my-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden group">
+    <div className={containerClass}>
       {showHeader && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-[var(--border-subtle)] flex-wrap">
+        <div
+          className={`flex items-center justify-between gap-3 flex-wrap ${
+            isFramed
+              ? 'px-4 py-2.5 border-b border-[var(--border-subtle)]'
+              : 'pb-2.5'
+          }`}
+        >
           <div className="flex items-baseline gap-2.5 min-w-0 flex-wrap">
             {config.title && (
               <h4 className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
@@ -781,7 +802,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
                 className={`p-1 rounded transition-opacity cursor-pointer shrink-0 ${
                   showSql
                     ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
-                    : 'opacity-45 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                    : 'opacity-35 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <Code2 className="w-3.5 h-3.5" />
@@ -792,7 +813,13 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
       )}
 
       {showSql && sqlText && (
-        <div className="border-b border-[var(--border-subtle)] bg-[var(--code-bg)] px-4 py-2.5 space-y-1">
+        <div
+          className={
+            isFramed
+              ? 'border-b border-[var(--border-subtle)] bg-[var(--code-bg)] px-4 py-2.5 space-y-1'
+              : 'mb-3 rounded-md border border-[var(--border-subtle)] bg-[var(--code-bg)] px-3.5 py-2.5 space-y-1'
+          }
+        >
           <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[var(--text-muted)]">
             <span className="font-medium text-[var(--text-secondary)]">SQL · {config.query}</span>
             {result && (
@@ -814,7 +841,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
           Waiting for query <code className="font-mono-tabular">{config.query}</code>…
         </div>
       ) : result.error ? (
-        <div className="p-3 text-[12px] text-[var(--danger)] bg-[var(--danger-soft)]">
+        <div className="p-3 rounded-md text-[12px] text-[var(--danger)] bg-[var(--danger-soft)]">
           Query <code className="font-mono-tabular">{config.query}</code> failed: {result.error}
         </div>
       ) : pageRows.length === 0 ? (
@@ -825,15 +852,28 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-[12.5px]">
             <thead>
-              <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-group)]">
-                {columns.map((col) => {
+              <tr
+                className={
+                  isFramed
+                    ? 'border-b border-[var(--border-subtle)] bg-[var(--bg-group)]'
+                    : 'border-b border-[var(--border-default)]'
+                }
+              >
+                {columns.map((col, colIdx) => {
                   const isNumeric = col.align === 'right' || (!col.align && numericCols.has(col.key));
                   const isSorted = sortBy === col.key;
                   const sortable = col.type !== 'sparkline';
+                  const edgePad = !isFramed
+                    ? colIdx === 0
+                      ? 'pl-0 pr-3'
+                      : colIdx === columns.length - 1
+                        ? 'pl-3 pr-0'
+                        : 'px-3'
+                    : 'px-3';
                   return (
                     <th
                       key={col.key}
-                      className={`group/th px-3 py-2 font-medium text-[var(--text-secondary)] whitespace-nowrap select-none ${
+                      className={`group/th ${edgePad} py-2 font-medium text-[12px] text-[var(--text-muted)] whitespace-nowrap select-none ${
                         isNumeric ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
                       }`}
                     >
@@ -868,10 +908,20 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
               {groupedSections
                 ? groupedSections.map(([groupLabel, groupRows]) => (
                     <React.Fragment key={groupLabel}>
-                      <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-group)]/65">
+                      <tr
+                        className={
+                          isFramed
+                            ? 'border-b border-[var(--border-subtle)] bg-[var(--bg-group)]/65'
+                            : 'border-b border-[var(--border-subtle)]'
+                        }
+                      >
                         <td
                           colSpan={columns.length}
-                          className="px-3.5 py-2 text-[12px] font-semibold text-[var(--text-primary)]"
+                          className={
+                            isFramed
+                              ? 'px-3.5 py-2 text-[12px] font-semibold text-[var(--text-primary)]'
+                              : 'pt-4 pb-2 px-0 text-[12px] font-semibold text-[var(--text-primary)]'
+                          }
                         >
                           {groupLabel}
                         </td>
@@ -886,7 +936,11 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
       )}
 
       {totalPages > 1 && (
-        <div className="flex items-center justify-between px-4 py-2 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
+        <div
+          className={`flex items-center justify-between py-2 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)] ${
+            isFramed ? 'px-4' : 'px-0 mt-1'
+          }`}
+        >
           <span className="tabular-nums">
             Page {clampedPage + 1} of {totalPages}
           </span>

@@ -41,13 +41,14 @@ GitHub Discussion       ──Markdown + SQL──▶  sql.js (SQLite-WASM Worke
 
 Coding agents and humans build Cubic Reports by declaring data `sources:` in YAML frontmatter (optional when using built-in tables), writing named `sql` queries, and binding those queries to visual [Components](#components).
 
-### Frontmatter `sources:`
+### Frontmatter `layout:` & `sources:`
 
-Declare one or more GitHub data sources in YAML frontmatter at the top of the Discussion body. Each key becomes a SQLite table name (`^[a-zA-Z_][a-zA-Z0-9_]*$`).
+Declare optional page layout (`layout: report` or `layout: dashboard`) and one or more GitHub data sources in YAML frontmatter at the top of the Discussion body. Each source key becomes a SQLite table name (`^[a-zA-Z_][a-zA-Z0-9_]*$`).
 
 ```yaml
 ---
 title: Nightly Eval Dashboard
+layout: report                    # report (default, with "On this page" outline) | dashboard (wide canvas, no outline)
 sources:
   cases:
     repo: your-org/eval-results   # owner/repo (defaults to the Discussion's repo if omitted)
@@ -64,6 +65,10 @@ sources:
     limit: 60                     # max files when path is a directory (default 60, max 200)
 ---
 ```
+
+**Page layouts:**
+- **`layout: report` *(default)*** — Editorial reading width with an automatic sticky **"On this page"** outline on the right whenever the document contains 2+ `##` / `###` headings (automatically hides when you open the **Comments** sidebar).
+- **`layout: dashboard`** — Full wide canvas with no outline, ideal for compact KPI strips paired with side-by-side (`width: half`) charts and tables.
 
 **Supported source shapes:**
 - **Single `.json` file:** Array of objects (`[{...}, {...}]`), single object (`{...}`), or nested object using `pathKey: "data.rows"`.
@@ -121,14 +126,14 @@ LIMIT 1
 
 ## Components
 
-Every visual element in a Cubic Report is declared as a fenced Markdown block (YAML config) referencing one or more named `sql` queries. Mix and match components freely in any order with regular Markdown prose.
+Every visual element in a Cubic Report is declared as a fenced Markdown block (YAML config) referencing one or more named `sql` queries. All components render **frameless by default** directly on the page canvas for a calm, editorial look (set `framed: true` on charts/tables or `variant: cards` on KPIs if you prefer bordered containers), and consecutive `width: half` charts or tables pair cleanly side-by-side.
 
 ### Component Catalog
 
 | Component | Block & Variant / Type | Best For |
 |---|---|---|
-| **[KPI Cards](#kpi-cards--minimal-summary-strips)** | ```` ```kpi ```` (`variant: cards`) | Headline metrics with delta badges and interactive hover sparklines (1–4 columns) |
-| **[Minimal Summary Strip](#minimal-editorial-summary-strip)** | ```` ```kpi ```` (`variant: minimal`) | Borderless editorial counters above a scorecard (`8 cases · 6 steady · 1 moved`) |
+| **[KPI Metrics](#kpi-metrics--minimal-summary-strips)** | ```` ```kpi ```` (`frameless` default / `cards`) | Headline metrics with inline deltas (`▲ 18.2%`) and hover sparklines (1–4 columns) |
+| **[Minimal Summary Strip](#minimal-editorial-summary-strip)** | ```` ```kpi ```` (`variant: minimal`) | Compact horizontal headline counters above a scorecard (`8 cases · 6 steady · 1 moved`) |
 | **[Line Chart](#line-chart)** | ```` ```chart ```` (`type: line`) | Time-series trends, pass-rate curves, and multi-series comparisons |
 | **[Area Chart](#area-chart)** | ```` ```chart ```` (`type: area`) | Cumulative or daily volume trends (auto-stacks when `series` is set) |
 | **[Bar Chart](#bar-chart)** | ```` ```chart ```` (`type: bar`) | Vertical categorical or per-day comparisons |
@@ -143,15 +148,15 @@ Every visual element in a Cubic Report is declared as a fenced Markdown block (Y
 
 ---
 
-### KPI Cards & Minimal Summary Strips
+### KPI Metrics & Minimal Summary Strips
 
-The `kpi` block reads row 0 of a named SQL query and renders either bordered **cards** (default) or a borderless **minimal** editorial strip.
+The `kpi` block reads row 0 of a named SQL query and renders **frameless** headline numbers by default (matching an editorial dashboard), a compact horizontal **`minimal`** summary strip, or optional bordered **`cards`**.
 
-![KPI cards with sparkline alongside Observable Plot bar and area charts](/images/reports/kpi-and-charts.png)
+![Frameless KPI metrics with sparkline alongside Observable Plot bar and gradient area charts](/images/reports/kpi-and-charts.png)
 
 | Option | Type | Description |
 |---|---|---|
-| `variant` | `'cards' \| 'minimal'` | Visual style (`cards` default; use top-level `items:` array when setting `variant`) |
+| `variant` | `'frameless' \| 'minimal' \| 'cards'` | Visual style (`frameless` default; use top-level `items:` array when setting `variant`) |
 | `query` | string *(required)* | Name of a `sql` query block (row 0 is displayed) |
 | `value` | string *(required)* | Column name for the primary metric |
 | `label` | string | Metric caption (defaults to `value`) |
@@ -226,8 +231,10 @@ The `chart` block renders responsive, full-width, light/dark-themed **Observable
 | `xLabel`, `yLabel` | string | Axis labels |
 | `yFormat` | string | Any [Value Formatter](#value-formatters) (applies to `x` on `bar_horizontal`) |
 | `yDomain` | `[min, max]` | Explicit numeric axis bounds, e.g. `[0, 1]` for pass rates (applies to `x` on `bar_horizontal`) |
-| `height` | number | Pixel height (`140`–`720`, default `260`) |
-| `grid` | boolean | Show axis grid lines (default `true`) |
+| `height` | number | Pixel height (`140`–`720`, default `240`) |
+| `grid` | boolean | Show subtle axis grid hairlines (default `true`) |
+| `width` | `'full' \| 'half'` | Set `width: half` on consecutive charts/tables to place them side-by-side in a 2-column row |
+| `framed` | boolean | Wrap the chart in a bordered surface card (default `false` — frameless) |
 
 #### Line Chart
 Smooth `monotone-x` curve (never overshoots `[0, 1]` bounds) with dots and pointer crosshair tooltip.
@@ -328,6 +335,8 @@ The `table` block renders either a standard searchable, sortable, paginated data
 | `search` | boolean | Show live filter input (default `true`; set `false` for clean scorecards) |
 | `pageSize` | number | Rows per page for ungrouped tables (default `25`) |
 | `sortBy`, `sortDir` | string | Default sort column and direction (`asc` \| `desc`) |
+| `width` | `'full' \| 'half'` | Set `width: half` on consecutive tables/charts to place them side-by-side in a 2-column row |
+| `framed` | boolean | Wrap the table in a bordered surface card (default `false` — frameless) |
 | `columns` | list | Optional ordered list of column keys or rich column objects (defaults to all query columns) |
 
 #### Simple Searchable Table

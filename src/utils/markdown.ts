@@ -6,6 +6,18 @@ export {
   type TaskListStats,
 } from './tasks';
 
+export function slugifyHeading(raw: string): string {
+  const plain = raw
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[`*_~]/g, '')
+    .replace(/<[^>]+>/g, '')
+    .trim()
+    .toLowerCase();
+  const slug = plain.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return slug || 'section';
+}
+
 function escapeHtml(input: string): string {
   return input
     .replace(/&/g, '&amp;')
@@ -44,6 +56,12 @@ export function renderMarkdownToHtml(
       .replace(/&lt;\/details\s*&gt;/gi, '</details>')
       .replace(/&lt;summary\s*&gt;/gi, '<summary>')
       .replace(/&lt;\/summary\s*&gt;/gi, '</summary>');
+  };
+
+  renderer.heading = function ({ tokens, depth }) {
+    const html = this.parser.parseInline(tokens);
+    const id = escapeHtml(slugifyHeading(html));
+    return `<h${depth} id="${id}" class="scroll-mt-5">${html}</h${depth}>\n`;
   };
 
   renderer.listitem = function (item) {

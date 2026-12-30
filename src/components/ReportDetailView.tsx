@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
+  AlignLeft,
   ArrowLeft,
   BarChart3,
   Check,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../db/database';
+import { parseReportMarkdown } from '../services/reports/parser';
 import { syncEngine } from '../services/syncEngine';
 import { buildReportShareUrl } from '../utils/router';
 import { formatFullDate, formatRelativeDate } from '../utils/time';
@@ -64,6 +66,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [engineStatus, setEngineStatus] = useState<ReportEngineStatus | null>(null);
   const [enginePopoverOpen, setEnginePopoverOpen] = useState(false);
   const enginePopoverRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const articleRef = useRef<HTMLDivElement>(null);
+  const [activeHeadingIdx, setActiveHeadingIdx] = useState<number>(0);
 
   // Optional inline edit mode (enabled when viewerCanUpdate; falls back gracefully on 403)
   const [editing, setEditing] = useState(false);
@@ -72,6 +77,54 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [editBody, setEditBody] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
+
+  const reportStructure = useMemo(
+    () => parseReportMarkdown(discussion?.body ?? '', discussion?.repoFullName),
+    [discussion?.body, discussion?.repoFullName]
+  );
+  const isDashboardLayout = reportStructure.layout === 'dashboard';
+  const showOutline =
+    !editing &&
+    !commentsOpen &&
+    !isDashboardLayout &&
+    reportStructure.headings.length >= 2;
+
+  // Scroll-spy for the "On this page" outline in report layout
+  useEffect(() => {
+    if (!showOutline) return;
+    const scroller = scrollContainerRef.current;
+    const article = articleRef.current;
+    if (!scroller || !article) return;
+
+    const updateActive = () => {
+      const headingEls = Array.from(article.querySelectorAll('h2[id], h3[id]'));
+      if (headingEls.length === 0) return;
+      const scrollerTop = scroller.getBoundingClientRect().top;
+      let active = 0;
+      for (let i = 0; i < headingEls.length; i++) {
+        const offset = headingEls[i].getBoundingClientRect().top - scrollerTop;
+        if (offset <= 88) {
+          active = i;
+        } else {
+          break;
+        }
+      }
+      setActiveHeadingIdx(active);
+    };
+
+    updateActive();
+    scroller.addEventListener('scroll', updateActive, { passive: true });
+    return () => scroller.removeEventListener('scroll', updateActive);
+  }, [showOutline, discussion?.body, refreshNonce]);
+
+  const handleJumpToHeading = (idx: number, id: string) => {
+    setActiveHeadingIdx(idx);
+    const article = articleRef.current;
+    if (!article) return;
+    const headingEls = Array.from(article.querySelectorAll('h2[id], h3[id]'));
+    const target = headingEls[idx] ?? article.querySelector(`#${CSS.escape(id)}`);
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   // Optional reply composer
   const [commentText, setCommentText] = useState('');
@@ -521,10 +574,22 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
         </div>
       </header>
 
-      {/* Main split: Scrollable Report Canvas + Collapsible Right Comments Sidebar */}
+      {/* Main split: Scrollable Report Canvas (+ optional "On this page" outline) + Collapsible Right Comments Sidebar */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 overflow-y-auto">
-          <div className="max-w-5xl mx-auto px-6 py-6 space-y-6">
+        <div ref={scrollContainerRef} className="flex-1 min-w-0 overflow-y-auto">
+          <div
+            className={
+              showOutline
+                ? 'max-w-6xl mx-auto px-7 py-6 flex items-start gap-12'
+                : isDashboardLayout
+                  ? 'max-w-6xl mx-auto px-7 py-6'
+                  : 'max-w-5xl mx-auto px-7 py-6'
+            }
+          >
+            <div
+              ref={articleRef}
+              className={showOutline ? 'flex-1 min-w-0 max-w-4xl space-y-6' : 'space-y-6'}
+            >
             {/* Header block */}
             {refreshError && (
               <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)] flex items-center justify-between gap-2">
@@ -668,6 +733,41 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 onEngineStatus={setEngineStatus}
                 onClickIssueRef={(num) => onOpenIssue(`${discussion.repoFullName}#${num}`)}
               />
+            )}
+            </div>
+
+            {showOutline && (
+              <aside
+                aria-label="On this page"
+                className="hidden xl:block w-48 shrink-0 sticky top-6 pt-1 space-y-2.5"
+              >
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
+                  <AlignLeft className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                  <span>On this page</span>
+                </div>
+                <nav className="space-y-1">
+                  {reportStructure.headings.map((h, idx) => {
+                    const isActive = idx === activeHeadingIdx;
+                    return (
+                      <button
+                        key={`${h.id}-${idx}`}
+                        type="button"
+                        onClick={() => handleJumpToHeading(idx, h.id)}
+                        className={`block w-full text-left text-[12.5px] leading-snug py-0.5 truncate transition-colors cursor-pointer ${
+                          h.level === 3 ? 'pl-3.5' : 'pl-0'
+                        } ${
+                          isActive
+                            ? 'text-[var(--text-primary)] font-medium'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                        title={h.text}
+                      >
+                        {h.text}
+                      </button>
+                    );
+                  })}
+                </nav>
+              </aside>
             )}
           </div>
         </div>

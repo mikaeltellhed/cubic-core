@@ -6,7 +6,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { MarkdownRenderer } from '../MarkdownRenderer';
-import { parseReportMarkdown } from '../../services/reports/parser';
+import { parseReportMarkdown, type ReportBlock } from '../../services/reports/parser';
 import {
   loadReportSources,
   type CrossRepoApprovalNeeded,
@@ -440,112 +440,156 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         </div>
       )}
 
-      {/* Render blocks in document order */}
-      {parsed.blocks.map((block) => {
-        if (block.kind === 'markdown') {
-          return (
-            <MarkdownRenderer
-              key={block.id}
-              markdown={block.content}
-              repoFullName={repoFullName}
-              defaultBranch={defaultBranch}
-              onClickIssueRef={onClickIssueRef}
-            />
-          );
-        }
+      {/* Render blocks in document order, pairing consecutive width: half charts/tables into 2-column rows */}
+      {(() => {
+        const isHalfVisual = (b: ReportBlock) =>
+          (b.kind === 'chart' && b.config?.width === 'half') ||
+          (b.kind === 'table' && b.config?.width === 'half');
 
-        if (block.kind === 'sql') {
-          const res = queryResults[block.name];
-          // Keep the document clean: successful SQL definitions are inspectable via the </>
-          // icon on each visualization; only surface inline cards here if a query errored.
-          if (!res?.error) return null;
-          return (
-            <div
-              key={block.id}
-              className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3.5 py-2.5 space-y-1.5"
-            >
-              <div className="flex items-center justify-between text-[11.5px] font-mono-tabular text-[var(--danger)]">
-                <span className="font-semibold">SQL error · {block.name}</span>
-                <span>{res.durationMs}ms</span>
-              </div>
-              <div className="text-[12px] text-[var(--danger)]">{res.error}</div>
-              <pre className="m-0 pt-1 text-[11.5px] font-mono-tabular text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap">
-                {block.sql}
-              </pre>
-            </div>
-          );
-        }
-
-        if (block.kind === 'kpi') {
-          if (block.parseError) {
+        const renderBlock = (block: ReportBlock, compactMargin = false): React.ReactNode => {
+          if (block.kind === 'markdown') {
             return (
-              <div
+              <MarkdownRenderer
                 key={block.id}
-                className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
-              >
-                KPI block error: {block.parseError}
-              </div>
-            );
-          }
-          return (
-            <ReportBlockErrorBoundary key={block.id} label="KPI block" resetKey={resetKey}>
-              <ReportKpiGrid
-                items={block.items}
-                variant={block.variant}
-                queryResults={queryResults}
-                sqlByName={sqlByName}
-              />
-            </ReportBlockErrorBoundary>
-          );
-        }
-
-        if (block.kind === 'chart') {
-          if (block.parseError || !block.config) {
-            return (
-              <div
-                key={block.id}
-                className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
-              >
-                Chart block error: {block.parseError ?? 'Invalid chart config.'}
-              </div>
-            );
-          }
-          return (
-            <ReportBlockErrorBoundary key={block.id} label="Chart block" resetKey={resetKey}>
-              <ReportChart
-                config={block.config}
-                result={queryResults[block.config.query]}
-                sqlText={sqlByName[block.config.query]}
-              />
-            </ReportBlockErrorBoundary>
-          );
-        }
-
-        if (block.kind === 'table') {
-          if (block.parseError || !block.config) {
-            return (
-              <div
-                key={block.id}
-                className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
-              >
-                Table block error: {block.parseError ?? 'Invalid table config.'}
-              </div>
-            );
-          }
-          return (
-            <ReportBlockErrorBoundary key={block.id} label="Table block" resetKey={resetKey}>
-              <ReportDataTable
-                config={block.config}
-                result={queryResults[block.config.query]}
-                sqlText={sqlByName[block.config.query]}
+                markdown={block.content}
+                repoFullName={repoFullName}
+                defaultBranch={defaultBranch}
                 onClickIssueRef={onClickIssueRef}
               />
-            </ReportBlockErrorBoundary>
-          );
-        }
+            );
+          }
 
-        return null;
-      })}
+          if (block.kind === 'sql') {
+            const res = queryResults[block.name];
+            // Keep the document clean: successful SQL definitions are inspectable via the </>
+            // icon on each visualization; only surface inline cards here if a query errored.
+            if (!res?.error) return null;
+            return (
+              <div
+                key={block.id}
+                className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3.5 py-2.5 space-y-1.5"
+              >
+                <div className="flex items-center justify-between text-[11.5px] font-mono-tabular text-[var(--danger)]">
+                  <span className="font-semibold">SQL error · {block.name}</span>
+                  <span>{res.durationMs}ms</span>
+                </div>
+                <div className="text-[12px] text-[var(--danger)]">{res.error}</div>
+                <pre className="m-0 pt-1 text-[11.5px] font-mono-tabular text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap">
+                  {block.sql}
+                </pre>
+              </div>
+            );
+          }
+
+          if (block.kind === 'kpi') {
+            if (block.parseError) {
+              return (
+                <div
+                  key={block.id}
+                  className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
+                >
+                  KPI block error: {block.parseError}
+                </div>
+              );
+            }
+            return (
+              <ReportBlockErrorBoundary key={block.id} label="KPI block" resetKey={resetKey}>
+                <ReportKpiGrid
+                  items={block.items}
+                  variant={block.variant}
+                  queryResults={queryResults}
+                  sqlByName={sqlByName}
+                />
+              </ReportBlockErrorBoundary>
+            );
+          }
+
+          if (block.kind === 'chart') {
+            if (block.parseError || !block.config) {
+              return (
+                <div
+                  key={block.id}
+                  className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
+                >
+                  Chart block error: {block.parseError ?? 'Invalid chart config.'}
+                </div>
+              );
+            }
+            return (
+              <ReportBlockErrorBoundary key={block.id} label="Chart block" resetKey={resetKey}>
+                <ReportChart
+                  config={block.config}
+                  result={queryResults[block.config.query]}
+                  sqlText={sqlByName[block.config.query]}
+                  compactMargin={compactMargin}
+                />
+              </ReportBlockErrorBoundary>
+            );
+          }
+
+          if (block.kind === 'table') {
+            if (block.parseError || !block.config) {
+              return (
+                <div
+                  key={block.id}
+                  className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
+                >
+                  Table block error: {block.parseError ?? 'Invalid table config.'}
+                </div>
+              );
+            }
+            return (
+              <ReportBlockErrorBoundary key={block.id} label="Table block" resetKey={resetKey}>
+                <ReportDataTable
+                  config={block.config}
+                  result={queryResults[block.config.query]}
+                  sqlText={sqlByName[block.config.query]}
+                  compactMargin={compactMargin}
+                  onClickIssueRef={onClickIssueRef}
+                />
+              </ReportBlockErrorBoundary>
+            );
+          }
+
+          return null;
+        };
+
+        // Group consecutive half-width visuals (skipping hidden valid SQL blocks between them)
+        const nodes: React.ReactNode[] = [];
+        let halfGroup: ReportBlock[] = [];
+        const flushHalfGroup = () => {
+          if (halfGroup.length === 0) return;
+          const groupKey = halfGroup.map((b) => b.id).join('+');
+          nodes.push(
+            <div
+              key={`row-${groupKey}`}
+              className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-6 my-6 items-start"
+            >
+              {halfGroup.map((hb) => (
+                <div key={hb.id} className="min-w-0">
+                  {renderBlock(hb, true)}
+                </div>
+              ))}
+            </div>
+          );
+          halfGroup = [];
+        };
+
+        for (const block of parsed.blocks) {
+          if (block.kind === 'sql' && !queryResults[block.name]?.error) {
+            continue;
+          }
+          if (isHalfVisual(block)) {
+            halfGroup.push(block);
+          } else {
+            flushHalfGroup();
+            const rendered = renderBlock(block, false);
+            if (rendered !== null) nodes.push(rendered);
+          }
+        }
+        flushHalfGroup();
+        return nodes;
+      })()}
     </div>
   );
 };

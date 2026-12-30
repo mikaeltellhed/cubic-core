@@ -21,7 +21,7 @@ function isSignedFormat(fmt?: ReportValueFormat): boolean {
 
 export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
   items,
-  variant = 'cards',
+  variant = 'frameless',
   queryResults,
   sqlByName = {},
 }) => {
@@ -37,15 +37,15 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
 
   const colsClass =
     items.length === 1
-      ? 'grid-cols-1 max-w-sm'
+      ? 'grid-cols-1 max-w-xs'
       : items.length === 2
-        ? 'grid-cols-1 sm:grid-cols-2'
+        ? 'grid-cols-2'
         : items.length === 3
-          ? 'grid-cols-1 sm:grid-cols-3'
-          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4';
+          ? 'grid-cols-2 sm:grid-cols-3'
+          : 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-4';
 
   const sqlInspector = showSql && uniqueQueries.length > 0 && (
-    <div className="mt-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--code-bg)] px-3.5 py-2.5 space-y-2.5">
+    <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--code-bg)] px-3.5 py-2.5 space-y-2.5">
       {uniqueQueries.map((qName) => {
         const res = queryResults[qName];
         return (
@@ -72,7 +72,7 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
 
   if (variant === 'minimal') {
     return (
-      <div className="my-4 group relative">
+      <div className="my-5 group relative">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-baseline gap-8 flex-wrap">
             {items.map((item, idx) => {
@@ -82,7 +82,7 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
               const formatted = formatReportValue(rawVal, item.format, item.precision);
               return (
                 <div key={`${item.query}-${item.value}-${idx}`} className="flex flex-col gap-0.5">
-                  <span className="text-[24px] font-semibold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight">
+                  <span className="text-[26px] font-semibold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight">
                     {res?.error ? '!' : formatted}
                   </span>
                   <span className="text-[12px] text-[var(--text-muted)]">
@@ -101,7 +101,7 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
               className={`p-1.5 rounded-md transition-opacity cursor-pointer shrink-0 ${
                 showSql
                   ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'opacity-45 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  : 'opacity-35 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
@@ -113,9 +113,11 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
     );
   }
 
+  const isFramed = variant === 'cards';
+
   return (
-    <div className="my-4 group relative">
-      <div className={`grid ${colsClass} gap-3`}>
+    <div className="my-6 group relative">
+      <div className={`grid ${colsClass} ${isFramed ? 'gap-3' : 'gap-x-8 gap-y-5'}`}>
         {items.map((item, idx) => {
           const res = queryResults[item.query];
           const row = res?.rows[0];
@@ -159,10 +161,14 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
           return (
             <div
               key={`${item.query}-${item.value}-${idx}`}
-              className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 flex flex-col justify-between gap-2 relative"
+              className={
+                isFramed
+                  ? 'rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 flex flex-col justify-between gap-2 relative'
+                  : 'flex flex-col justify-start gap-1 relative min-w-0'
+              }
             >
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-[12px] font-medium text-[var(--text-muted)] truncate">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-normal text-[var(--text-muted)] truncate">
                   {item.label || item.value}
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -179,10 +185,10 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                       onClick={() => setShowSql((v) => !v)}
                       title="Inspect SQL query"
                       aria-label="Inspect SQL query"
-                      className={`p-1 -mr-1 -mt-1 rounded transition-opacity cursor-pointer ${
+                      className={`p-1 -mr-1 rounded transition-opacity cursor-pointer ${
                         showSql
                           ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
-                          : 'opacity-45 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          : 'opacity-35 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       <Code2 className="w-3.5 h-3.5" />
@@ -199,7 +205,7 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                 <div className="text-[12px] text-[var(--text-muted)]">
                   Missing query <code className="font-mono-tabular">{item.query}</code>
                 </div>
-              ) : (
+              ) : isFramed ? (
                 <div className="flex items-baseline justify-between gap-2 flex-wrap">
                   <span className="text-[22px] font-semibold tracking-tight text-[var(--text-primary)] tabular-nums leading-none">
                     {formatted}
@@ -230,6 +236,36 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                         </span>
                       ) : null}
                     </span>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <div className="text-[28px] font-semibold tracking-tight text-[var(--text-primary)] tabular-nums leading-tight">
+                    {formatted}
+                  </div>
+                  {hasDelta && (
+                    <div
+                      className={`inline-flex items-center gap-1 text-[12px] font-medium tabular-nums ${
+                        isGood
+                          ? 'text-[var(--success)]'
+                          : isBad
+                            ? 'text-[var(--danger)]'
+                            : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      <span className="text-[9px] leading-none" aria-hidden="true">
+                        {isPositive ? '▲' : isNegative ? '▼' : '–'}
+                      </span>
+                      <span>
+                        {isPositive && !isSignedFormat(deltaFmt) ? '+' : ''}
+                        {formatReportValue(deltaNum, deltaFmt, item.precision)}
+                      </span>
+                      {item.deltaLabel ? (
+                        <span className="text-[var(--text-muted)] font-normal">
+                          {item.deltaLabel}
+                        </span>
+                      ) : null}
+                    </div>
                   )}
                 </div>
               )}

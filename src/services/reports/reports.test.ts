@@ -305,8 +305,60 @@ SELECT 3 AS b`;
     const kpi = parsed.blocks.find((b) => b.kind === 'kpi');
     expect(kpi?.kind).toBe('kpi');
     if (kpi?.kind === 'kpi') {
+      expect(kpi.variant).toBe('frameless');
       expect(kpi.items[0].precision).toBe(20);
       expect(kpi.items[1].precision).toBe(0);
+    }
+  });
+
+  it('parses layout mode, width: half, framed option, and extracts H2/H3 headings while skipping fenced code blocks', () => {
+    const md = `---
+title: Ops Dashboard
+layout: dashboard
+---
+
+## Summary
+
+\`\`\`md
+## Not A Real Heading
+\`\`\`
+
+### By Region
+
+## Summary
+
+\`\`\`chart
+query: trend
+type: area
+x: day
+y: count
+width: half
+framed: true
+\`\`\`
+
+\`\`\`table
+query: top
+span: 1/2
+\`\`\`
+`;
+    const parsed = parseReportMarkdown(md);
+    expect(parsed.layout).toBe('dashboard');
+    expect(parsed.headings).toEqual([
+      { id: 'summary', text: 'Summary', level: 2 },
+      { id: 'by-region', text: 'By Region', level: 3 },
+      { id: 'summary-2', text: 'Summary', level: 2 },
+    ]);
+    const chart = parsed.blocks.find((b) => b.kind === 'chart');
+    expect(chart?.kind).toBe('chart');
+    if (chart?.kind === 'chart') {
+      expect(chart.config?.width).toBe('half');
+      expect(chart.config?.framed).toBe(true);
+    }
+    const tbl = parsed.blocks.find((b) => b.kind === 'table');
+    expect(tbl?.kind).toBe('table');
+    if (tbl?.kind === 'table') {
+      expect(tbl.config?.width).toBe('half');
+      expect(tbl.config?.framed).toBe(false);
     }
   });
 });
