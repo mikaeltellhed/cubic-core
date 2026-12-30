@@ -4948,17 +4948,36 @@ class SyncEngine {
 
   /** Save a local-only Fine-Grained PAT for reading report data from a specific repo (wiped on logout) */
   async saveReportDataToken(repoFullName: string, token: string, label?: string): Promise<void> {
-    const key = repoFullName.trim().toLowerCase();
+    await this.saveReportDataTokensBulk([repoFullName], token, label);
+  }
+
+  /** Save a local-only Fine-Grained PAT for one or more report data repositories at once */
+  async saveReportDataTokensBulk(
+    repoFullNames: string[],
+    token: string,
+    label?: string
+  ): Promise<number> {
     const cleanToken = token.trim();
-    if (!key || !key.includes('/') || !cleanToken) {
-      throw new Error('Provide a valid owner/repo and GitHub token.');
+    const validKeys = Array.from(
+      new Set(
+        repoFullNames
+          .map((r) => r.trim().toLowerCase())
+          .filter((r) => Boolean(r) && r.includes('/'))
+      )
+    );
+    if (validKeys.length === 0 || !cleanToken) {
+      throw new Error('Select at least one repository and provide a valid GitHub token.');
     }
-    await db.reportDataTokens.put({
-      repoFullName: key,
-      token: cleanToken,
-      label: label?.trim() || undefined,
-      addedAt: Date.now(),
-    });
+    const now = Date.now();
+    await db.reportDataTokens.bulkPut(
+      validKeys.map((repoFullName) => ({
+        repoFullName,
+        token: cleanToken,
+        label: label?.trim() || undefined,
+        addedAt: now,
+      }))
+    );
+    return validKeys.length;
   }
 
   /** Remove a saved local-only Fine-Grained PAT for a report data repo */
