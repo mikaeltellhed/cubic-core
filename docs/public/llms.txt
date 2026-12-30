@@ -12,6 +12,7 @@ Cubic uses 100% native GitHub data structures and invents zero proprietary `stat
 - **Issue Fields**: Native GitHub Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, and custom fields) via REST API version `2026-03-10` (`/orgs/{org}/issue-fields`, `/repos/{owner}/{repo}/issues/{number}/issue-field-values`).
 - **Sub-issues**: Native GitHub Sub-issues REST API (`/repos/{owner}/{repo}/issues/{number}/sub_issues`).
 - **Labels**: Displayed completely as-is with zero hidden or reserved labels.
+- **Cubic Reports & Dashboards**: Live, browser-executed SQLite (`sql.js`) + Observable Plot reports stored in **GitHub Discussions** (YAML frontmatter `sources:` pointing at `.json`/`.jsonl`/`.csv` files or folders in any GitHub repo, plus built-in `cubic_issues` and `cubic_pull_requests` tables, KPI cards/minimal summary strips, 6 chart types, and grouped data grids with interactive hover sparklines).
 
 ## Agent Guidelines (`gh` CLI)
 
@@ -19,10 +20,12 @@ Cubic uses 100% native GitHub data structures and invents zero proprietary `stat
 2. To set status manually, run `gh api --method PATCH repos/{owner}/{repo}/issues/<n> -f status="In progress"` (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`) — never add synthetic `status:*` labels.
 3. Close finished issues with `gh issue close <n> --reason completed` and canceled issues with `gh issue close <n> --reason "not planned"`.
 4. Use native Issue Types and Issue Fields when configured on the organization.
+5. Publish nightly evals, harvester runs, or engineering metrics as **Cubic Reports** in GitHub Discussions (see `/reports` for exact YAML frontmatter, `sql`, `kpi`, `chart`, and grouped `table` specs).
 
 ## Documentation Links
 
 - Full Docs: https://docs.cubicissues.dev
 - Native GitHub Model & Agents Guide: https://docs.cubicissues.dev/workflow-conventions
+- Reports & Dashboards Spec: https://docs.cubicissues.dev/reports
 - Security & Privacy: https://docs.cubicissues.dev/security-and-privacy
 - Self-Hosting: https://docs.cubicissues.dev/self-hosting

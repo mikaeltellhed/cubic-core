@@ -462,6 +462,11 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     const subtext = col.subtextColumn ? row[col.subtextColumn] : undefined;
     const tag = col.tagColumn ? row[col.tagColumn] : undefined;
     const explicitTone = col.toneColumn ? row[col.toneColumn] : undefined;
+    const rawLink = col.linkColumn ? row[col.linkColumn] : undefined;
+    const safeLink =
+      typeof rawLink === 'string' && /^https:\/\//i.test(rawLink.trim())
+        ? rawLink.trim()
+        : null;
 
     if (col.type === 'sparkline') {
       const labelsRaw = col.sparklineLabelsColumn ? row[col.sparklineLabelsColumn] : undefined;
@@ -537,10 +542,23 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
       return String(val);
     };
 
-    const primaryNode = (
+    const baseText = (
       <span className={col.bold ? 'font-semibold text-[var(--text-primary)]' : undefined}>
         {renderPrimary()}
       </span>
+    );
+
+    const primaryNode = safeLink ? (
+      <a
+        href={safeLink}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="hover:text-[var(--accent-fg)] hover:underline"
+      >
+        {baseText}
+      </a>
+    ) : (
+      baseText
     );
 
     if (tag !== null && tag !== undefined && String(tag).trim() !== '') {

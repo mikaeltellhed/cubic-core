@@ -139,6 +139,8 @@ columns:
           subtextColumn: undefined,
           tagColumn: undefined,
           toneColumn: undefined,
+          sparklineLabelsColumn: undefined,
+          linkColumn: undefined,
         },
         {
           key: 'pass_rate',
@@ -151,6 +153,8 @@ columns:
           subtextColumn: undefined,
           tagColumn: undefined,
           toneColumn: undefined,
+          sparklineLabelsColumn: undefined,
+          linkColumn: undefined,
         },
       ]);
     }
@@ -177,9 +181,11 @@ columns:
     label: Case
     bold: true
     tagColumn: tag
+    linkColumn: detail_url
   - key: series
     label: Last 8 nights
     type: sparkline
+    sparklineLabelsColumn: nights
     toneColumn: status
   - key: latest
     label: Latest result
@@ -208,9 +214,14 @@ columns:
       expect(tbl.config?.rightLabel).toBe('GWP-total, A1–A3');
       expect(tbl.config?.groupBy).toBe('category');
       expect(tbl.config?.search).toBe(false);
+      expect(tbl.config?.columns?.[0]).toMatchObject({
+        key: 'case_name',
+        linkColumn: 'detail_url',
+      });
       expect(tbl.config?.columns?.[1]).toMatchObject({
         key: 'series',
         type: 'sparkline',
+        sparklineLabelsColumn: 'nights',
         toneColumn: 'status',
       });
       expect(tbl.config?.columns?.[2]).toMatchObject({

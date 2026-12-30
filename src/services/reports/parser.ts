@@ -81,6 +81,7 @@ export interface ReportTableColumnConfig {
   tagColumn?: string;
   toneColumn?: string;
   sparklineLabelsColumn?: string;
+  linkColumn?: string;
 }
 
 export interface ReportTableConfig {
@@ -482,6 +483,10 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
             sparklineLabelsColumn:
               typeof co.sparklineLabelsColumn === 'string' && co.sparklineLabelsColumn.trim()
                 ? co.sparklineLabelsColumn.trim()
+                : undefined,
+            linkColumn:
+              typeof co.linkColumn === 'string' && co.linkColumn.trim()
+                ? co.linkColumn.trim()
                 : undefined,
           });
         }

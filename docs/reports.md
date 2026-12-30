@@ -2,6 +2,8 @@
 
 Cubic Reports turn **GitHub Discussions** into live, browser-executed analytical dashboards — ideal for **nightly evals, harvester runs, scheduled agent summaries, and engineering metrics** — with zero backend servers, zero databases to operate, and zero source-code permissions on Cubic's GitHub App.
 
+![Cubic grouped eval scorecard with minimal KPI strip and interactive sparkline hover tooltip](/images/reports/eval-scorecard.png)
+
 ```text
 Nightly script / agent  ──pushes JSON/CSV──▶  eval-results repo (GitHub)
                                                       │
@@ -11,32 +13,32 @@ Nightly script / agent  ──pushes JSON/CSV──▶  eval-results repo (GitHu
 GitHub Discussion       ──Markdown + SQL──▶  sql.js (SQLite-WASM Worker)
   (Reports category)                                  │
                                                       ▼
-                                      KPI cards · Observable Plot SVGs · Tables
+                                      KPI strips · Observable Plot SVGs · Data Grids
 ```
 
 ---
 
 ## How It Works
 
-1. **Report definitions ("the code")** live in **GitHub Discussions** (for example, in a `Reports` or `Dashboards` category). Because they are standard GitHub Discussions, they support team comments, replies, pinning, and direct URLs (`/:owner/:repo/reports/:number`).
+1. **Report definitions ("the code")** live in **GitHub Discussions** (for example, in a `Reports` or `Dashboards` category). Discussions stay clean like documents — team comments live in a collapsible right-hand **Comments** sidebar (collapsed by default), and valid `sql` blocks tuck behind a subtle **`</>`** icon on each visualization.
 2. **Report data ("pushed every night")** lives as `.json`, `.jsonl`/`.ndjson`, or `.csv` files (or a directory of per-run files like `runs/2026-12-30.json`) in any GitHub repository (e.g., `your-org/eval-results`).
-3. **Execution happens 100% in your browser:** Cubic loads immutable file blobs directly from `https://api.github.com` (cached permanently in IndexedDB by Git blob SHA), hydrates an in-memory **SQLite (`sql.js`)** database inside a Web Worker, runs your read-only SQL queries, and renders interactive KPI cards, **Observable Plot** SVG charts, and searchable tables.
+3. **Execution happens 100% in your browser:** Cubic loads immutable file blobs directly from `https://api.github.com` (cached permanently in IndexedDB by Git blob SHA), hydrates an in-memory **SQLite (`sql.js`)** database inside a Web Worker, runs your read-only SQL queries, and renders interactive KPI cards, **Observable Plot** SVG charts, and grouped analytical data grids.
 
 ---
 
 ## Permissions & Security Model
 
-- **GitHub Discussions:** Cubic only needs **`Discussions: Read-only`** to list, render, and read comments on reports. Granting **`Discussions: Read & write`** optionally enables creating, editing, and commenting on reports directly inside Cubic (otherwise Cubic shows clean "Edit on GitHub" / "Comment on GitHub" links).
-- **Private data repositories (least-privilege):** The hosted `cubic-issues` GitHub App intentionally does **not** request repository `Contents` access. When a report references a private data repository (e.g. `your-org/eval-results`), Cubic prompts you inline to connect a **single-repo Fine-Grained Personal Access Token** scoped strictly to:
-  - Repository access: **Only select repositories → `your-org/eval-results`**
+- **GitHub Discussions:** Cubic only needs **`Discussions: Read-only`** to list, render, and read comments on reports. Granting **`Discussions: Read & write`** optionally enables creating, editing (with live preview), and commenting on reports directly inside Cubic.
+- **Private data repositories (least-privilege):** The hosted `cubic-issues` GitHub App intentionally does **not** request repository `Contents` access. When a report references a private data repository (e.g. `your-org/eval-results`), Cubic prompts you inline — or lets you auto-discover repos in **Settings → GitHub → Report Data Source Tokens** — using a **Fine-Grained Personal Access Token** scoped strictly to:
+  - Repository access: **Only select repositories → `your-org/eval-results`** *(one token can also cover multiple data repos)*
   - Repository permissions: **`Contents: Read-only`**
-- **Never embed tokens in Discussion Markdown.** Your data token is saved strictly in your browser's local IndexedDB (manageable under **Settings → GitHub → Report Data Source Tokens**), sent only to `https://api.github.com`, and wiped automatically when you sign out.
+- **Never embed tokens in Discussion Markdown.** Data tokens are stored strictly in your browser's local IndexedDB, sent only to `https://api.github.com`, and wiped automatically when you sign out.
 
 ---
 
 ## Complete Specification (Human & Coding Agent Reference)
 
-Coding agents can publish or update a Cubic Report by creating/editing a GitHub Discussion containing YAML frontmatter and declarative fenced blocks.
+Coding agents can publish or update a Cubic Report by creating or editing a GitHub Discussion containing YAML frontmatter and declarative fenced blocks (`sql <name>`, `kpi`, `chart`, `table`).
 
 ### 1. Frontmatter `sources:`
 
@@ -46,16 +48,19 @@ Declare one or more GitHub data sources in YAML frontmatter at the top of the Di
 ---
 title: Nightly Eval Dashboard
 sources:
-  runs:
+  cases:
     repo: your-org/eval-results   # owner/repo (defaults to the Discussion's repo if omitted)
-    path: runs/                   # single file OR directory path (trailing slash optional)
+    path: epd-e2e/cases.json      # single file OR directory path
     ref: main                     # optional branch, tag, or commit SHA
     format: json                  # optional: json | jsonl | ndjson | csv (auto-inferred)
-    pathKey: results              # optional dot-path into a JSON object (e.g. "data.cases")
-    limit: 60                     # max files when path is a directory (default 60, max 200)
-  latest_cases:
+    pathKey: items                # optional dot-path into a JSON object (e.g. "data.cases")
+  history:
     repo: your-org/eval-results
-    path: latest/cases.jsonl
+    path: epd-e2e/history.jsonl
+  runs:
+    repo: your-org/eval-results
+    path: runs/                   # directory of per-run files
+    limit: 60                     # max files when path is a directory (default 60, max 200)
 ---
 ```
 
@@ -63,14 +68,14 @@ sources:
 - **Single `.json` file:** Array of objects (`[{...}, {...}]`), single object (`{...}`), or nested object using `pathKey: "data.rows"`.
 - **Single `.jsonl` / `.ndjson` file:** One JSON object per line.
 - **Single `.csv` file:** Standard RFC-4180 CSV with headers; numeric and boolean cells are automatically typed.
-- **Directory of files (`path: runs/`):** Cubic lists the directory, sorts files descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files, appends a `_source_file` column to each row, and caches every immutable Git blob SHA locally in IndexedDB.
+- **Directory of files (`path: runs/`):** Cubic lists the directory, sorts descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files, adds a `_source_file` column to each row, and caches every immutable Git blob SHA permanently in IndexedDB.
 - **Nested JSON columns:** Nested objects/arrays inside a row are stored as JSON text so you can query them with SQLite's built-in JSON1 functions (`json_extract(metrics, '$.p95_ms')`, `json_each(...)`).
 
 ---
 
 ### 2. Built-in Tables (Zero Setup)
 
-Even without a `sources:` block, every Cubic Report automatically has two live SQLite tables populated from your repository's local cache:
+Even without a `sources:` block, every Cubic Report automatically includes two live SQLite tables populated from your repository's local cache (always initialized with their full schema, even when empty):
 
 #### `cubic_issues`
 | Column | Type | Description |
@@ -78,8 +83,8 @@ Even without a `sources:` block, every Cubic Report automatically has two live S
 | `repo`, `number`, `title` | TEXT / INT | Repository, issue number, title |
 | `state`, `state_reason` | TEXT | `open` / `closed`, reason |
 | `status`, `status_category` | TEXT | Native GitHub Issue Status (`Backlog`, `Todo`, `In progress`, `In review`, `Done`) |
-| `type`, `author`, `assignees`, `labels`, `milestone` | TEXT | Issue metadata (comma-separated for multi-value fields) |
-| `comments` | INT | Comment count |
+| `type`, `author`, `assignees`, `labels` | TEXT | Issue metadata (comma-separated for multi-value fields) |
+| `milestone`, `comments` | INT | Milestone number and comment count |
 | `created_at`, `updated_at`, `closed_at`, `url` | TEXT | ISO-8601 timestamps and GitHub URL |
 
 #### `cubic_pull_requests`
@@ -97,6 +102,10 @@ Even without a `sources:` block, every Cubic Report automatically has two live S
 
 Define named, read-only SQLite queries (`SELECT`, `WITH`, `EXPLAIN`, `PRAGMA`). Write statements (`INSERT`, `UPDATE`, `DELETE`, `DROP`) are blocked.
 
+Valid `sql` blocks are hidden from the document flow so reports read cleanly. Every KPI strip, chart, and table has a subtle **`</>`** icon in its top-right corner so readers can expand and inspect the exact SQL query, row count, and runtime on demand:
+
+![Expanded inline SQL inspector drawer triggered from the </> icon](/images/reports/sql-inspector.png)
+
 ````markdown
 ```sql latest
 SELECT
@@ -111,59 +120,136 @@ LIMIT 1
 ```
 ````
 
-In the rendered report, valid `sql` blocks are hidden from the document flow so the page reads cleanly. Every KPI strip, chart, and table shows a subtle **`</>`** icon in its top-right corner so readers can expand and inspect the exact SQL query, row count, and runtime on demand. (If a query has a syntax error, it surfaces inline immediately.)
-
 ---
 
 ### 4. KPI Cards & Minimal Summary Strips (` ```kpi `)
 
-Display one or more metrics reading row 0 of a named query. Supports both `cards` (default bordered grid) and `minimal` (borderless editorial summary row like `8 cases · 6 steady · 1 moved`).
+Display one or more metrics reading row 0 of a named query. Choose between:
+- **`variant: cards`** *(default)* — bordered 1–4 column KPI cards with deltas and interactive hover sparklines.
+- **`variant: minimal`** — borderless editorial summary strip (`8 cases · 6 steady · 1 moved · 1 without a baseline`).
 
+![KPI cards with sparkline alongside Observable Plot bar and area charts](/images/reports/kpi-and-charts.png)
+
+#### Card Grid with Deltas & Sparklines
 ````markdown
 ```kpi
-variant: minimal           # optional: cards (default) | minimal
-items:
-  - query: latest
-    value: pass_rate
-    label: Pass Rate
-    format: percent        # number | integer | percent | signed_percent | signed_number | currency | duration_s | bytes
-    delta: pass_delta      # optional delta column name
-    deltaFormat: percent   # optional (defaults to format)
-    deltaLabel: vs prev    # optional suffix
-    invertDelta: false     # true = negative delta is green (e.g. latency or errors)
-    sparklineQuery: trend  # optional series query for inline sparkline
-    sparklineY: pass_rate
-  - query: latest
-    value: avg_latency_s
-    label: Avg Latency
-    format: duration_s
-    invertDelta: true
+- query: latest
+  value: pass_rate
+  label: Pass Rate
+  format: percent          # number | integer | percent | signed_percent | signed_number | currency | duration_s | bytes
+  delta: pass_delta        # optional delta column name
+  deltaFormat: percent     # optional (defaults to format)
+  deltaLabel: vs prev      # optional suffix
+  invertDelta: false       # true = negative delta is green (e.g. latency or errors)
+  sparklineQuery: trend    # optional series query for interactive hover sparkline
+  sparklineX: run_date     # optional X label shown in sparkline hover tooltip
+  sparklineY: pass_rate
+- query: latest
+  value: avg_latency_s
+  label: Avg Latency
+  format: duration_s
+  invertDelta: true
 ```
 ````
 
-> **Percent formatting note:** Ratios in `[-1.5, 1.5]` (e.g. `0.942`) are automatically formatted as `94.2%`; numbers already scaled to 0–100 (e.g. `94.2`) are also formatted as `94.2%`.
+#### Minimal Editorial Summary Strip
+````markdown
+```kpi
+variant: minimal
+items:
+  - query: summary
+    value: cases
+    label: cases
+    format: integer
+  - query: summary
+    value: steady
+    label: steady
+    format: integer
+  - query: summary
+    value: moved
+    label: moved
+    format: integer
+  - query: summary
+    value: no_baseline
+    label: without a baseline
+    format: integer
+```
+````
+
+> **Percent formatting note:** Ratios in `[-1.5, 1.5]` (e.g. `0.942`, `0.076`, `-0.005`) automatically scale to percentages (`94.2%`, `+7.6%`, `−0.5%`); numbers already in 0–100 (e.g. `94.2`) format directly as `94.2%`.
 
 ---
 
 ### 5. Charts (` ```chart `)
 
-Renders responsive, light/dark-themed **Observable Plot** SVG charts with interactive hover tooltips.
+Renders responsive, light/dark-themed **Observable Plot** SVG charts with interactive pointer tooltips. Six chart types are built in: `line`, `area`, `bar`, `bar_horizontal`, `scatter`, and `stacked_bar`.
+
+| Option | Type | Description |
+|---|---|---|
+| `query` | string *(required)* | Name of a `sql` query block |
+| `type` | string | `line` \| `area` \| `bar` \| `bar_horizontal` \| `scatter` \| `stacked_bar` |
+| `x`, `y` | string *(required)* | Column names (ISO dates like `2026-12-30` auto-render on a time axis) |
+| `series` | string | Optional categorical column for multi-series lines / stacked bars + legend |
+| `color` | string | Optional single-series hex accent color |
+| `title`, `subtitle` | string | Card heading and caption |
+| `xLabel`, `yLabel` | string | Axis labels |
+| `yFormat` | string | `number` \| `integer` \| `percent` \| `currency` \| `duration_s` \| `bytes` |
+| `yDomain` | `[min, max]` | Explicit Y-axis bounds (e.g. `[0, 1]` for pass rates) |
+| `height` | number | Pixel height (`140`–`720`, default `260`) |
+| `grid` | boolean | Show horizontal/vertical grid lines (default `true`) |
+
+#### Examples of Chart Types
 
 ````markdown
 ```chart
-query: trend
-type: line              # line | area | bar | bar_horizontal | scatter | stacked_bar
-x: run_date             # ISO dates (YYYY-MM-DD...) automatically render on a time axis
+query: trend_by_suite
+type: line
+x: run_date
 y: pass_rate
-series: model           # optional categorical column for multi-series lines / legend
-title: Nightly Pass Rate Trend
-subtitle: Last 60 nightly runs
-xLabel: Date
-yLabel: Pass Rate
-yFormat: percent        # number | integer | percent | currency | duration_s | bytes
-yDomain: [0, 1]         # optional explicit [min, max] Y bounds
-height: 260             # optional pixel height (140–720)
-grid: true
+series: suite
+yFormat: percent
+yDomain: [0, 1]
+title: Pass Rate by Suite
+```
+
+```chart
+query: created_daily
+type: area
+x: day
+y: issues_created
+title: Issues Created Over Time
+yLabel: Created per day
+height: 230
+```
+
+```chart
+query: by_status
+type: bar_horizontal
+x: issues
+y: status
+title: Issues by Status
+xLabel: Issue count
+height: 220
+```
+
+```chart
+query: latency_vs_cost
+type: scatter
+x: avg_latency_s
+y: cost_usd
+series: model
+title: Latency vs. Run Cost
+xLabel: Latency (s)
+yFormat: currency
+```
+
+```chart
+query: outcomes_by_day
+type: stacked_bar
+x: run_date
+y: cases
+series: outcome
+title: Daily Case Outcomes
 ```
 ````
 
@@ -171,147 +257,166 @@ grid: true
 
 ### 6. Interactive Tables & Grouped Eval Data Grids (` ```table `)
 
-Renders a sortable, searchable, paginated table — or a grouped analytical scorecard with **inline sparklines**, **subtext units**, **tag pills**, **signed deltas**, and **semantic status badges**:
+Renders either a standard sortable, searchable, paginated table (with automatic `#123` clickable issue links) or a grouped analytical scorecard with **inline interactive hover sparklines**, **subtext units**, **tag pills**, **clickable drill-down links**, **signed deltas**, and **semantic status badges**.
+
+| Table Option | Type | Description |
+|---|---|---|
+| `query` | string *(required)* | Name of a `sql` query block |
+| `title`, `subtitle`, `rightLabel` | string | Card header (`title` + muted inline `subtitle` on left, `rightLabel` on right) |
+| `groupBy` | string | Column name to group rows under full-width section headers |
+| `search` | boolean | Show filter input (default `true`; set `false` for clean scorecards) |
+| `pageSize` | number | Rows per page for ungrouped tables (default `25`) |
+| `sortBy`, `sortDir` | string | Default sort column and direction (`asc` \| `desc`) |
+
+| Column Option | Type | Description |
+|---|---|---|
+| `key`, `label` | string | Column key and header label |
+| `type` | string | `text` \| `sparkline` \| `badge` |
+| `format`, `precision` | string / number | `number`, `integer`, `percent`, `signed_percent`, `signed_number`, `currency`, `duration_s`, `bytes` |
+| `align` | string | `left` \| `right` \| `center` (numeric columns auto-right-align) |
+| `bold` | boolean | Emphasize primary cell text |
+| `tagColumn` | string | Column whose value renders as a subtle pill next to the primary text (e.g. `Sample`) |
+| `subtextColumn` | string | Column rendered as a muted second line under the primary value (e.g. `kg CO₂ eq per kg`) |
+| `linkColumn` | string | Column containing an `https://` URL — makes the primary text clickable in a new tab |
+| `toneColumn` | string | Colors a `badge` (`green`, `red`, `amber`, `blue`, `neutral`) or a `sparkline` terminal dot (`Moved`/`fail` → red) |
+| `sparklineLabelsColumn` | string | Optional JSON array of X labels (e.g. `["20 Dec", "21 Dec", ...]`) displayed in the sparkline hover tooltip |
+
+#### Sparkline Input Formats
+A `type: sparkline` column accepts:
+1. A JSON array of numbers/nulls (e.g. from SQLite `json_group_array(value)`): `"[2.61, 2.60, null, 2.62]"` (pair with `sparklineLabelsColumn` for dated hover tooltips)
+2. A JSON array of `{ x, y }` objects: `'[{"x":"26 Dec","y":89.0},{"x":"27 Dec","y":95.2}]'`
+3. Comma-separated values: `"2.61,2.60,,2.62"`
+
+Missing (`null`) runs automatically render as isolated dots and display **`No run`** on hover.
+
+---
+
+## Recipe: Grouped Eval Scorecard from `history.jsonl` + `cases.json`
+
+Here is a complete, production-ready Cubic Report that joins a `cases.json` catalog with a nightly `history.jsonl` log using SQLite's `json_group_array` to build the grouped scorecard shown at the top of this page:
 
 ````markdown
+---
+title: EPD Evals — Nightly Scorecard
+sources:
+  cases:
+    repo: your-org/eval-results
+    path: epd-e2e/cases.json
+  history:
+    repo: your-org/eval-results
+    path: epd-e2e/history.jsonl
+---
+
+```sql epd_cases
+WITH ordered AS (
+  SELECT
+    h.case_id,
+    h.night,
+    h.gwp_total,
+    h.unit,
+    h.status,
+    h.detail_url,
+    ROW_NUMBER() OVER (PARTITION BY h.case_id ORDER BY h.night DESC) AS rn
+  FROM history h
+),
+last_8 AS (
+  SELECT * FROM ordered WHERE rn <= 8
+)
+SELECT
+  c.category,
+  c.title AS case_name,
+  c.tag,
+  (SELECT json_group_array(night) FROM (SELECT night FROM last_8 l WHERE l.case_id = c.id ORDER BY night ASC)) AS nights,
+  (SELECT json_group_array(gwp_total) FROM (SELECT gwp_total FROM last_8 l WHERE l.case_id = c.id ORDER BY night ASC)) AS last_8_nights,
+  (SELECT gwp_total FROM ordered o WHERE o.case_id = c.id AND o.rn = 1) AS latest_result,
+  (SELECT unit FROM ordered o WHERE o.case_id = c.id AND o.rn = 1) AS unit_note,
+  (SELECT detail_url FROM ordered o WHERE o.case_id = c.id AND o.rn = 1) AS detail_url,
+  (SELECT status FROM ordered o WHERE o.case_id = c.id AND o.rn = 1) AS status,
+  (
+    SELECT (o1.gwp_total - AVG(o5.gwp_total)) / NULLIF(ABS(AVG(o5.gwp_total)), 0)
+    FROM ordered o1
+    JOIN ordered o5 ON o5.case_id = o1.case_id AND o5.rn BETWEEN 2 AND 6
+    WHERE o1.case_id = c.id AND o1.rn = 1
+  ) AS against_prev_5,
+  (
+    SELECT (MAX(o5.gwp_total) - MIN(o5.gwp_total)) / NULLIF(ABS(AVG(o5.gwp_total)), 0)
+    FROM ordered o5
+    WHERE o5.case_id = c.id AND o5.rn BETWEEN 1 AND 5
+  ) AS spread_last_5
+FROM cases c
+ORDER BY c.category, c.title
+```
+
+```sql summary
+WITH latest_per_case AS (
+  SELECT
+    c.id,
+    (SELECT status FROM history h WHERE h.case_id = c.id ORDER BY h.night DESC LIMIT 1) AS status,
+    (SELECT COUNT(*) FROM history h WHERE h.case_id = c.id AND h.gwp_total IS NOT NULL) AS accepted_runs
+  FROM cases c
+)
+SELECT
+  COUNT(*) AS cases,
+  SUM(CASE WHEN LOWER(status) = 'steady' THEN 1 ELSE 0 END) AS steady,
+  SUM(CASE WHEN LOWER(status) = 'moved' THEN 1 ELSE 0 END) AS moved,
+  SUM(CASE WHEN accepted_runs < 6 THEN 1 ELSE 0 END) AS no_baseline
+FROM latest_per_case
+```
+
+```kpi
+variant: minimal
+items:
+  - query: summary
+    value: cases
+    label: cases
+    format: integer
+  - query: summary
+    value: steady
+    label: steady
+    format: integer
+  - query: summary
+    value: moved
+    label: moved
+    format: integer
+  - query: summary
+    value: no_baseline
+    label: without a baseline
+    format: integer
+```
+
 ```table
-query: epd_evals
+query: epd_cases
 title: EPD evals
-subtitle: Night of 27 December 2026
+subtitle: Latest nightly run
 rightLabel: GWP-total, A1–A3
-groupBy: category               # renders full-width section headers for each group
+groupBy: category
 search: false
 columns:
   - key: case_name
     label: Case
     bold: true
-    tagColumn: tag              # optional subtle pill beside title (e.g. "Sample")
-  - key: history_series         # JSON array "[2.61, 2.60, null, 2.62]", or [{"x":"26 Dec","y":2.61}]
+    tagColumn: tag
+    linkColumn: detail_url
+  - key: last_8_nights
     label: Last 8 nights
-    type: sparkline             # interactive hover tooltip + crosshair (null gaps show isolated dots)
-    sparklineLabelsColumn: nights  # optional JSON array of labels for hover tooltip (e.g. ["20 Dec", ...])
-    toneColumn: status          # colors terminal dot red on "Moved"/"fail", accent otherwise
-  - key: latest_value
+    type: sparkline
+    sparklineLabelsColumn: nights
+    toneColumn: status
+  - key: latest_result
     label: Latest result
     format: number
     precision: 1
     bold: true
-    subtextColumn: unit_note    # muted second line directly under the number (e.g. "kg CO₂ eq per kg")
-  - key: delta_pct
+    subtextColumn: unit_note
+  - key: against_prev_5
     label: Against previous 5
-    format: signed_percent      # renders "+0.0%", "+7.6%", "−0.5%"
-  - key: spread_pct
+    format: signed_percent
+  - key: spread_last_5
     label: Spread, last 5
     format: percent
   - key: status
     label: Status
-    type: badge                 # auto-colors Steady/pass (green), Moved/fail (red), accepted runs/warn (amber)
-    toneColumn: status_tone     # optional explicit override: green | red | amber | blue | neutral
-```
-````
-
-> **Sparkline tip:** In SQLite, you can build a sparkline column directly from a JSONL history table using `json_group_array(value)`! Missing runs (`null`) automatically render as isolated dots so sparse series stay visually honest.
-
----
-
-## Complete Example: Nightly Evals Dashboard
-
-````markdown
----
-title: Nightly Agent Eval Dashboard
-sources:
-  runs:
-    repo: your-org/eval-results
-    path: runs/
-    format: json
-    limit: 60
----
-
-Automated nightly benchmark results pushed from CI to `your-org/eval-results`.
-
-```sql trend
-SELECT
-  run_date,
-  pass_rate,
-  total_cases,
-  failed_cases,
-  avg_latency_s,
-  cost_usd
-FROM runs
-ORDER BY run_date ASC
-```
-
-```sql latest
-SELECT
-  pass_rate,
-  pass_rate - LAG(pass_rate) OVER (ORDER BY run_date) AS pass_delta,
-  failed_cases,
-  avg_latency_s,
-  cost_usd
-FROM runs
-ORDER BY run_date DESC
-LIMIT 1
-```
-
-```kpi
-- query: latest
-  value: pass_rate
-  label: Pass Rate
-  format: percent
-  delta: pass_delta
-  deltaFormat: percent
-  sparklineQuery: trend
-  sparklineY: pass_rate
-- query: latest
-  value: failed_cases
-  label: Failed Cases
-  format: integer
-  invertDelta: true
-- query: latest
-  value: avg_latency_s
-  label: Avg Latency
-  format: duration_s
-  invertDelta: true
-- query: latest
-  value: cost_usd
-  label: Run Cost
-  format: currency
-  invertDelta: true
-```
-
-```chart
-query: trend
-type: area
-x: run_date
-y: pass_rate
-yFormat: percent
-yDomain: [0, 1]
-title: Nightly Pass Rate
-```
-
-```table
-query: trend
-title: All Nightly Runs
-sortBy: run_date
-sortDir: desc
-columns:
-  - key: run_date
-    label: Date
-  - key: pass_rate
-    label: Pass Rate
-    format: percent
-  - key: total_cases
-    label: Cases
-    format: integer
-  - key: failed_cases
-    label: Failed
-    format: integer
-  - key: avg_latency_s
-    label: Latency
-    format: duration_s
-  - key: cost_usd
-    label: Cost
-    format: currency
+    type: badge
 ```
 ````
 
@@ -319,11 +424,11 @@ columns:
 
 ## Publishing a Report from CI or an Agent (`gh` CLI)
 
-Push your nightly JSON file to your data repo (`runs/2026-12-30.json`), and publish or update the Discussion definition once (or whenever the dashboard layout changes):
+Push your nightly data update to your data repo (`history.jsonl` or `runs/2026-12-30.json`), and publish or update the Discussion definition once (or whenever you want to change the dashboard layout):
 
 ```bash
-# 1. Push nightly JSON result to your eval-results repo
-git add runs/2026-12-30.json
+# 1. Push nightly JSON/JSONL update to your eval-results repo
+git add epd-e2e/history.jsonl
 git commit -m "evals: nightly run 2026-12-30"
 git push
 
@@ -335,8 +440,8 @@ gh api graphql \
   -f query='mutation($repoId:ID!,$catId:ID!,$title:String!,$body:String!){createDiscussion(input:{repositoryId:$repoId,categoryId:$catId,title:$title,body:$body}){discussion{url}}}' \
   -f repoId="$REPO_ID" \
   -f catId="$CAT_ID" \
-  -f title="Nightly Agent Eval Dashboard" \
+  -f title="EPD Evals — Nightly Scorecard" \
   -F body=@report.md
 ```
 
-Once published, you rarely need to touch the Discussion again — every night when your script pushes a new JSON file to `runs/`, Cubic fetches the new Git blob SHA, updates the SQLite tables in milliseconds, and renders the latest charts.
+Once published, you rarely need to touch the Discussion again — every night when your script pushes updated JSON/JSONL/CSV files, Cubic fetches the new Git blob SHA, hydrates SQLite in milliseconds, and renders the latest charts and scorecards.
