@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  Search,
+} from 'lucide-react';
 import type {
   ReportTableColumnConfig,
   ReportTableConfig,
@@ -9,35 +17,211 @@ import { formatReportValue, type SqlQueryResult } from '../../services/reports/s
 interface ReportDataTableProps {
   config: ReportTableConfig;
   result?: SqlQueryResult;
+  sqlText?: string;
   onClickIssueRef?: (issueNumber: number) => void;
 }
 
-const STATUS_BADGE_MAP: Record<string, string> = {
-  pass: 'text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)]',
-  passed: 'text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)]',
-  ok: 'text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)]',
-  success: 'text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)]',
-  done: 'text-[var(--status-done)] bg-[var(--accent-soft)]',
-  merged: 'text-[var(--status-done)] bg-[var(--accent-soft)]',
-  fail: 'text-[var(--danger)] bg-[var(--danger-soft)]',
-  failed: 'text-[var(--danger)] bg-[var(--danger-soft)]',
-  error: 'text-[var(--danger)] bg-[var(--danger-soft)]',
-  warn: 'text-[var(--warning-fg)] bg-[var(--warning-soft)]',
-  warning: 'text-[var(--warning-fg)] bg-[var(--warning-soft)]',
-  flaky: 'text-[var(--warning-fg)] bg-[var(--warning-soft)]',
-  skip: 'text-[var(--text-muted)] bg-[var(--bg-hover)]',
-  skipped: 'text-[var(--text-muted)] bg-[var(--bg-hover)]',
+type SemanticTone = 'green' | 'red' | 'amber' | 'blue' | 'neutral';
+
+const TONE_PILL_CLASS: Record<SemanticTone, string> = {
+  green: 'text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)]',
+  red: 'text-[var(--danger)] bg-[var(--danger-soft)]',
+  amber: 'text-[var(--warning-fg)] bg-[var(--warning-soft)]',
+  blue: 'text-[var(--accent-fg)] bg-[var(--accent-soft)]',
+  neutral: 'text-[var(--text-secondary)] bg-[var(--bg-hover)]',
+};
+
+const EXACT_STATUS_TONE: Record<string, SemanticTone> = {
+  pass: 'green',
+  passed: 'green',
+  ok: 'green',
+  success: 'green',
+  steady: 'green',
+  stable: 'green',
+  healthy: 'green',
+  done: 'blue',
+  merged: 'blue',
+  fail: 'red',
+  failed: 'red',
+  error: 'red',
+  moved: 'red',
+  regressed: 'red',
+  alert: 'red',
+  warn: 'amber',
+  warning: 'amber',
+  flaky: 'amber',
+  pending: 'amber',
+  skip: 'neutral',
+  skipped: 'neutral',
+};
+
+function resolveSemanticTone(rawValue: unknown, explicitTone?: unknown): SemanticTone | null {
+  if (typeof explicitTone === 'string') {
+    const t = explicitTone.trim().toLowerCase();
+    if (t === 'green' || t === 'success' || t === 'ok' || t === 'steady' || t === 'pass') return 'green';
+    if (t === 'red' || t === 'danger' || t === 'error' || t === 'moved' || t === 'fail') return 'red';
+    if (t === 'amber' || t === 'yellow' || t === 'warn' || t === 'warning') return 'amber';
+    if (t === 'blue' || t === 'accent' || t === 'info') return 'blue';
+    if (t === 'neutral' || t === 'gray' || t === 'muted') return 'neutral';
+  }
+  if (typeof rawValue !== 'string') return null;
+  const lower = rawValue.trim().toLowerCase();
+  if (!lower) return null;
+  if (EXACT_STATUS_TONE[lower]) return EXACT_STATUS_TONE[lower];
+  if (
+    lower.includes('accepted run') ||
+    lower.includes('no baseline') ||
+    lower.includes('without baseline') ||
+    lower.includes('insufficient')
+  ) {
+    return 'amber';
+  }
+  return null;
+}
+
+/** Parse a sparkline cell value (JS array, JSON array string, or comma-separated numbers/nulls) */
+function parseSparklineSeries(raw: unknown): (number | null)[] {
+  let arr: unknown[] | null = null;
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) arr = parsed;
+      } catch {
+        arr = null;
+      }
+    }
+    if (!arr) {
+      arr = trimmed.split(',').map((s) => {
+        const v = s.trim();
+        if (!v || v === 'null' || v === '—' || v === '-') return null;
+        return Number(v);
+      });
+    }
+  }
+  if (!arr) return [];
+  return arr.map((v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  });
+}
+
+const InlineCellSparkline: React.FC<{
+  series: (number | null)[];
+  tone?: SemanticTone | null;
+}> = ({ series, tone }) => {
+  const numeric = series.filter((v): v is number => v !== null);
+  if (numeric.length === 0) {
+    return <span className="text-[var(--text-faint)]">—</span>;
+  }
+
+  const width = 108;
+  const height = 24;
+  const padX = 4;
+  const padY = 4;
+  const rawMin = Math.min(...numeric);
+  const rawMax = Math.max(...numeric);
+  const mid = (rawMin + rawMax) / 2;
+  // Keep nearly-steady series visually calm instead of blowing up tiny 0.1% jitter
+  const minSpan = Math.max(Math.abs(mid) * 0.08, 1e-6);
+  const span = Math.max(rawMax - rawMin, minSpan);
+  const lo = mid - span / 2;
+
+  const coords: ({ x: number; y: number } | null)[] = series.map((v, idx) => {
+    if (v === null) return null;
+    const x =
+      series.length === 1
+        ? width / 2
+        : padX + (idx / Math.max(1, series.length - 1)) * (width - padX * 2);
+    const y = height - padY - ((v - lo) / span) * (height - padY * 2);
+    return { x, y };
+  });
+
+  // Split into contiguous polyline segments and isolated single dots (handles missing nights cleanly)
+  const segments: { x: number; y: number }[][] = [];
+  const isolatedDots: { x: number; y: number }[] = [];
+  let current: { x: number; y: number }[] = [];
+  let lastPoint: { x: number; y: number } | null = null;
+
+  for (const pt of coords) {
+    if (pt) {
+      current.push(pt);
+      lastPoint = pt;
+    } else if (current.length > 0) {
+      if (current.length === 1) isolatedDots.push(current[0]);
+      else segments.push(current);
+      current = [];
+    }
+  }
+  if (current.length > 0) {
+    if (current.length === 1) isolatedDots.push(current[0]);
+    else segments.push(current);
+  }
+
+  const strokeColor = 'var(--accent)';
+  const endDotColor =
+    tone === 'red'
+      ? 'var(--danger)'
+      : tone === 'amber'
+        ? 'var(--warning-fg)'
+        : 'var(--accent)';
+
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      className="inline-block align-middle overflow-visible"
+      aria-hidden="true"
+    >
+      {segments.map((seg, idx) => (
+        <polyline
+          key={idx}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth="1.65"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={seg.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+        />
+      ))}
+      {isolatedDots.map((p, idx) => (
+        <circle
+          key={`iso-${idx}`}
+          cx={p.x}
+          cy={p.y}
+          r={3}
+          fill={strokeColor}
+        />
+      ))}
+      {lastPoint && (
+        <circle
+          cx={lastPoint.x}
+          cy={lastPoint.y}
+          r={3.2}
+          fill={endDotColor}
+        />
+      )}
+    </svg>
+  );
 };
 
 export const ReportDataTable: React.FC<ReportDataTableProps> = ({
   config,
   result,
+  sqlText,
   onClickIssueRef,
 }) => {
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<string | null>(config.sortBy ?? null);
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(config.sortDir ?? 'desc');
   const [page, setPage] = useState(0);
+  const [showSql, setShowSql] = useState(false);
 
   const columns: ReportTableColumnConfig[] = useMemo(() => {
     if (config.columns && config.columns.length > 0) {
@@ -45,14 +229,17 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         typeof c === 'string' ? { key: c, label: c } : { ...c, label: c.label ?? c.key }
       );
     }
-    return (result?.columns ?? []).map((col) => ({ key: col, label: col }));
-  }, [config.columns, result?.columns]);
+    return (result?.columns ?? [])
+      .filter((col) => col !== config.groupBy)
+      .map((col) => ({ key: col, label: col }));
+  }, [config.columns, config.groupBy, result?.columns]);
 
   // Detect numeric columns so numbers automatically right-align with tabular-nums
   const numericCols = useMemo(() => {
     const set = new Set<string>();
     const rows = result?.rows ?? [];
     for (const col of columns) {
+      if (col.type === 'sparkline' || col.type === 'badge') continue;
       if (col.format) {
         set.add(col.key);
         continue;
@@ -77,13 +264,21 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     const rows = result?.rows ?? [];
     const q = search.trim().toLowerCase();
     const filtered = q
-      ? rows.filter((row) =>
-          columns.some((col) =>
+      ? rows.filter((row) => {
+          if (
+            config.groupBy &&
+            String(row[config.groupBy] ?? '')
+              .toLowerCase()
+              .includes(q)
+          ) {
+            return true;
+          }
+          return columns.some((col) =>
             String(row[col.key] ?? '')
               .toLowerCase()
               .includes(q)
-          )
-        )
+          );
+        })
       : rows;
 
     if (!sortBy) return filtered;
@@ -99,12 +294,29 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
       }
       return String(va).localeCompare(String(vb), undefined, { numeric: true }) * dir;
     });
-  }, [result?.rows, search, columns, sortBy, sortDir]);
+  }, [result?.rows, search, columns, config.groupBy, sortBy, sortDir]);
 
-  const pageSize = config.pageSize ?? 20;
+  const isGrouped = Boolean(config.groupBy);
+  const pageSize = isGrouped ? 200 : (config.pageSize ?? 25);
   const totalPages = Math.max(1, Math.ceil(filteredSorted.length / pageSize));
   const clampedPage = Math.min(page, totalPages - 1);
   const pageRows = filteredSorted.slice(clampedPage * pageSize, (clampedPage + 1) * pageSize);
+
+  const groupedSections = useMemo(() => {
+    if (!config.groupBy) return null;
+    const map = new Map<string, Record<string, unknown>[]>();
+    for (const row of pageRows) {
+      const rawGroup = row[config.groupBy];
+      const label =
+        rawGroup === null || rawGroup === undefined || rawGroup === ''
+          ? 'Other'
+          : String(rawGroup);
+      const list = map.get(label) ?? [];
+      list.push(row);
+      map.set(label, list);
+    }
+    return Array.from(map.entries());
+  }, [pageRows, config.groupBy]);
 
   const toggleSort = (key: string) => {
     if (sortBy === key) {
@@ -116,78 +328,219 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     setPage(0);
   };
 
-  const renderCell = (val: unknown, col: ReportTableColumnConfig) => {
-    if (val === null || val === undefined || val === '') {
-      return <span className="text-[var(--text-faint)]">—</span>;
+  const renderCell = (row: Record<string, unknown>, col: ReportTableColumnConfig) => {
+    const val = row[col.key];
+    const subtext = col.subtextColumn ? row[col.subtextColumn] : undefined;
+    const tag = col.tagColumn ? row[col.tagColumn] : undefined;
+    const explicitTone = col.toneColumn ? row[col.toneColumn] : undefined;
+
+    if (col.type === 'sparkline') {
+      const series = parseSparklineSeries(val);
+      const tone = resolveSemanticTone(explicitTone ?? row.status, explicitTone);
+      return <InlineCellSparkline series={series} tone={tone} />;
     }
-    if (col.format) {
-      return formatReportValue(val, col.format);
+
+    if (col.type === 'badge') {
+      if (val === null || val === undefined || val === '') {
+        return <span className="text-[var(--text-faint)]">—</span>;
+      }
+      const tone = resolveSemanticTone(val, explicitTone) ?? 'neutral';
+      return (
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11.5px] font-medium whitespace-nowrap ${TONE_PILL_CLASS[tone]}`}
+        >
+          {String(val)}
+        </span>
+      );
     }
-    if (typeof val === 'string') {
-      const badgeClass = STATUS_BADGE_MAP[val.trim().toLowerCase()];
-      if (badgeClass) {
-        return (
-          <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium ${badgeClass}`}>
-            {val}
+
+    const renderPrimary = () => {
+      if (val === null || val === undefined || val === '') {
+        return <span className="text-[var(--text-faint)]">—</span>;
+      }
+      if (col.format) {
+        return formatReportValue(val, col.format, col.precision);
+      }
+      if (typeof val === 'string') {
+        const autoTone = !subtext && !tag ? resolveSemanticTone(val, explicitTone) : null;
+        if (autoTone) {
+          return (
+            <span
+              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${TONE_PILL_CLASS[autoTone]}`}
+            >
+              {val}
+            </span>
+          );
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+          return (
+            <span className="whitespace-nowrap tabular-nums text-[var(--text-secondary)]">
+              {val.trim()}
+            </span>
+          );
+        }
+        const issueMatch = val.match(/^#(\d+)$/);
+        if (issueMatch && onClickIssueRef) {
+          const num = Number(issueMatch[1]);
+          return (
+            <button
+              type="button"
+              onClick={() => onClickIssueRef(num)}
+              className="whitespace-nowrap font-mono-tabular text-[12px] text-[var(--accent-fg)] bg-[var(--accent-soft)] px-1.5 py-0.5 rounded hover:underline cursor-pointer"
+            >
+              #{num}
+            </button>
+          );
+        }
+        return val;
+      }
+      if (typeof val === 'number') {
+        return formatReportValue(val, 'number', col.precision);
+      }
+      return String(val);
+    };
+
+    const primaryNode = (
+      <span className={col.bold ? 'font-semibold text-[var(--text-primary)]' : undefined}>
+        {renderPrimary()}
+      </span>
+    );
+
+    if (tag !== null && tag !== undefined && String(tag).trim() !== '') {
+      return (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {primaryNode}
+          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10.5px] font-medium bg-[var(--bg-hover)] text-[var(--text-muted)]">
+            {String(tag)}
           </span>
-        );
-      }
-      // ISO date string (YYYY-MM-DD) stays on one crisp line
-      if (/^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
-        return <span className="whitespace-nowrap tabular-nums text-[var(--text-secondary)]">{val.trim()}</span>;
-      }
-      // Clickable #123 issue ref
-      const issueMatch = val.match(/^#(\d+)$/);
-      if (issueMatch && onClickIssueRef) {
-        const num = Number(issueMatch[1]);
-        return (
-          <button
-            type="button"
-            onClick={() => onClickIssueRef(num)}
-            className="whitespace-nowrap font-mono-tabular text-[12px] text-[var(--accent-fg)] bg-[var(--accent-soft)] px-1.5 py-0.5 rounded hover:underline cursor-pointer"
-          >
-            #{num}
-          </button>
-        );
-      }
-      return val;
+        </div>
+      );
     }
-    if (typeof val === 'number') {
-      return formatReportValue(val, 'number');
+
+    if (subtext !== null && subtext !== undefined && String(subtext).trim() !== '') {
+      return (
+        <div className="flex flex-col leading-snug">
+          <span>{primaryNode}</span>
+          <span className="text-[11px] text-[var(--text-muted)] font-normal">
+            {String(subtext)}
+          </span>
+        </div>
+      );
     }
-    return String(val);
+
+    return primaryNode;
   };
 
+  const renderDataRow = (row: Record<string, unknown>, rIdx: number) => (
+    <tr
+      key={rIdx}
+      className="border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]"
+    >
+      {columns.map((col) => {
+        const isNumeric = col.align === 'right' || (!col.align && numericCols.has(col.key));
+        return (
+          <td
+            key={col.key}
+            className={`px-3.5 py-2.5 align-middle text-[var(--text-primary)] ${
+              isNumeric
+                ? 'text-right tabular-nums'
+                : col.align === 'center'
+                  ? 'text-center'
+                  : 'text-left'
+            }`}
+          >
+            {renderCell(row, col)}
+          </td>
+        );
+      })}
+    </tr>
+  );
+
+  const showHeader = Boolean(
+    config.title || config.subtitle || config.rightLabel || config.search !== false || sqlText
+  );
+
   return (
-    <div className="my-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden">
-      {(config.title || config.search !== false) && (
-        <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
+    <div className="my-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden group">
+      {showHeader && (
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-[var(--border-subtle)] flex-wrap">
+          <div className="flex items-baseline gap-2.5 min-w-0 flex-wrap">
             {config.title && (
-              <h4 className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+              <h4 className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
                 {config.title}
               </h4>
             )}
-            <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
-              {filteredSorted.length.toLocaleString()} {filteredSorted.length === 1 ? 'row' : 'rows'}
-            </span>
+            {config.subtitle ? (
+              <span className="text-[12.5px] text-[var(--text-muted)] truncate">
+                {config.subtitle}
+              </span>
+            ) : (
+              <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
+                {filteredSorted.length.toLocaleString()}{' '}
+                {filteredSorted.length === 1 ? 'row' : 'rows'}
+              </span>
+            )}
           </div>
 
-          {config.search !== false && (
-            <div className="relative w-52 max-w-full">
-              <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(0);
-                }}
-                placeholder="Filter rows…"
-                className="w-full pl-7 pr-2.5 py-1 text-[12px] rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)]"
-              />
-            </div>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {config.rightLabel && (
+              <span className="text-[12px] text-[var(--text-muted)]">{config.rightLabel}</span>
+            )}
+
+            {config.search !== false && (
+              <div className="relative w-48 max-w-full">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(0);
+                  }}
+                  placeholder="Filter rows…"
+                  className="w-full pl-7 pr-2.5 py-1 text-[12px] rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)]"
+                />
+              </div>
+            )}
+
+            {sqlText && (
+              <button
+                type="button"
+                onClick={() => setShowSql((v) => !v)}
+                title={
+                  result
+                    ? `Inspect SQL · ${config.query} (${result.rows.length} rows · ${result.durationMs}ms)`
+                    : `Inspect SQL · ${config.query}`
+                }
+                aria-label={`Inspect SQL for ${config.query}`}
+                className={`p-1 rounded transition-opacity cursor-pointer shrink-0 ${
+                  showSql
+                    ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
+                    : 'opacity-45 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <Code2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showSql && sqlText && (
+        <div className="border-b border-[var(--border-subtle)] bg-[var(--code-bg)] px-4 py-2.5 space-y-1">
+          <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--text-secondary)]">SQL · {config.query}</span>
+            {result && (
+              <span>
+                {result.error
+                  ? 'error'
+                  : `${result.rows.length.toLocaleString()} ${result.rows.length === 1 ? 'row' : 'rows'} · ${result.durationMs}ms`}
+              </span>
+            )}
+          </div>
+          <pre className="m-0 text-[11.5px] font-mono-tabular text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap">
+            {sqlText}
+          </pre>
         </div>
       )}
 
@@ -211,68 +564,64 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
                 {columns.map((col) => {
                   const isNumeric = col.align === 'right' || (!col.align && numericCols.has(col.key));
                   const isSorted = sortBy === col.key;
+                  const sortable = col.type !== 'sparkline';
                   return (
                     <th
                       key={col.key}
-                      className={`px-3 py-2 font-medium text-[var(--text-secondary)] whitespace-nowrap select-none ${
+                      className={`px-3.5 py-2 font-medium text-[var(--text-secondary)] whitespace-nowrap select-none ${
                         isNumeric ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => toggleSort(col.key)}
-                        className={`inline-flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer ${
-                          isNumeric ? 'flex-row-reverse' : ''
-                        }`}
-                      >
-                        <span>{col.label || col.key}</span>
-                        {isSorted ? (
-                          sortDir === 'asc' ? (
-                            <ArrowUp className="w-3 h-3 text-[var(--accent-fg)]" />
+                      {sortable ? (
+                        <button
+                          type="button"
+                          onClick={() => toggleSort(col.key)}
+                          className={`inline-flex items-center gap-1 hover:text-[var(--text-primary)] transition-colors cursor-pointer ${
+                            isNumeric ? 'flex-row-reverse' : ''
+                          }`}
+                        >
+                          <span>{col.label || col.key}</span>
+                          {isSorted ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3 h-3 text-[var(--accent-fg)]" />
+                            ) : (
+                              <ArrowDown className="w-3 h-3 text-[var(--accent-fg)]" />
+                            )
                           ) : (
-                            <ArrowDown className="w-3 h-3 text-[var(--accent-fg)]" />
-                          )
-                        ) : (
-                          <ArrowUpDown className="w-3 h-3 opacity-35" />
-                        )}
-                      </button>
+                            <ArrowUpDown className="w-3 h-3 opacity-30" />
+                          )}
+                        </button>
+                      ) : (
+                        <span>{col.label || col.key}</span>
+                      )}
                     </th>
                   );
                 })}
               </tr>
             </thead>
             <tbody>
-              {pageRows.map((row, rIdx) => (
-                <tr
-                  key={rIdx}
-                  className="border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]"
-                >
-                  {columns.map((col) => {
-                    const isNumeric = col.align === 'right' || (!col.align && numericCols.has(col.key));
-                    return (
-                      <td
-                        key={col.key}
-                        className={`px-3 py-2 text-[var(--text-primary)] ${
-                          isNumeric
-                            ? 'text-right tabular-nums'
-                            : col.align === 'center'
-                              ? 'text-center'
-                              : 'text-left'
-                        }`}
-                      >
-                        {renderCell(row[col.key], col)}
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
+              {groupedSections
+                ? groupedSections.map(([groupLabel, groupRows]) => (
+                    <React.Fragment key={groupLabel}>
+                      <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-group)]/65">
+                        <td
+                          colSpan={columns.length}
+                          className="px-3.5 py-2 text-[12px] font-semibold text-[var(--text-primary)]"
+                        >
+                          {groupLabel}
+                        </td>
+                      </tr>
+                      {groupRows.map((row, rIdx) => renderDataRow(row, rIdx))}
+                    </React.Fragment>
+                  ))
+                : pageRows.map((row, rIdx) => renderDataRow(row, rIdx))}
             </tbody>
           </table>
         </div>
       )}
 
       {totalPages > 1 && (
-        <div className="flex items-center justify-between px-3.5 py-2 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between px-4 py-2 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-muted)]">
           <span className="tabular-nums">
             Page {clampedPage + 1} of {totalPages}
           </span>

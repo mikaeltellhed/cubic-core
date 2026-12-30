@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Code2 } from 'lucide-react';
 import type { Markish } from '@observablehq/plot';
 import type { ReportChartConfig } from '../../services/reports/parser';
 import { formatReportValue, type SqlQueryResult } from '../../services/reports/sqlEngine';
@@ -6,6 +7,7 @@ import { formatReportValue, type SqlQueryResult } from '../../services/reports/s
 interface ReportChartProps {
   config: ReportChartConfig;
   result?: SqlQueryResult;
+  sqlText?: string;
 }
 
 const SERIES_PALETTE = [
@@ -29,11 +31,12 @@ function maybeParseDate(val: unknown): unknown {
   return val;
 }
 
-export const ReportChart: React.FC<ReportChartProps> = ({ config, result }) => {
+export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlText }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(640);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [themeTick, setThemeTick] = useState(0);
+  const [showSql, setShowSql] = useState(false);
 
   // Observe container resize so Observable Plot SVGs stay razor-sharp at any width
   useEffect(() => {
@@ -242,9 +245,9 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result }) => {
   }, [config, result, preparedRows, containerWidth, themeTick]);
 
   return (
-    <div className="my-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5">
-      {(config.title || config.subtitle) && (
-        <div className="mb-2.5">
+    <div className="my-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 group">
+      <div className="flex items-start justify-between gap-2 mb-2">
+        <div className="min-w-0">
           {config.title && (
             <h4 className="text-[13.5px] font-semibold text-[var(--text-primary)] leading-snug">
               {config.title}
@@ -253,6 +256,43 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result }) => {
           {config.subtitle && (
             <p className="text-[12px] text-[var(--text-muted)] mt-0.5">{config.subtitle}</p>
           )}
+        </div>
+        {sqlText && (
+          <button
+            type="button"
+            onClick={() => setShowSql((v) => !v)}
+            title={
+              result
+                ? `Inspect SQL · ${config.query} (${result.rows.length} rows · ${result.durationMs}ms)`
+                : `Inspect SQL · ${config.query}`
+            }
+            aria-label={`Inspect SQL for ${config.query}`}
+            className={`p-1 rounded transition-opacity cursor-pointer shrink-0 ${
+              showSql
+                ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
+                : 'opacity-45 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+
+      {showSql && sqlText && (
+        <div className="mb-3 rounded-md border border-[var(--border-subtle)] bg-[var(--code-bg)] px-3 py-2 space-y-1">
+          <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[var(--text-muted)]">
+            <span className="font-medium text-[var(--text-secondary)]">SQL · {config.query}</span>
+            {result && (
+              <span>
+                {result.error
+                  ? 'error'
+                  : `${result.rows.length.toLocaleString()} ${result.rows.length === 1 ? 'row' : 'rows'} · ${result.durationMs}ms`}
+              </span>
+            )}
+          </div>
+          <pre className="m-0 text-[11.5px] font-mono-tabular text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap">
+            {sqlText}
+          </pre>
         </div>
       )}
 

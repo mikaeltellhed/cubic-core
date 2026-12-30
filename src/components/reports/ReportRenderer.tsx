@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ChevronDown,
-  ChevronRight,
   Database,
   ExternalLink,
   KeyRound,
@@ -57,8 +55,13 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>({});
   const [totalDurationMs, setTotalDurationMs] = useState(0);
   const [fatalError, setFatalError] = useState<string | null>(null);
-  const [expandedSqlIds, setExpandedSqlIds] = useState<Record<string, boolean>>({});
   const [localReloadTick, setLocalReloadTick] = useState(0);
+
+  const sqlByName = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const q of parsed.sqlQueries) map[q.name] = q.sql;
+    return map;
+  }, [parsed.sqlQueries]);
 
   // Per-repo Fine-Grained PAT inline connection form state
   const [tokenInputs, setTokenInputs] = useState<Record<string, string>>({});
@@ -349,51 +352,22 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
 
         if (block.kind === 'sql') {
           const res = queryResults[block.name];
-          const isOpen = Boolean(expandedSqlIds[block.id] || res?.error);
+          // Keep the document clean: successful SQL definitions are inspectable via the </>
+          // icon on each visualization; only surface inline cards here if a query errored.
+          if (!res?.error) return null;
           return (
             <div
               key={block.id}
-              className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-group)] overflow-hidden"
+              className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3.5 py-2.5 space-y-1.5"
             >
-              <button
-                type="button"
-                onClick={() =>
-                  setExpandedSqlIds((prev) => ({ ...prev, [block.id]: !prev[block.id] }))
-                }
-                className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-[11.5px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-1.5 min-w-0">
-                  {isOpen ? (
-                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span className="font-mono-tabular font-medium text-[var(--text-secondary)]">
-                    SQL · {block.name}
-                  </span>
-                </span>
-                <span className="tabular-nums shrink-0">
-                  {loading && !res ? (
-                    'running…'
-                  ) : res?.error ? (
-                    <span className="text-[var(--danger)]">error</span>
-                  ) : res ? (
-                    `${res.rows.length.toLocaleString()} ${res.rows.length === 1 ? 'row' : 'rows'} · ${res.durationMs}ms`
-                  ) : (
-                    'idle'
-                  )}
-                </span>
-              </button>
-              {isOpen && (
-                <div className="border-t border-[var(--border-subtle)] bg-[var(--code-bg)] px-3 py-2.5 space-y-2">
-                  <pre className="m-0 text-[12px] font-mono-tabular text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap">
-                    {block.sql}
-                  </pre>
-                  {res?.error && (
-                    <div className="text-[12px] text-[var(--danger)]">{res.error}</div>
-                  )}
-                </div>
-              )}
+              <div className="flex items-center justify-between text-[11.5px] font-mono-tabular text-[var(--danger)]">
+                <span className="font-semibold">SQL error · {block.name}</span>
+                <span>{res.durationMs}ms</span>
+              </div>
+              <div className="text-[12px] text-[var(--danger)]">{res.error}</div>
+              <pre className="m-0 pt-1 text-[11.5px] font-mono-tabular text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap">
+                {block.sql}
+              </pre>
             </div>
           );
         }
@@ -409,7 +383,15 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
               </div>
             );
           }
-          return <ReportKpiGrid key={block.id} items={block.items} queryResults={queryResults} />;
+          return (
+            <ReportKpiGrid
+              key={block.id}
+              items={block.items}
+              variant={block.variant}
+              queryResults={queryResults}
+              sqlByName={sqlByName}
+            />
+          );
         }
 
         if (block.kind === 'chart') {
@@ -428,6 +410,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
               key={block.id}
               config={block.config}
               result={queryResults[block.config.query]}
+              sqlText={sqlByName[block.config.query]}
             />
           );
         }
@@ -448,6 +431,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
               key={block.id}
               config={block.config}
               result={queryResults[block.config.query]}
+              sqlText={sqlByName[block.config.query]}
               onClickIssueRef={onClickIssueRef}
             />
           );

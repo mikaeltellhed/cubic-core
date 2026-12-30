@@ -80,7 +80,15 @@ export async function executeReportQueries(
 /** Format a numeric/scalar value using Cubic Report format presets */
 export function formatReportValue(
   val: unknown,
-  format?: 'number' | 'integer' | 'percent' | 'currency' | 'duration_s' | 'bytes',
+  format?:
+    | 'number'
+    | 'integer'
+    | 'percent'
+    | 'signed_percent'
+    | 'signed_number'
+    | 'currency'
+    | 'duration_s'
+    | 'bytes',
   precision?: number
 ): string {
   if (val === null || val === undefined || val === '') return '—';
@@ -93,6 +101,20 @@ export function formatReportValue(
       const pct = Math.abs(num) <= 1.5 ? num * 100 : num;
       const digits = precision ?? (Math.abs(pct) >= 100 ? 0 : 1);
       return `${pct.toFixed(digits)}%`;
+    }
+    case 'signed_percent': {
+      const pct = Math.abs(num) <= 1.5 ? num * 100 : num;
+      const digits = precision ?? 1;
+      const sign = pct < 0 ? '−' : '+';
+      return `${sign}${Math.abs(pct).toFixed(digits)}%`;
+    }
+    case 'signed_number': {
+      const sign = num < 0 ? '−' : '+';
+      const formatted = new Intl.NumberFormat(undefined, {
+        minimumFractionDigits: precision ?? 0,
+        maximumFractionDigits: precision ?? 2,
+      }).format(Math.abs(num));
+      return `${sign}${formatted}`;
     }
     case 'integer':
       return new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 }).format(Math.round(num));

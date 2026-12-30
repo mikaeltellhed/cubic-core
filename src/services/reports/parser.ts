@@ -21,9 +21,13 @@ export type ReportValueFormat =
   | 'number'
   | 'integer'
   | 'percent'
+  | 'signed_percent'
+  | 'signed_number'
   | 'currency'
   | 'duration_s'
   | 'bytes';
+
+export type ReportKpiVariant = 'cards' | 'minimal';
 
 export interface ReportKpiItem {
   query: string;
@@ -68,13 +72,22 @@ export interface ReportChartConfig {
 export interface ReportTableColumnConfig {
   key: string;
   label?: string;
+  type?: 'text' | 'sparkline' | 'badge';
   format?: ReportValueFormat;
+  precision?: number;
   align?: 'left' | 'right' | 'center';
+  bold?: boolean;
+  subtextColumn?: string;
+  tagColumn?: string;
+  toneColumn?: string;
 }
 
 export interface ReportTableConfig {
   query: string;
   title?: string;
+  subtitle?: string;
+  rightLabel?: string;
+  groupBy?: string;
   columns?: (string | ReportTableColumnConfig)[];
   search?: boolean;
   pageSize?: number;
@@ -85,7 +98,13 @@ export interface ReportTableConfig {
 export type ReportBlock =
   | { kind: 'markdown'; id: string; content: string }
   | { kind: 'sql'; id: string; name: string; sql: string }
-  | { kind: 'kpi'; id: string; items: ReportKpiItem[]; parseError?: string }
+  | {
+      kind: 'kpi';
+      id: string;
+      items: ReportKpiItem[];
+      variant?: ReportKpiVariant;
+      parseError?: string;
+    }
   | { kind: 'chart'; id: string; config: ReportChartConfig | null; parseError?: string }
   | { kind: 'table'; id: string; config: ReportTableConfig | null; parseError?: string };
 
@@ -237,8 +256,8 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
     } else if (lowerInfo === 'kpi') {
       try {
         const parsed = parseBlockConfig(rawContent);
-        const items = normalizeKpiItems(parsed);
-        blocks.push({ kind: 'kpi', id: `kpi-${blockIndex++}`, items });
+        const { items, variant } = normalizeKpiBlock(parsed);
+        blocks.push({ kind: 'kpi', id: `kpi-${blockIndex++}`, items, variant });
       } catch (err) {
         blocks.push({
           kind: 'kpi',
@@ -303,13 +322,25 @@ function parseBlockConfig(raw: string): unknown {
   return parseLooseYaml(trimmed);
 }
 
-function normalizeKpiItems(raw: unknown): ReportKpiItem[] {
+function normalizeKpiBlock(raw: unknown): {
+  items: ReportKpiItem[];
+  variant: ReportKpiVariant;
+} {
   let list: unknown[];
+  let variant: ReportKpiVariant = 'cards';
   if (Array.isArray(raw)) {
     list = raw;
   } else if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).items)) {
-    list = (raw as Record<string, unknown>).items as unknown[];
+    const obj = raw as Record<string, unknown>;
+    list = obj.items as unknown[];
+    if (obj.variant === 'minimal' || obj.variant === 'cards') {
+      variant = obj.variant;
+    }
   } else if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (obj.variant === 'minimal' || obj.variant === 'cards') {
+      variant = obj.variant;
+    }
     list = [raw];
   } else {
     throw new Error('KPI block must be an object or a list of KPI items.');
@@ -342,7 +373,7 @@ function normalizeKpiItems(raw: unknown): ReportKpiItem[] {
   if (items.length === 0) {
     throw new Error('KPI block contained no valid items.');
   }
-  return items;
+  return { items, variant };
 }
 
 function normalizeChartConfig(raw: unknown): ReportChartConfig {
@@ -419,13 +450,33 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
       } else if (c && typeof c === 'object' && !Array.isArray(c)) {
         const co = c as Record<string, unknown>;
         if (typeof co.key === 'string' && co.key.trim()) {
+          const rawType = typeof co.type === 'string' ? co.type.trim().toLowerCase() : undefined;
+          const colType: ReportTableColumnConfig['type'] =
+            rawType === 'sparkline' || rawType === 'badge' || rawType === 'text'
+              ? rawType
+              : undefined;
           columns.push({
             key: co.key.trim(),
             label: typeof co.label === 'string' ? co.label : undefined,
+            type: colType,
             format: normalizeValueFormat(co.format),
+            precision: typeof co.precision === 'number' ? co.precision : undefined,
             align:
               co.align === 'left' || co.align === 'right' || co.align === 'center'
                 ? co.align
+                : undefined,
+            bold: typeof co.bold === 'boolean' ? co.bold : undefined,
+            subtextColumn:
+              typeof co.subtextColumn === 'string' && co.subtextColumn.trim()
+                ? co.subtextColumn.trim()
+                : undefined,
+            tagColumn:
+              typeof co.tagColumn === 'string' && co.tagColumn.trim()
+                ? co.tagColumn.trim()
+                : undefined,
+            toneColumn:
+              typeof co.toneColumn === 'string' && co.toneColumn.trim()
+                ? co.toneColumn.trim()
                 : undefined,
           });
         }
@@ -436,12 +487,15 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
   return {
     query,
     title: typeof o.title === 'string' ? o.title : undefined,
+    subtitle: typeof o.subtitle === 'string' ? o.subtitle : undefined,
+    rightLabel: typeof o.rightLabel === 'string' ? o.rightLabel : undefined,
+    groupBy: typeof o.groupBy === 'string' && o.groupBy.trim() ? o.groupBy.trim() : undefined,
     columns,
     search: o.search !== false,
     pageSize:
       typeof o.pageSize === 'number' && Number.isFinite(o.pageSize)
         ? Math.max(5, Math.min(200, Math.floor(o.pageSize)))
-        : 20,
+        : 25,
     sortBy: typeof o.sortBy === 'string' ? o.sortBy.trim() : undefined,
     sortDir: o.sortDir === 'asc' || o.sortDir === 'desc' ? o.sortDir : undefined,
   };
@@ -454,6 +508,8 @@ function normalizeValueFormat(raw: unknown): ReportValueFormat | undefined {
     f === 'number' ||
     f === 'integer' ||
     f === 'percent' ||
+    f === 'signed_percent' ||
+    f === 'signed_number' ||
     f === 'currency' ||
     f === 'duration_s' ||
     f === 'bytes'

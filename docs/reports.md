@@ -111,31 +111,33 @@ LIMIT 1
 ```
 ````
 
-In the rendered report, each `sql` block collapses into a clean **SQL · `<name>` · N rows · Xms** inspector pill that readers can expand to inspect the exact query.
+In the rendered report, valid `sql` blocks are hidden from the document flow so the page reads cleanly. Every KPI strip, chart, and table shows a subtle **`</>`** icon in its top-right corner so readers can expand and inspect the exact SQL query, row count, and runtime on demand. (If a query has a syntax error, it surfaces inline immediately.)
 
 ---
 
-### 4. KPI Cards (` ```kpi `)
+### 4. KPI Cards & Minimal Summary Strips (` ```kpi `)
 
-Display one or more metric cards in a responsive grid (1–4 columns) reading row 0 of a named query. Supports both YAML and JSON syntax.
+Display one or more metrics reading row 0 of a named query. Supports both `cards` (default bordered grid) and `minimal` (borderless editorial summary row like `8 cases · 6 steady · 1 moved`).
 
 ````markdown
 ```kpi
-- query: latest
-  value: pass_rate
-  label: Pass Rate
-  format: percent          # number | integer | percent | currency | duration_s | bytes
-  delta: pass_delta        # optional delta column name
-  deltaFormat: percent     # optional (defaults to format)
-  deltaLabel: vs prev      # optional suffix
-  invertDelta: false       # true = negative delta is green (e.g. latency or errors)
-  sparklineQuery: trend    # optional series query for inline sparkline
-  sparklineY: pass_rate
-- query: latest
-  value: avg_latency_s
-  label: Avg Latency
-  format: duration_s
-  invertDelta: true
+variant: minimal           # optional: cards (default) | minimal
+items:
+  - query: latest
+    value: pass_rate
+    label: Pass Rate
+    format: percent        # number | integer | percent | signed_percent | signed_number | currency | duration_s | bytes
+    delta: pass_delta      # optional delta column name
+    deltaFormat: percent   # optional (defaults to format)
+    deltaLabel: vs prev    # optional suffix
+    invertDelta: false     # true = negative delta is green (e.g. latency or errors)
+    sparklineQuery: trend  # optional series query for inline sparkline
+    sparklineY: pass_rate
+  - query: latest
+    value: avg_latency_s
+    label: Avg Latency
+    format: duration_s
+    invertDelta: true
 ```
 ````
 
@@ -167,30 +169,47 @@ grid: true
 
 ---
 
-### 6. Interactive Tables (` ```table `)
+### 6. Interactive Tables & Grouped Eval Data Grids (` ```table `)
 
-Renders a sortable, searchable, paginated table with right-aligned tabular numbers, automatic status pills (`pass`, `fail`, `warn`, `error`, `ok`, `flaky`, `skipped`, `done`, `merged`), and clickable `#123` issue references.
+Renders a sortable, searchable, paginated table — or a grouped analytical scorecard with **inline sparklines**, **subtext units**, **tag pills**, **signed deltas**, and **semantic status badges**:
 
 ````markdown
 ```table
-query: failed_cases
-title: Failing Eval Cases
-search: true
-pageSize: 20
-sortBy: duration_s
-sortDir: desc
+query: epd_evals
+title: EPD evals
+subtitle: Night of 27 December 2026
+rightLabel: GWP-total, A1–A3
+groupBy: category               # renders full-width section headers for each group
+search: false
 columns:
-  - key: case_id
+  - key: case_name
     label: Case
+    bold: true
+    tagColumn: tag              # optional subtle pill beside title (e.g. "Sample")
+  - key: history_series         # JSON array "[2.61, 2.60, null, 2.62]" or comma-separated numbers
+    label: Last 8 nights
+    type: sparkline             # renders SVG sparkline (null gaps show isolated dots)
+    toneColumn: status          # colors terminal dot red on "Moved"/"fail", accent otherwise
+  - key: latest_value
+    label: Latest result
+    format: number
+    precision: 1
+    bold: true
+    subtextColumn: unit_note    # muted second line directly under the number (e.g. "kg CO₂ eq per kg")
+  - key: delta_pct
+    label: Against previous 5
+    format: signed_percent      # renders "+0.0%", "+7.6%", "−0.5%"
+  - key: spread_pct
+    label: Spread, last 5
+    format: percent
   - key: status
     label: Status
-  - key: duration_s
-    label: Duration
-    format: duration_s
-  - key: issue_ref
-    label: Linked Issue
+    type: badge                 # auto-colors Steady/pass (green), Moved/fail (red), accepted runs/warn (amber)
+    toneColumn: status_tone     # optional explicit override: green | red | amber | blue | neutral
 ```
 ````
+
+> **Sparkline tip:** In SQLite, you can build a sparkline column directly from a JSONL history table using `json_group_array(value)`! Missing runs (`null`) automatically render as isolated dots so sparse series stay visually honest.
 
 ---
 

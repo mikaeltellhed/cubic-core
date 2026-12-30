@@ -128,9 +128,100 @@ columns:
     expect(tableBlock.kind).toBe('table');
     if (tableBlock.kind === 'table') {
       expect(tableBlock.config?.columns).toEqual([
-        { key: 'run_date', label: 'Date', format: undefined, align: undefined },
-        { key: 'pass_rate', label: 'Pass Rate', format: 'percent', align: undefined },
+        {
+          key: 'run_date',
+          label: 'Date',
+          type: undefined,
+          format: undefined,
+          precision: undefined,
+          align: undefined,
+          bold: undefined,
+          subtextColumn: undefined,
+          tagColumn: undefined,
+          toneColumn: undefined,
+        },
+        {
+          key: 'pass_rate',
+          label: 'Pass Rate',
+          type: undefined,
+          format: 'percent',
+          precision: undefined,
+          align: undefined,
+          bold: undefined,
+          subtextColumn: undefined,
+          tagColumn: undefined,
+          toneColumn: undefined,
+        },
       ]);
+    }
+  });
+
+  it('parses minimal KPI variant and grouped analytical table columns (sparkline, subtext, tag, badge)', () => {
+    const md = `\`\`\`kpi
+variant: minimal
+items:
+  - query: counts
+    value: total
+    label: cases
+\`\`\`
+
+\`\`\`table
+query: eval_grid
+title: EPD evals
+subtitle: Night of 27 December 2026
+rightLabel: GWP-total, A1–A3
+groupBy: category
+search: false
+columns:
+  - key: case_name
+    label: Case
+    bold: true
+    tagColumn: tag
+  - key: series
+    label: Last 8 nights
+    type: sparkline
+    toneColumn: status
+  - key: latest
+    label: Latest result
+    format: number
+    precision: 1
+    subtextColumn: unit
+  - key: delta
+    label: Against previous 5
+    format: signed_percent
+  - key: status
+    label: Status
+    type: badge
+\`\`\`
+`;
+    const parsed = parseReportMarkdown(md);
+    const kpi = parsed.blocks[0];
+    expect(kpi.kind).toBe('kpi');
+    if (kpi.kind === 'kpi') {
+      expect(kpi.variant).toBe('minimal');
+      expect(kpi.items[0].label).toBe('cases');
+    }
+    const tbl = parsed.blocks[1];
+    expect(tbl.kind).toBe('table');
+    if (tbl.kind === 'table') {
+      expect(tbl.config?.subtitle).toBe('Night of 27 December 2026');
+      expect(tbl.config?.rightLabel).toBe('GWP-total, A1–A3');
+      expect(tbl.config?.groupBy).toBe('category');
+      expect(tbl.config?.search).toBe(false);
+      expect(tbl.config?.columns?.[1]).toMatchObject({
+        key: 'series',
+        type: 'sparkline',
+        toneColumn: 'status',
+      });
+      expect(tbl.config?.columns?.[2]).toMatchObject({
+        key: 'latest',
+        precision: 1,
+        subtextColumn: 'unit',
+      });
+      expect(tbl.config?.columns?.[3]).toMatchObject({
+        key: 'delta',
+        format: 'signed_percent',
+      });
     }
   });
 
@@ -262,6 +353,10 @@ describe('Cubic Reports — sql.js execution engine', () => {
   it('formats KPI and table values accurately', () => {
     expect(formatReportValue(0.942, 'percent')).toBe('94.2%');
     expect(formatReportValue(94.2, 'percent')).toBe('94.2%');
+    expect(formatReportValue(0.076, 'signed_percent')).toBe('+7.6%');
+    expect(formatReportValue(-0.005, 'signed_percent')).toBe('−0.5%');
+    expect(formatReportValue(0, 'signed_percent')).toBe('+0.0%');
+    expect(formatReportValue(-12.3, 'signed_number', 1)).toBe('−12.3');
     expect(formatReportValue(0.45, 'duration_s')).toBe('450ms');
     expect(formatReportValue(12.34, 'duration_s')).toBe('12.3s');
     expect(formatReportValue(125, 'duration_s')).toBe('2m 5s');
