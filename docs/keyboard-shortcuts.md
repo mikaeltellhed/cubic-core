@@ -32,6 +32,8 @@ Press `G` followed by a second key to jump directly to any workspace view:
 | `G` then `I` | Inbox |
 | `G` then `M` | My Issues |
 | `G` then `A` | All Issues |
+| `G` then `R` | Pull Requests |
+| `G` then `D` | Reports |
 | `G` then `P` | Projects |
 | `G` then `O` | Milestones |
 | `G` then `L` | Labels |

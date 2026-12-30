@@ -15,6 +15,8 @@ export default defineConfig({
             if (/\/node_modules\/marked\//.test(id)) return 'vendor-markdown';
             if (/\/node_modules\/lucide-react\//.test(id)) return 'vendor-icons';
             if (/\/node_modules\/@tanstack\//.test(id)) return 'vendor-virtual';
+            if (/\/node_modules\/(@observablehq\/plot|d3|d3-.*|htl|isoformat)\//.test(id)) return 'vendor-plot';
+            if (/\/node_modules\/sql\.js\//.test(id)) return 'vendor-sql';
           }
           return undefined;
         },

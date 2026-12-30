@@ -19,7 +19,8 @@ Because all issue data flows directly from your browser to `https://api.github.c
    - **Repository permissions:**
      - **Issues:** Read and write *(required)*
      - **Metadata:** Read-only *(required)*
-     - **Pull requests:** Read-only *(recommended — shows linked PR badges on issues)*
+     - **Pull requests:** Read-only *(recommended — shows linked PR badges and Pull Requests view)*
+     - **Discussions:** Read-only *(optional — enables [Cubic Reports](/reports); choose Read & write if you want to create/edit/comment on reports inside Cubic)*
    - **Organization permissions:**
      - **Projects:** Read and write *(recommended — enables GitHub Projects v2)*
      - **Issue fields:** Read and write *(optional — enables native Priority, Effort, Start/Target dates)*

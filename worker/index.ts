@@ -480,12 +480,13 @@ async function handleDeviceProxy(request: Request, url: URL, env: WorkerEnv): Pr
   }
 }
 
-const SAFE_ROUTE_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+const SAFE_ROUTE_SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const RESERVED_ROUTE_SEGMENTS = new Set([
   'inbox',
   'my-issues',
   'issues',
   'pulls',
+  'reports',
   'projects',
   'milestones',
   'labels',
@@ -555,6 +556,9 @@ export function buildOpenGraphMeta(url: URL): OpenGraphMeta | null {
   if (first === 'pulls') {
     return compact('Pull requests', 'Browse and discuss GitHub pull requests on Cubic.');
   }
+  if (first === 'reports') {
+    return compact('Reports', 'Explore live SQL & chart reports backed by GitHub Discussions on Cubic.');
+  }
   if (first === 'milestones') {
     return compact('Milestones', 'Track GitHub repository milestones and release progress on Cubic.');
   }
@@ -582,6 +586,16 @@ export function buildOpenGraphMeta(url: URL): OpenGraphMeta | null {
     }
     if (third === 'pulls') {
       return compact(`Pull requests · ${repoFullName}`, `Browse pull requests in ${repoFullName} on Cubic.`);
+    }
+    if (third === 'reports') {
+      if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
+        const num = Number(fourth);
+        return compact(
+          `Report #${num} · ${repoFullName}`,
+          `Open live report #${num} in ${repoFullName} on Cubic.`
+        );
+      }
+      return compact(`Reports · ${repoFullName}`, `Browse live reports in ${repoFullName} on Cubic.`);
     }
     if (third === 'milestones') {
       if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
@@ -618,11 +632,11 @@ export function rewriteOpenGraphHtml(html: string, meta: OpenGraphMeta): string 
       `<meta\\s+[^>]*${attr}="${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>`,
       'i'
     );
-    return input.replace(re, `<meta ${attr}="${key}" content="${content}" />`);
+    return input.replace(re, () => `<meta ${attr}="${key}" content="${content}" />`);
   };
 
   let out = html;
-  out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`);
+  out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`);
   out = replaceMeta(out, 'name', 'description', ogDesc);
   out = replaceMeta(out, 'property', 'og:url', ogUrl);
   out = replaceMeta(out, 'property', 'og:title', ogTitle);

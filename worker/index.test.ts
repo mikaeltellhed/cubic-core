@@ -348,6 +348,19 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
       twitterCard: 'summary',
     });
 
+    const report = buildOpenGraphMeta(new URL('https://cubicissues.dev/madetrail/madetrail-core/reports/7'));
+    expect(report).toMatchObject({
+      ogTitle: 'Report #7 · madetrail/madetrail-core',
+      ogDescription: 'Open live report #7 in madetrail/madetrail-core on Cubic.',
+      twitterCard: 'summary',
+    });
+
+    const reports = buildOpenGraphMeta(new URL('https://cubicissues.dev/reports'));
+    expect(reports).toMatchObject({
+      ogTitle: 'Reports',
+      twitterCard: 'summary',
+    });
+
     const proj = buildOpenGraphMeta(new URL('https://cubicissues.dev/projects/madetrail/4'));
     expect(proj).toMatchObject({
       ogTitle: 'Project #4 · madetrail',
@@ -412,6 +425,20 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
     });
     expect(escaped).toContain('content="Test &quot;quoted&quot; &lt;tag&gt;"');
     expect(escaped).toContain('content="Desc &amp; &lt;more&gt;"');
+
+    // Special replacement tokens ($', $&, $$) must be inserted literally, never expanded
+    const dollarHtml = rewriteOpenGraphHtml(SAMPLE_HTML, {
+      title: "Report $' $& $$",
+      ogTitle: "Report $' $&",
+      ogDescription: "Cost $100 & $'",
+      ogUrl: "https://cubicissues.dev/acme/app/reports/130?q=$'",
+      ogImage: 'https://cubicissues.dev/icon-512.png',
+      ogImageWidth: '512',
+      ogImageHeight: '512',
+      twitterCard: 'summary',
+    });
+    expect(dollarHtml).toContain("<title>Report $' $&amp; $$</title>");
+    expect(dollarHtml).toContain('content="Cost $100 &amp; $\'"');
   });
 
   it('returns non-cached 404 for missing /assets/* files instead of SPA HTML fallback', async () => {

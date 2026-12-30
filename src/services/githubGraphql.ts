@@ -1,4 +1,7 @@
 import type {
+  GitHubDiscussion,
+  GitHubDiscussionCategory,
+  GitHubDiscussionComment,
   GitHubIssue,
   GitHubProject,
   GitHubProjectItem,
@@ -8,6 +11,7 @@ import type {
   ProjectIterationOption,
 } from '../types/github';
 import { emptyReactions } from '../types/github';
+import { parseReportMarkdown } from './reports/parser';
 import {
   isPrimaryRateLimitMessage,
   isSecondaryRateLimitMessage,
@@ -178,7 +182,7 @@ export async function graphqlRequest<T>(
 
     if (res.status === 403) {
       throw new GitHubGraphqlError(
-        'Grant Projects access on GitHub to sync GitHub Projects v2.',
+        body?.message ?? 'Insufficient GitHub permissions for this GraphQL request.',
         'FORBIDDEN',
         403
       );
@@ -213,13 +217,13 @@ export async function graphqlRequest<T>(
         const rawMsg = body.errors[0]?.message ?? 'GitHub GraphQL request failed.';
         const message =
           code === 'INSUFFICIENT_SCOPES'
-            ? `${rawMsg} — Grant Projects (Read & write) access on GitHub.`
+            ? `${rawMsg} — Grant the required repository/organization permissions on GitHub.`
             : rawMsg;
         throw new GitHubGraphqlError(message, code, code === 'FORBIDDEN' || code === 'INSUFFICIENT_SCOPES' ? 403 : res.status);
       }
       if (code === 'INSUFFICIENT_SCOPES') {
         throw new GitHubGraphqlError(
-          body.errors[0]?.message ?? 'Grant Projects access on GitHub to sync GitHub Projects v2.',
+          body.errors[0]?.message ?? 'Insufficient GitHub permissions for this GraphQL request.',
           'INSUFFICIENT_SCOPES',
           403
         );
@@ -1248,7 +1252,582 @@ export const githubGraphql = {
       return { prs: null, forbidden: false };
     }
   },
+
+  /**
+   * Fetch Discussions + categories for a repository.
+   * Works with `Discussions: Read-only` permission.
+   * Returns `disabled: true` if Discussions are not enabled on the repository,
+   * or `forbidden: true` if the token lacks `Discussions: Read-only` permission.
+   */
+  async fetchRepoDiscussions(
+    owner: string,
+    repo: string,
+    token: string,
+    options: { first?: number; signal?: AbortSignal } = {}
+  ): Promise<{
+    repositoryId: string | null;
+    hasDiscussionsEnabled: boolean;
+    categories: GitHubDiscussionCategory[];
+    discussions: GitHubDiscussion[];
+    forbidden: boolean;
+    unauthorized?: boolean;
+    partialError?: boolean;
+    repoMissing?: boolean;
+  }> {
+    const repoFullName = `${owner}/${repo}`;
+    const first = Math.min(100, Math.max(10, options.first ?? 50));
+    const query = `
+      query RepoDiscussions($owner: String!, $repo: String!, $first: Int!) {
+        repository(owner: $owner, name: $repo) {
+          id
+          hasDiscussionsEnabled
+          discussionCategories(first: 25) {
+            nodes {
+              id
+              name
+              slug
+              emoji
+              description
+              isAnswerable
+            }
+          }
+          discussions(first: $first, orderBy: { field: UPDATED_AT, direction: DESC }) {
+            nodes {
+              id
+              number
+              title
+              body
+              url
+              createdAt
+              updatedAt
+              closed
+              locked
+              upvoteCount
+              viewerCanUpdate
+              viewerCanDelete
+              category { id name slug emoji }
+              author { login avatarUrl }
+              comments { totalCount }
+              labels(first: 10) {
+                nodes { name color }
+              }
+            }
+          }
+          pinnedDiscussions(first: 10) {
+            nodes {
+              discussion { number }
+            }
+          }
+        }
+        rateLimit { limit remaining resetAt cost }
+      }
+    `;
+
+    let sawForbidden = false;
+    let sawPartialError = false;
+    try {
+      const data = await graphqlRequest<{
+        repository?: {
+          id?: string;
+          hasDiscussionsEnabled?: boolean;
+          discussionCategories?: {
+            nodes?: {
+              id: string;
+              name: string;
+              slug: string;
+              emoji?: string;
+              description?: string;
+              isAnswerable?: boolean;
+            }[];
+          };
+          discussions?: {
+            nodes?: RawDiscussionNode[];
+          };
+          pinnedDiscussions?: {
+            nodes?: { discussion?: { number?: number } }[];
+          };
+        };
+      }>(query, { owner, repo, first }, token, GITHUB_GRAPHQL_ENDPOINT, {
+        signal: options.signal,
+        onPartialErrors: (errs) => {
+          if (errs.length > 0) {
+            sawPartialError = true;
+          }
+          if (
+            errs.some(
+              (e) =>
+                (e.type ?? '').toUpperCase() === 'FORBIDDEN' ||
+                (e.message ?? '').toLowerCase().includes('resource not accessible')
+            )
+          ) {
+            sawForbidden = true;
+          }
+        },
+      });
+
+      const repoNode = data.repository;
+      if (!repoNode) {
+        return {
+          repositoryId: null,
+          hasDiscussionsEnabled: true,
+          categories: [],
+          discussions: [],
+          forbidden: sawForbidden,
+          partialError: true,
+          repoMissing: true,
+        };
+      }
+      if (repoNode.hasDiscussionsEnabled === false) {
+        return {
+          repositoryId: repoNode.id ?? null,
+          hasDiscussionsEnabled: false,
+          categories: [],
+          discussions: [],
+          forbidden: false,
+        };
+      }
+      if (sawForbidden && !repoNode.discussions?.nodes) {
+        return {
+          repositoryId: repoNode.id ?? null,
+          hasDiscussionsEnabled: true,
+          categories: [],
+          discussions: [],
+          forbidden: true,
+        };
+      }
+
+      const pinnedSet = new Set<number>();
+      for (const p of repoNode.pinnedDiscussions?.nodes ?? []) {
+        if (typeof p?.discussion?.number === 'number') {
+          pinnedSet.add(p.discussion.number);
+        }
+      }
+
+      const categories: GitHubDiscussionCategory[] = (repoNode.discussionCategories?.nodes ?? [])
+        .filter((c) => Boolean(c?.id && c?.name))
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          slug: c.slug,
+          emoji: c.emoji ?? '',
+          description: c.description ?? '',
+          isAnswerable: Boolean(c.isAnswerable),
+        }));
+
+      const discussions: GitHubDiscussion[] = [];
+      for (const node of repoNode.discussions?.nodes ?? []) {
+        const mapped = mapDiscussionNode(node, repoFullName, pinnedSet.has(node?.number ?? -1));
+        if (mapped) discussions.push(mapped);
+      }
+
+      return {
+        repositoryId: repoNode.id ?? null,
+        hasDiscussionsEnabled: true,
+        categories,
+        discussions,
+        forbidden: false,
+        partialError: sawForbidden || sawPartialError,
+      };
+    } catch (err) {
+      if (err instanceof GitHubGraphqlError && err.code === 'UNAUTHORIZED') {
+        return {
+          repositoryId: null,
+          hasDiscussionsEnabled: true,
+          categories: [],
+          discussions: [],
+          forbidden: false,
+          unauthorized: true,
+        };
+      }
+      if (
+        err instanceof GitHubGraphqlError &&
+        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES')
+      ) {
+        return {
+          repositoryId: null,
+          hasDiscussionsEnabled: true,
+          categories: [],
+          discussions: [],
+          forbidden: true,
+        };
+      }
+      throw err;
+    }
+  },
+
+  /** Fetch full detail and comments (including nested replies) for a single Discussion */
+  async fetchDiscussionDetail(
+    owner: string,
+    repo: string,
+    number: number,
+    token: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<{
+    discussion: GitHubDiscussion | null;
+    comments: GitHubDiscussionComment[];
+    forbidden: boolean;
+    unauthorized?: boolean;
+  }> {
+    const repoFullName = `${owner}/${repo}`;
+    const query = `
+      query DiscussionDetail($owner: String!, $repo: String!, $number: Int!) {
+        repository(owner: $owner, name: $repo) {
+          discussion(number: $number) {
+            id
+            number
+            title
+            body
+            url
+            createdAt
+            updatedAt
+            closed
+            locked
+            upvoteCount
+            viewerCanUpdate
+            viewerCanDelete
+            category { id name slug emoji }
+            author { login avatarUrl }
+            labels(first: 10) {
+              nodes { name color }
+            }
+            comments(first: 50) {
+              totalCount
+              nodes {
+                id
+                body
+                url
+                createdAt
+                updatedAt
+                isAnswer
+                author { login avatarUrl }
+                replies(first: 30) {
+                  nodes {
+                    id
+                    body
+                    url
+                    createdAt
+                    updatedAt
+                    author { login avatarUrl }
+                  }
+                }
+              }
+            }
+          }
+        }
+        rateLimit { limit remaining resetAt cost }
+      }
+    `;
+
+    let sawForbidden = false;
+    try {
+      const data = await graphqlRequest<{
+        repository?: {
+          discussion?: RawDiscussionNode & {
+            comments?: {
+              totalCount?: number;
+              nodes?: RawDiscussionCommentNode[];
+            };
+          };
+        };
+      }>(query, { owner, repo, number }, token, GITHUB_GRAPHQL_ENDPOINT, {
+        signal: options.signal,
+        onPartialErrors: (errs) => {
+          if (
+            errs.some(
+              (e) =>
+                (e.type ?? '').toUpperCase() === 'FORBIDDEN' ||
+                (e.message ?? '').toLowerCase().includes('resource not accessible')
+            )
+          ) {
+            sawForbidden = true;
+          }
+        },
+      });
+
+      const node = data.repository?.discussion;
+      if (!node) {
+        return { discussion: null, comments: [], forbidden: sawForbidden };
+      }
+
+      const discussion = mapDiscussionNode(node, repoFullName, false);
+      if (!discussion) {
+        return { discussion: null, comments: [], forbidden: false };
+      }
+      discussion.commentsLoadedAt = Date.now();
+
+      const comments: GitHubDiscussionComment[] = [];
+      for (const c of node.comments?.nodes ?? []) {
+        if (!c?.id) continue;
+        comments.push({
+          id: c.id,
+          discussionKey: discussion.id,
+          repoFullName,
+          body: c.body ?? '',
+          author: c.author?.login
+            ? {
+                id: 0,
+                login: c.author.login,
+                avatar_url: c.author.avatarUrl ?? '',
+                html_url: `https://github.com/${c.author.login}`,
+              }
+            : null,
+          createdAt: c.createdAt ?? new Date().toISOString(),
+          updatedAt: c.updatedAt ?? c.createdAt ?? new Date().toISOString(),
+          url: c.url ?? discussion.url,
+          isAnswer: Boolean(c.isAnswer),
+          parentCommentId: null,
+        });
+        for (const r of c.replies?.nodes ?? []) {
+          if (!r?.id) continue;
+          comments.push({
+            id: r.id,
+            discussionKey: discussion.id,
+            repoFullName,
+            body: r.body ?? '',
+            author: r.author?.login
+              ? {
+                  id: 0,
+                  login: r.author.login,
+                  avatar_url: r.author.avatarUrl ?? '',
+                  html_url: `https://github.com/${r.author.login}`,
+                }
+              : null,
+            createdAt: r.createdAt ?? new Date().toISOString(),
+            updatedAt: r.updatedAt ?? r.createdAt ?? new Date().toISOString(),
+            url: r.url ?? discussion.url,
+            isAnswer: false,
+            parentCommentId: c.id,
+          });
+        }
+      }
+
+      return { discussion, comments, forbidden: false };
+    } catch (err) {
+      if (err instanceof GitHubGraphqlError && err.code === 'UNAUTHORIZED') {
+        return { discussion: null, comments: [], forbidden: false, unauthorized: true };
+      }
+      if (
+        err instanceof GitHubGraphqlError &&
+        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES')
+      ) {
+        return { discussion: null, comments: [], forbidden: true };
+      }
+      throw err;
+    }
+  },
+
+  /** Optional write mutation (requires Discussions: Read & write): create a Discussion */
+  async createDiscussion(
+    input: { repositoryId: string; categoryId: string; title: string; body: string },
+    repoFullName: string,
+    token: string
+  ): Promise<GitHubDiscussion> {
+    const mutation = `
+      mutation CreateDiscussion($repositoryId: ID!, $categoryId: ID!, $title: String!, $body: String!) {
+        createDiscussion(input: { repositoryId: $repositoryId, categoryId: $categoryId, title: $title, body: $body }) {
+          discussion {
+            id
+            number
+            title
+            body
+            url
+            createdAt
+            updatedAt
+            closed
+            locked
+            upvoteCount
+            viewerCanUpdate
+            viewerCanDelete
+            category { id name slug emoji }
+            author { login avatarUrl }
+            comments { totalCount }
+            labels(first: 10) { nodes { name color } }
+          }
+        }
+      }
+    `;
+    const data = await graphqlRequest<{
+      createDiscussion?: { discussion?: RawDiscussionNode };
+    }>(mutation, input, token);
+    const mapped = mapDiscussionNode(data.createDiscussion?.discussion, repoFullName, false);
+    if (!mapped) throw new GitHubGraphqlError('Failed to create discussion.', 'GRAPHQL_ERROR');
+    return mapped;
+  },
+
+  /** Optional write mutation (requires Discussions: Read & write): update a Discussion */
+  async updateDiscussion(
+    input: { discussionId: string; title?: string; body?: string },
+    repoFullName: string,
+    token: string
+  ): Promise<GitHubDiscussion> {
+    const mutation = `
+      mutation UpdateDiscussion($discussionId: ID!, $title: String, $body: String) {
+        updateDiscussion(input: { discussionId: $discussionId, title: $title, body: $body }) {
+          discussion {
+            id
+            number
+            title
+            body
+            url
+            createdAt
+            updatedAt
+            closed
+            locked
+            upvoteCount
+            viewerCanUpdate
+            viewerCanDelete
+            category { id name slug emoji }
+            author { login avatarUrl }
+            comments { totalCount }
+            labels(first: 10) { nodes { name color } }
+          }
+        }
+      }
+    `;
+    const data = await graphqlRequest<{
+      updateDiscussion?: { discussion?: RawDiscussionNode };
+    }>(mutation, input, token);
+    const mapped = mapDiscussionNode(data.updateDiscussion?.discussion, repoFullName, false);
+    if (!mapped) throw new GitHubGraphqlError('Failed to update discussion.', 'GRAPHQL_ERROR');
+    return mapped;
+  },
+
+  /** Optional write mutation (requires Discussions: Read & write): add a Discussion comment */
+  async addDiscussionComment(
+    input: { discussionId: string; body: string; replyToId?: string },
+    discussionKey: string,
+    repoFullName: string,
+    token: string
+  ): Promise<GitHubDiscussionComment> {
+    const mutation = `
+      mutation AddDiscussionComment($discussionId: ID!, $body: String!, $replyToId: ID) {
+        addDiscussionComment(input: { discussionId: $discussionId, body: $body, replyToId: $replyToId }) {
+          comment {
+            id
+            body
+            url
+            createdAt
+            updatedAt
+            isAnswer
+            author { login avatarUrl }
+          }
+        }
+      }
+    `;
+    const data = await graphqlRequest<{
+      addDiscussionComment?: { comment?: RawDiscussionCommentNode };
+    }>(mutation, input, token);
+    const c = data.addDiscussionComment?.comment;
+    if (!c?.id) throw new GitHubGraphqlError('Failed to add discussion comment.', 'GRAPHQL_ERROR');
+    return {
+      id: c.id,
+      discussionKey,
+      repoFullName,
+      body: c.body ?? input.body,
+      author: c.author?.login
+        ? {
+            id: 0,
+            login: c.author.login,
+            avatar_url: c.author.avatarUrl ?? '',
+            html_url: `https://github.com/${c.author.login}`,
+          }
+        : null,
+      createdAt: c.createdAt ?? new Date().toISOString(),
+      updatedAt: c.updatedAt ?? c.createdAt ?? new Date().toISOString(),
+      url: c.url ?? '',
+      isAnswer: Boolean(c.isAnswer),
+      parentCommentId: input.replyToId ?? null,
+    };
+  },
 };
+
+interface RawDiscussionNode {
+  id?: string;
+  number?: number;
+  title?: string;
+  body?: string;
+  url?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  closed?: boolean;
+  locked?: boolean;
+  upvoteCount?: number;
+  viewerCanUpdate?: boolean;
+  viewerCanDelete?: boolean;
+  category?: { id?: string; name?: string; slug?: string; emoji?: string };
+  author?: { login?: string; avatarUrl?: string };
+  comments?: { totalCount?: number };
+  labels?: { nodes?: { name?: string; color?: string }[] };
+}
+
+interface RawDiscussionCommentNode {
+  id?: string;
+  body?: string;
+  url?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  isAnswer?: boolean;
+  author?: { login?: string; avatarUrl?: string };
+  replies?: {
+    nodes?: {
+      id?: string;
+      body?: string;
+      url?: string;
+      createdAt?: string;
+      updatedAt?: string;
+      author?: { login?: string; avatarUrl?: string };
+    }[];
+  };
+}
+
+/** Single authoritative detector delegating to the Cubic Report parser */
+export function detectCubicReportBody(body: string): boolean {
+  if (!body) return false;
+  return parseReportMarkdown(body).isCubicReport;
+}
+
+function mapDiscussionNode(
+  node: RawDiscussionNode | undefined | null,
+  repoFullName: string,
+  pinned: boolean
+): GitHubDiscussion | null {
+  if (!node || typeof node.number !== 'number' || !node.id) return null;
+  const body = node.body ?? '';
+  return {
+    id: `${repoFullName}~${node.number}`,
+    nodeId: node.id,
+    repoFullName,
+    number: node.number,
+    title: String(node.title ?? `Discussion #${node.number}`),
+    body,
+    url: node.url ?? `https://github.com/${repoFullName}/discussions/${node.number}`,
+    categoryId: node.category?.id ?? '',
+    categoryName: node.category?.name ?? 'General',
+    categorySlug: node.category?.slug ?? 'general',
+    categoryEmoji: node.category?.emoji ?? '',
+    author: node.author?.login
+      ? {
+          id: 0,
+          login: node.author.login,
+          avatar_url: node.author.avatarUrl ?? '',
+          html_url: `https://github.com/${node.author.login}`,
+        }
+      : null,
+    createdAt: node.createdAt ?? new Date().toISOString(),
+    updatedAt: node.updatedAt ?? node.createdAt ?? new Date().toISOString(),
+    commentsCount: Number(node.comments?.totalCount ?? 0),
+    upvoteCount: Number(node.upvoteCount ?? 0),
+    closed: Boolean(node.closed),
+    locked: Boolean(node.locked),
+    pinned,
+    viewerCanUpdate: Boolean(node.viewerCanUpdate),
+    viewerCanDelete: Boolean(node.viewerCanDelete),
+    labels: (node.labels?.nodes ?? [])
+      .filter((l) => Boolean(l?.name))
+      .map((l) => ({ name: String(l.name), color: String(l.color ?? '6b7280') })),
+    isCubicReport: detectCubicReportBody(body),
+  };
+}
 
 function mapLinkedPrNodes(
   nodes?: {

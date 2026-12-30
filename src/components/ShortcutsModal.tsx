@@ -36,6 +36,7 @@ const GROUPS = [
       { keys: ['G', 'M'], label: 'Go to My Issues' },
       { keys: ['G', 'A'], label: 'Go to All Issues' },
       { keys: ['G', 'R'], label: 'Go to Pull Requests' },
+      { keys: ['G', 'D'], label: 'Go to Reports' },
       { keys: ['G', 'P'], label: 'Go to Projects' },
       { keys: ['G', 'O'], label: 'Go to Milestones' },
       { keys: ['G', 'L'], label: 'Go to Labels' },

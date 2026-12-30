@@ -166,6 +166,84 @@ export interface GitHubPullReviewComment {
   html_url: string;
 }
 
+export interface GitHubDiscussionCategory {
+  id: string; // GraphQL node ID
+  name: string;
+  slug: string;
+  emoji?: string;
+  description?: string;
+  isAnswerable?: boolean;
+}
+
+export interface GitHubDiscussion {
+  id: string; // `${repoFullName}~${number}`
+  nodeId: string; // GraphQL Discussion node ID
+  repoFullName: string;
+  repositoryId?: string;
+  number: number;
+  title: string;
+  body: string;
+  categoryId: string;
+  categoryName: string;
+  categorySlug: string;
+  categoryEmoji?: string;
+  author: GitHubUser | null;
+  labels: { name: string; color: string }[];
+  pinned: boolean;
+  closed: boolean;
+  locked: boolean;
+  commentsCount: number;
+  upvoteCount?: number;
+  reactionsCount?: number;
+  viewerCanUpdate?: boolean;
+  viewerCanDelete?: boolean;
+  isCubicReport: boolean;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+  commentsLoadedAt?: number;
+  lastAccessedAt?: number;
+}
+
+export interface GitHubDiscussionComment {
+  id: string; // GraphQL comment node ID
+  discussionKey: string;
+  repoFullName: string;
+  parentCommentId?: string | null;
+  author: GitHubUser | null;
+  body: string;
+  isAnswer?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  url: string;
+}
+
+export interface ReportBlobRecord {
+  id: string; // `${repoFullName.toLowerCase()}@${sha}`
+  repoFullName: string;
+  path: string;
+  sha: string;
+  content: string;
+  sizeBytes: number;
+  fetchedAt: number;
+  lastAccessedAt: number;
+}
+
+export interface ReportDataTokenRecord {
+  repoFullName: string; // lowercase `owner/repo`
+  token: string;
+  label?: string;
+  addedAt: number;
+}
+
+/** Explicit user approval allowing reports in `reportRepo` to fetch data from a different `dataRepo` */
+export interface ReportSourceGrantRecord {
+  key: string; // `${reportRepo.toLowerCase()}->${dataRepo.toLowerCase()}`
+  reportRepo: string; // lowercase `owner/repo`
+  dataRepo: string; // lowercase `owner/repo`
+  grantedAt: number;
+}
+
 export type ReactionContent =
   | '+1'
   | '-1'
@@ -498,6 +576,7 @@ export interface HttpCacheRecord {
   scope:
     | 'repo_issues'
     | 'repo_pulls'
+    | 'repo_contents'
     | 'issue'
     | 'pull_detail'
     | 'pull_reviews'

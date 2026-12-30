@@ -11,6 +11,8 @@ export type ActiveViewKind =
   | 'projects'
   | 'project_detail'
   | 'issue_detail'
+  | 'reports'
+  | 'report_detail'
   | 'settings';
 
 export interface TabInterest {

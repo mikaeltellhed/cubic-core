@@ -45,6 +45,7 @@ export default defineConfig({
           { text: 'Getting Started', link: '/getting-started' },
           { text: 'Workflow Statuses & Agents', link: '/workflow-conventions' },
           { text: 'Projects, Milestones & Sub-issues', link: '/organization' },
+          { text: 'Reports & Dashboards', link: '/reports' },
         ],
       },
       {
@@ -63,6 +64,10 @@ export default defineConfig({
 
     search: {
       provider: 'local',
+    },
+
+    outline: {
+      level: [2, 3],
     },
 
     socialLinks: [{ icon: 'github', link: 'https://github.com/mikaeltellhed/cubic-issues' }],

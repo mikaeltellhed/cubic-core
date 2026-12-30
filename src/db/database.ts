@@ -4,6 +4,8 @@ import type {
   CollaboratorRecord,
   DraftRecord,
   GitHubComment,
+  GitHubDiscussion,
+  GitHubDiscussionComment,
   GitHubIssue,
   GitHubIssueFieldDef,
   GitHubIssueType,
@@ -20,6 +22,9 @@ import type {
   RateBudgetRecord,
   ReadStateRecord,
   RepoRecord,
+  ReportBlobRecord,
+  ReportDataTokenRecord,
+  ReportSourceGrantRecord,
   SavedView,
   SyncLeaseRecord,
 } from '../types/github';
@@ -38,6 +43,11 @@ export class CubicDatabase extends Dexie {
   pullRequests!: EntityTable<GitHubPullRequest, 'id'>;
   pullReviews!: EntityTable<GitHubPullReview, 'id'>;
   pullReviewComments!: EntityTable<GitHubPullReviewComment, 'id'>;
+  discussions!: EntityTable<GitHubDiscussion, 'id'>;
+  discussionComments!: EntityTable<GitHubDiscussionComment, 'id'>;
+  reportBlobs!: EntityTable<ReportBlobRecord, 'id'>;
+  reportDataTokens!: EntityTable<ReportDataTokenRecord, 'repoFullName'>;
+  reportSourceGrants!: EntityTable<ReportSourceGrantRecord, 'key'>;
   collaborators!: EntityTable<CollaboratorRecord, 'id'>;
   mutations!: EntityTable<MutationRecord, 'id'>;
   savedViews!: EntityTable<SavedView, 'id'>;
@@ -195,6 +205,41 @@ export class CubicDatabase extends Dexie {
       rateBudgets: 'resource',
       syncLeases: 'name, expiresAt',
     });
+
+    this.version(7).stores({
+      repos: 'fullName, isDemo, lastSyncedAt',
+      issues:
+        'id, repoFullName, number, state, updated_at, localUpdatedAt, milestoneNumber, parentIssueKey, syncStatus, lastAccessedAt, [repoFullName+state], [repoFullName+number], [repoFullName+milestoneNumber]',
+      comments:
+        'id, repoFullName, issueKey, issueNumber, created_at, syncStatus, [issueKey+created_at], [issueKey+syncStatus]',
+      timeline: 'id, repoFullName, issueKey, created_at, [issueKey+created_at]',
+      labels: 'id, repoFullName, name, syncStatus',
+      milestones: 'id, repoFullName, number, state, syncStatus',
+      issueTypes: 'id, ownerLogin, name',
+      issueFields: 'id, ownerLogin, fieldId, name',
+      projects: 'id, ownerLogin, number, closed, updatedAt',
+      projectItems: 'id, projectId, issueKey, repoFullName, [projectId+issueKey]',
+      pullRequests:
+        'id, repoFullName, number, state, updated_at, lastAccessedAt, [repoFullName+state], [repoFullName+number]',
+      pullReviews: 'id, prKey, repoFullName, submitted_at, [prKey+submitted_at]',
+      pullReviewComments: 'id, prKey, repoFullName, created_at, [prKey+created_at]',
+      discussions:
+        'id, repoFullName, number, categorySlug, updatedAt, [repoFullName+number], [repoFullName+updatedAt]',
+      discussionComments: 'id, discussionKey, repoFullName, createdAt, [discussionKey+createdAt]',
+      reportBlobs: 'id, repoFullName, sha, lastAccessedAt',
+      reportDataTokens: 'repoFullName',
+      reportSourceGrants: 'key, reportRepo, dataRepo',
+      collaborators: 'id, repoFullName',
+      mutations:
+        'id, repoFullName, entityKey, status, createdAt, *affectedKeys, [status+createdAt], [repoFullName+status]',
+      savedViews: 'id, repoFullName, createdAt',
+      readState: 'issueKey, lastReadAt',
+      drafts: 'key, updatedAt',
+      settings: 'id',
+      httpCache: 'key, scope, repoFullName, checkedAt',
+      rateBudgets: 'resource',
+      syncLeases: 'name, expiresAt',
+    });
   }
 }
 
@@ -235,8 +280,40 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSe
   });
 }
 
+/** Monotonic cross-tab epoch incremented on logout / account switch to prevent stale in-flight writes from repopulating wiped tables */
+const WORKSPACE_EPOCH_STORAGE_KEY = 'cubic_workspace_epoch';
+let workspaceEpoch = 0;
+
+export function getWorkspaceEpoch(): number {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = Number(localStorage.getItem(WORKSPACE_EPOCH_STORAGE_KEY) || '0');
+      if (Number.isFinite(stored) && stored > workspaceEpoch) {
+        workspaceEpoch = stored;
+      }
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  return workspaceEpoch;
+}
+
+function bumpWorkspaceEpoch(): number {
+  const next = getWorkspaceEpoch() + 1;
+  workspaceEpoch = next;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WORKSPACE_EPOCH_STORAGE_KEY, String(next));
+    }
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
 /** Wipes all cached repository, issue, project, validator, budget, lease, comment, draft, and outbox data (used on logout & account switch). */
 export async function clearAllWorkspaceData(): Promise<void> {
+  bumpWorkspaceEpoch();
   await db.transaction(
     'rw',
     [
@@ -253,6 +330,11 @@ export async function clearAllWorkspaceData(): Promise<void> {
       db.pullRequests,
       db.pullReviews,
       db.pullReviewComments,
+      db.discussions,
+      db.discussionComments,
+      db.reportBlobs,
+      db.reportDataTokens,
+      db.reportSourceGrants,
       db.collaborators,
       db.mutations,
       db.savedViews,
@@ -277,6 +359,11 @@ export async function clearAllWorkspaceData(): Promise<void> {
         db.pullRequests.clear(),
         db.pullReviews.clear(),
         db.pullReviewComments.clear(),
+        db.discussions.clear(),
+        db.discussionComments.clear(),
+        db.reportBlobs.clear(),
+        db.reportDataTokens.clear(),
+        db.reportSourceGrants.clear(),
         db.collaborators.clear(),
         db.mutations.clear(),
         db.savedViews.clear(),
@@ -288,4 +375,5 @@ export async function clearAllWorkspaceData(): Promise<void> {
       ]);
     }
   );
+  bumpWorkspaceEpoch();
 }

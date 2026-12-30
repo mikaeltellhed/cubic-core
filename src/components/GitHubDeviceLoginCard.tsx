@@ -117,7 +117,14 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
     } catch (err) {
       if ((err as Error)?.name === 'AbortError') return;
       setDevice(null);
-      setError(err instanceof Error ? err.message : 'GitHub device sign-in failed');
+      const rawMsg = err instanceof Error ? err.message : 'GitHub device sign-in failed';
+      if (rawMsg.includes('device_flow_disabled')) {
+        setError(
+          '1-click OAuth requires Cloudflare Worker secrets (which are not active on localhost Vite dev). Paste a Personal Access Token in the section right below to sign in locally.'
+        );
+      } else {
+        setError(rawMsg);
+      }
     } finally {
       setLoading(false);
     }
@@ -292,7 +299,7 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
       )}
 
       {error && (
-        <div className="p-2 rounded-[6px] bg-[var(--danger-soft)] text-[var(--danger)] text-[12px]">
+        <div className="p-2.5 rounded-[6px] bg-[var(--danger-soft)] text-[var(--danger)] text-[12px] break-words overflow-hidden">
           {error}
         </div>
       )}

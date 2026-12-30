@@ -15,6 +15,7 @@ export interface ParsedRoute {
   prTab?: PullRequestTab;
   openIssueId: string | null;
   openPrId?: string | null;
+  openReportId?: string | null;
   projectSlug: ProjectSlug | null;
   orgParam: string | null;
   repoParam: string | 'all' | null;
@@ -23,7 +24,7 @@ export interface ParsedRoute {
 const VALID_ISSUE_TABS = new Set<IssueTab>(['all', 'active', 'backlog', 'closed']);
 const VALID_PR_TABS = new Set<PullRequestTab>(['open', 'draft', 'merged', 'closed', 'all']);
 const VALID_SETTINGS_TABS = new Set<SettingsTab>(['general', 'github', 'sync']);
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+const SAFE_SEGMENT_RE = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 
 function normalizeIssueTab(raw?: string): IssueTab {
   if (!raw) return 'active';
@@ -43,6 +44,7 @@ const RESERVED_TOP_SEGMENTS = new Set([
   'my-issues',
   'issues',
   'pulls',
+  'reports',
   'projects',
   'milestones',
   'labels',
@@ -127,6 +129,20 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
       prTab,
       openIssueId: null,
       openPrId: null,
+      openReportId: null,
+      projectSlug: null,
+      orgParam,
+      repoParam: 'all',
+    };
+  }
+
+  if (first === 'reports') {
+    return {
+      nav: { type: 'reports', repo: 'all' },
+      activeTab: 'active',
+      openIssueId: null,
+      openPrId: null,
+      openReportId: null,
       projectSlug: null,
       orgParam,
       repoParam: 'all',
@@ -265,6 +281,32 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
         prTab,
         openIssueId: null,
         openPrId: null,
+        openReportId: null,
+        projectSlug: null,
+        orgParam: null,
+        repoParam: repoFullName,
+      };
+    }
+
+    if (third === 'reports') {
+      if (fourth && /^\d+$/.test(fourth) && Number(fourth) > 0) {
+        return {
+          nav: { type: 'reports', repo: repoFullName },
+          activeTab: 'active',
+          openIssueId: null,
+          openPrId: null,
+          openReportId: `${repoFullName}~${Number(fourth)}`,
+          projectSlug: null,
+          orgParam: null,
+          repoParam: repoFullName,
+        };
+      }
+      return {
+        nav: { type: 'reports', repo: repoFullName },
+        activeTab: 'active',
+        openIssueId: null,
+        openPrId: null,
+        openReportId: null,
         projectSlug: null,
         orgParam: null,
         repoParam: repoFullName,
@@ -342,6 +384,7 @@ export function buildAppUrl(params: {
   prTab?: PullRequestTab;
   openIssueId: string | null;
   openPrId?: string | null;
+  openReportId?: string | null;
   activeOrg: string | 'all';
   activeRepo: string | 'all';
   projects?: GitHubProject[];
@@ -352,10 +395,23 @@ export function buildAppUrl(params: {
     prTab = 'open',
     openIssueId,
     openPrId = null,
+    openReportId = null,
     activeOrg,
     activeRepo,
     projects = [],
   } = params;
+
+  // Report detail deep link takes precedence when a report is open
+  if (openReportId) {
+    const tildeIdx = openReportId.lastIndexOf('~');
+    if (tildeIdx > 0) {
+      const repoFullName = openReportId.slice(0, tildeIdx);
+      const num = Number(openReportId.slice(tildeIdx + 1));
+      if (repoFullName.includes('/') && Number.isFinite(num) && num > 0) {
+        return `/${repoFullName}/reports/${num}`;
+      }
+    }
+  }
 
   // Pull Request detail deep link takes precedence when a PR is open
   if (openPrId) {
@@ -437,6 +493,14 @@ export function buildAppUrl(params: {
       return appendOrgQuery(base, activeOrg);
     }
 
+    case 'reports': {
+      const repo = nav.repo && nav.repo !== 'all' ? nav.repo : activeRepo;
+      if (repo && repo !== 'all' && repo.includes('/')) {
+        return `/${repo}/reports`;
+      }
+      return appendOrgQuery('/reports', activeOrg);
+    }
+
     case 'all_issues': {
       const repo = nav.repo && nav.repo !== 'all' ? nav.repo : activeRepo;
       if (repo && repo !== 'all' && repo.includes('/')) {
@@ -488,4 +552,12 @@ export function buildMilestoneShareUrl(milestone: {
     return `${origin}/${milestone.repoFullName}/milestones/${milestone.number}`;
   }
   return `${origin}/${milestone.repoFullName}/milestones`;
+}
+
+export function buildReportShareUrl(repoFullName: string, number: number): string {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  if (repoFullName && number > 0) {
+    return `${origin}/${repoFullName}/reports/${number}`;
+  }
+  return `${origin}/${repoFullName}/reports`;
 }

@@ -98,6 +98,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [compactReport, setCompactReport] = useState<string | null>(null);
   const [storageUsageMb, setStorageUsageMb] = useState<string | null>(null);
 
+  // Per-repo Fine-Grained PATs for private Report data repositories
+  const reportDataTokens = useLiveQuery(() => db.reportDataTokens.toArray(), []) ?? [];
+  const [dataRepoInput, setDataRepoInput] = useState('');
+  const [dataTokenInput, setDataTokenInput] = useState('');
+  const [dataTokenError, setDataTokenError] = useState<string | null>(null);
+  const [savingDataToken, setSavingDataToken] = useState(false);
+  const [inspectingDataToken, setInspectingDataToken] = useState(false);
+  const [discoveredDataRepos, setDiscoveredDataRepos] = useState<
+    { full_name: string; private: boolean; description: string }[] | null
+  >(null);
+  const [selectedDataRepos, setSelectedDataRepos] = useState<Record<string, boolean>>({});
+  const [dataRepoSearch, setDataRepoSearch] = useState('');
+  const [manualDataRepoMode, setManualDataRepoMode] = useState(false);
+
+  const isLocalhost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
   useEffect(() => {
     if (tab !== 'sync' || typeof navigator === 'undefined' || !navigator.storage?.estimate) return;
     void navigator.storage
@@ -422,7 +440,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }}
                 />
 
-                <details className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45">
+                <details
+                  open={isLocalhost && !effectiveToken}
+                  className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45"
+                >
                   <summary className="px-4 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none flex items-center gap-1.5">
                     <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
                     <span>Or connect with a Personal Access Token (PAT)</span>
@@ -639,6 +660,314 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </button>
                       </div>
                     ))}
+                  </div>
+                </div>
+
+                {/* Report Data Source Tokens (per-repo Fine-Grained PATs, local IndexedDB only) */}
+                <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-3 flex-wrap">
+                    <div className="space-y-0.5">
+                      <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[var(--accent-fg)]" />
+                        <span>Report Data Source Tokens ({reportDataTokens.length})</span>
+                      </h3>
+                      <p className="text-[11.5px] text-[var(--text-muted)]">
+                        Optional Fine-Grained PATs (<strong>Contents: Read-only</strong>) for one or more private data repositories so Cubic Reports can read JSON/CSV files without granting source-code access to Cubic&apos;s main GitHub App.
+                      </p>
+                    </div>
+                    <a
+                      href="https://github.com/settings/personal-access-tokens/new"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11.5px] text-[var(--accent-fg)] hover:underline inline-flex items-center gap-1 shrink-0"
+                    >
+                      <span>Create Fine-Grained PAT</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+
+                  {reportDataTokens.length > 0 && (
+                    <div className="divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)]">
+                      {reportDataTokens.map((t) => (
+                        <div key={t.repoFullName} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[12.5px] font-mono-tabular font-medium text-[var(--text-primary)] truncate">
+                                {t.repoFullName}
+                              </span>
+                              <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] font-mono-tabular">
+                                ••••••••
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              Added {formatRelativeDate(new Date(t.addedAt).toISOString())} · stored in browser only
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void syncEngine.deleteReportDataToken(t.repoFullName)}
+                            title="Remove data source token"
+                            className="w-[26px] h-[26px] flex items-center justify-center rounded-[5px] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="p-4 space-y-3">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const tok = dataTokenInput.trim();
+                        if (!tok) return;
+                        setInspectingDataToken(true);
+                        setDataTokenError(null);
+                        setDiscoveredDataRepos(null);
+                        setDataRepoSearch('');
+                        void githubApi
+                          .listUserRepos(tok, 2)
+                          .then((found) => {
+                            const mapped = found.map((r) => ({
+                              full_name: r.full_name,
+                              private: r.private,
+                              description: r.description,
+                            }));
+                            setDiscoveredDataRepos(mapped);
+                            const initialSel: Record<string, boolean> = {};
+                            if (mapped.length <= 10) {
+                              for (const r of mapped) initialSel[r.full_name] = true;
+                            }
+                            setSelectedDataRepos(initialSel);
+                            if (mapped.length === 0) {
+                              setManualDataRepoMode(true);
+                            }
+                          })
+                          .catch((err) => {
+                            setDataTokenError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Could not inspect repositories for this token.'
+                            );
+                          })
+                          .finally(() => setInspectingDataToken(false));
+                      }}
+                      className="flex items-center gap-2 flex-wrap"
+                    >
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={dataTokenInput}
+                        onChange={(e) => {
+                          setDataTokenInput(e.target.value);
+                          setDiscoveredDataRepos(null);
+                          setDataTokenError(null);
+                        }}
+                        placeholder="Paste Fine-Grained PAT (github_pat_...)"
+                        className="flex-1 min-w-[220px] h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={inspectingDataToken || !dataTokenInput.trim()}
+                        className="h-[32px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                      >
+                        {inspectingDataToken && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        <span>{inspectingDataToken ? 'Checking…' : 'Find repos'}</span>
+                      </button>
+                    </form>
+
+                    {/* Discovered repositories picker for this token */}
+                    {discoveredDataRepos !== null && discoveredDataRepos.length > 0 && (() => {
+                      const q = dataRepoSearch.trim().toLowerCase();
+                      const visible = q
+                        ? discoveredDataRepos.filter(
+                            (r) =>
+                              r.full_name.toLowerCase().includes(q) ||
+                              r.description.toLowerCase().includes(q)
+                          )
+                        : discoveredDataRepos;
+                      const chosenList = discoveredDataRepos
+                        .filter((r) => selectedDataRepos[r.full_name])
+                        .map((r) => r.full_name);
+
+                      return (
+                        <div className="rounded-[7px] border border-[var(--border-default)] bg-[var(--bg-canvas)] overflow-hidden">
+                          <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 flex-wrap">
+                            <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                              Token has access to {discoveredDataRepos.length}{' '}
+                              {discoveredDataRepos.length === 1 ? 'repository' : 'repositories'} — select which to bind:
+                            </span>
+                            <div className="flex items-center gap-2 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const all: Record<string, boolean> = {};
+                                  for (const r of visible) all[r.full_name] = true;
+                                  setSelectedDataRepos((prev) => ({ ...prev, ...all }));
+                                }}
+                                className="text-[var(--accent-fg)] hover:underline cursor-pointer"
+                              >
+                                Select all
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedDataRepos({})}
+                                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+
+                          {discoveredDataRepos.length > 6 && (
+                            <div className="px-3 py-1.5 border-b border-[var(--border-subtle)]">
+                              <input
+                                type="text"
+                                value={dataRepoSearch}
+                                onChange={(e) => setDataRepoSearch(e.target.value)}
+                                placeholder="Filter repositories…"
+                                className="w-full h-[26px] px-2 rounded bg-[var(--bg-input)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-primary)] outline-none"
+                              />
+                            </div>
+                          )}
+
+                          <div className="max-h-[180px] overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                            {visible.map((r) => {
+                              const checked = Boolean(selectedDataRepos[r.full_name]);
+                              return (
+                                <label
+                                  key={r.full_name}
+                                  className="px-3 py-2 flex items-center gap-2.5 hover:bg-[var(--bg-hover)] cursor-pointer select-none"
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setSelectedDataRepos((prev) => ({
+                                        ...prev,
+                                        [r.full_name]: !prev[r.full_name],
+                                      }))
+                                    }
+                                    className="w-3.5 h-3.5 accent-[var(--accent)] shrink-0 cursor-pointer"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-[12px] font-mono-tabular font-medium text-[var(--text-primary)] truncate">
+                                        {r.full_name}
+                                      </span>
+                                      {r.private && (
+                                        <span className="text-[10px] px-1 py-0.2 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                                          private
+                                        </span>
+                                      )}
+                                    </div>
+                                    {r.description && (
+                                      <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                        {r.description}
+                                      </div>
+                                    )}
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+
+                          <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              {chosenList.length} selected
+                            </span>
+                            <button
+                              type="button"
+                              disabled={savingDataToken || chosenList.length === 0}
+                              onClick={() => {
+                                setSavingDataToken(true);
+                                setDataTokenError(null);
+                                void syncEngine
+                                  .saveReportDataTokensBulk(chosenList, dataTokenInput)
+                                  .then(() => {
+                                    setDataTokenInput('');
+                                    setDiscoveredDataRepos(null);
+                                    setSelectedDataRepos({});
+                                  })
+                                  .catch((err) => {
+                                    setDataTokenError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Could not save data source token.'
+                                    );
+                                  })
+                                  .finally(() => setSavingDataToken(false));
+                              }}
+                              className="h-[26px] px-3 rounded-[5px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[11.5px] font-medium disabled:opacity-45 cursor-pointer"
+                            >
+                              {savingDataToken
+                                ? 'Saving…'
+                                : `Save for ${chosenList.length} ${chosenList.length === 1 ? 'repo' : 'repos'}`}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Optional manual owner/repo fallback */}
+                    {manualDataRepoMode && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!dataRepoInput.trim() || !dataTokenInput.trim()) return;
+                          setSavingDataToken(true);
+                          setDataTokenError(null);
+                          void syncEngine
+                            .saveReportDataToken(dataRepoInput, dataTokenInput)
+                            .then(() => {
+                              setDataRepoInput('');
+                              setDataTokenInput('');
+                              setDiscoveredDataRepos(null);
+                              setManualDataRepoMode(false);
+                            })
+                            .catch((err) => {
+                              setDataTokenError(
+                                err instanceof Error ? err.message : 'Could not save data source token.'
+                              );
+                            })
+                            .finally(() => setSavingDataToken(false));
+                        }}
+                        className="flex items-center gap-2 flex-wrap"
+                      >
+                        <input
+                          type="text"
+                          value={dataRepoInput}
+                          onChange={(e) => setDataRepoInput(e.target.value)}
+                          placeholder="owner/eval-results"
+                          className="flex-1 min-w-[200px] h-[30px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingDataToken || !dataRepoInput.trim() || !dataTokenInput.trim()}
+                          className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-elevated)] border border-[var(--border-default)] hover:bg-[var(--bg-active)] text-[12px] text-[var(--text-primary)] font-medium disabled:opacity-45 cursor-pointer"
+                        >
+                          Save manual repo
+                        </button>
+                      </form>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] text-[var(--text-muted)]">
+                      <span>
+                        Sent only to <code>api.github.com</code> for selected repos. Wiped automatically on sign-out.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setManualDataRepoMode((v) => !v)}
+                        className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] underline cursor-pointer"
+                      >
+                        {manualDataRepoMode ? 'Hide manual entry' : 'Enter repo manually'}
+                      </button>
+                    </div>
+
+                    {dataTokenError && (
+                      <div className="text-[11.5px] text-[var(--danger)] break-words">{dataTokenError}</div>
+                    )}
                   </div>
                 </div>
               </>

@@ -49,6 +49,12 @@ const PullRequestDetailView = lazy(() =>
 const PullRequestListView = lazy(() =>
   import('./components/PullRequestListView').then((m) => ({ default: m.PullRequestListView }))
 );
+const ReportsListView = lazy(() =>
+  import('./components/ReportsListView').then((m) => ({ default: m.ReportsListView }))
+);
+const ReportDetailView = lazy(() =>
+  import('./components/ReportDetailView').then((m) => ({ default: m.ReportDetailView }))
+);
 const SettingsView = lazy(() =>
   import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
 );
@@ -85,13 +91,14 @@ export function App() {
   const [nav, setNav] = useState<NavSection>(initialRoute.nav);
   const [openIssueId, setOpenIssueId] = useState<string | null>(initialRoute.openIssueId);
   const [openPrId, setOpenPrId] = useState<string | null>(initialRoute.openPrId ?? null);
+  const [openReportId, setOpenReportId] = useState<string | null>(initialRoute.openReportId ?? null);
   const [activeTab, setActiveTab] = useState<IssueTab>(initialRoute.activeTab);
   const [prTab, setPrTab] = useState<PullRequestTab>(initialRoute.prTab ?? 'open');
   const [pendingProjectSlug, setPendingProjectSlug] = useState<ProjectSlug | null>(
     initialRoute.projectSlug
   );
   const [deepLinkLoading, setDeepLinkLoading] = useState<boolean>(
-    Boolean(initialRoute.openIssueId || initialRoute.openPrId)
+    Boolean(initialRoute.openIssueId || initialRoute.openPrId || initialRoute.openReportId)
   );
   const [filters, setFilters] = useState<IssueFilterState>(DEFAULT_FILTERS);
   const [prFilters, setPrFilters] = useState<PullRequestFilterState>(DEFAULT_PR_FILTERS);
@@ -147,8 +154,9 @@ export function App() {
         setPrTab(parsed.prTab ?? 'open');
         setOpenIssueId(parsed.openIssueId);
         setOpenPrId(parsed.openPrId ?? null);
+        setOpenReportId(parsed.openReportId ?? null);
         setPendingProjectSlug(parsed.projectSlug);
-        if (parsed.openIssueId || parsed.openPrId) setDeepLinkLoading(true);
+        if (parsed.openIssueId || parsed.openPrId || parsed.openReportId) setDeepLinkLoading(true);
         if (parsed.orgParam) {
           void updateSettings({ activeOrg: parsed.orgParam, activeRepo: 'all' });
         } else if (parsed.repoParam && parsed.repoParam !== 'all') {
@@ -233,6 +241,15 @@ export function App() {
         } finally {
           setDeepLinkLoading(false);
         }
+      } else if (currentRoute.openReportId) {
+        try {
+          const dlRes = await syncEngine.resolveDeepLinkDiscussion(currentRoute.openReportId);
+          if (dlRes.canonicalId && dlRes.canonicalId !== currentRoute.openReportId) {
+            setOpenReportId(dlRes.canonicalId);
+          }
+        } finally {
+          setDeepLinkLoading(false);
+        }
       } else {
         setDeepLinkLoading(false);
       }
@@ -277,6 +294,7 @@ export function App() {
   const repos = reposQuery ?? [];
   const allIssues = useLiveQuery(() => db.issues.toArray(), []) ?? [];
   const allPullRequests = useLiveQuery(() => db.pullRequests.toArray(), []) ?? [];
+  const allDiscussions = useLiveQuery(() => db.discussions.toArray(), []) ?? [];
   const allLabels = useLiveQuery(() => db.labels.toArray(), []) ?? [];
   const allMilestones = useLiveQuery(() => db.milestones.toArray(), []) ?? [];
   const allIssueTypes = useLiveQuery(() => db.issueTypes.toArray(), []) ?? [];
@@ -311,7 +329,9 @@ export function App() {
         ? 'all'
         : nav.type === 'pull_requests' && nav.repo
           ? nav.repo
-          : nav.type === 'milestones' && nav.repo
+          : nav.type === 'reports' && nav.repo
+            ? nav.repo
+            : nav.type === 'milestones' && nav.repo
             ? nav.repo
             : nav.type === 'labels' && nav.repo
               ? nav.repo
@@ -324,11 +344,16 @@ export function App() {
   }, [activeOrg]);
 
   useEffect(() => {
+    if (openReportId) {
+      syncEngine.setActiveView('report_detail');
+      return;
+    }
     if (openIssueId || openPrId) {
       syncEngine.setActiveView('issue_detail');
       return;
     }
     if (nav.type === 'inbox') syncEngine.setActiveView('inbox');
+    else if (nav.type === 'reports') syncEngine.setActiveView('reports');
     else if (nav.type === 'milestones') {
       syncEngine.setActiveView(nav.milestoneId ? 'milestone_detail' : 'milestones');
     } else if (nav.type === 'labels') syncEngine.setActiveView('labels');
@@ -336,7 +361,7 @@ export function App() {
       syncEngine.setActiveView(nav.projectId ? 'project_detail' : 'projects');
     } else if (nav.type === 'settings') syncEngine.setActiveView('settings');
     else syncEngine.setActiveView('issues');
-  }, [nav, openIssueId, openPrId]);
+  }, [nav, openIssueId, openPrId, openReportId]);
 
   // Resolve `/projects/:owner/:number` deep link once projects are hydrated in IndexedDB
   useEffect(() => {
@@ -362,6 +387,7 @@ export function App() {
       setPrTab(parsed.prTab ?? 'open');
       setOpenIssueId(parsed.openIssueId);
       setOpenPrId(parsed.openPrId ?? null);
+      setOpenReportId(parsed.openReportId ?? null);
       setPendingProjectSlug(parsed.projectSlug);
       setSelectedIds([]);
       if (parsed.orgParam) {
@@ -374,6 +400,9 @@ export function App() {
       }
       if (parsed.openPrId) {
         void syncEngine.resolveDeepLinkPullRequest(parsed.openPrId);
+      }
+      if (parsed.openReportId) {
+        void syncEngine.resolveDeepLinkDiscussion(parsed.openReportId);
       }
       if (parsed.projectSlug) {
         void syncEngine.syncProjects({ syncItems: true });
@@ -393,6 +422,7 @@ export function App() {
       activeTab,
       openIssueId,
       openPrId,
+      openReportId,
       prTab,
       activeOrg,
       activeRepo,
@@ -412,6 +442,14 @@ export function App() {
     urlInitializedRef.current = true;
 
     // Update browser tab title cleanly for History & bookmarks
+    if (openReportId) {
+      const openReport = allDiscussions.find((d) => d.id === openReportId);
+      if (openReport) {
+        const repoShort = openReport.repoFullName.split('/')[1] ?? openReport.repoFullName;
+        document.title = `${openReport.title} · ${repoShort} — Cubic`;
+        return;
+      }
+    }
     if (openPrId) {
       const openPr = allPullRequests.find((p) => p.id === openPrId);
       if (openPr) {
@@ -430,6 +468,8 @@ export function App() {
     }
     if (nav.type === 'pull_requests') {
       document.title = 'Pull requests — Cubic';
+    } else if (nav.type === 'reports') {
+      document.title = 'Reports — Cubic';
     } else if (nav.type === 'projects' && nav.projectId) {
       const proj = allProjects.find((p) => p.id === nav.projectId);
       document.title = proj ? `${proj.title} — Cubic` : 'Projects — Cubic';
@@ -460,11 +500,13 @@ export function App() {
     prTab,
     openIssueId,
     openPrId,
+    openReportId,
     activeOrg,
     activeRepo,
     allProjects,
     allIssues,
     allPullRequests,
+    allDiscussions,
     allMilestones,
   ]);
 
@@ -759,18 +801,28 @@ export function App() {
   // Handlers
   const handleOpenIssue = useCallback((issueId: string) => {
     setOpenPrId(null);
+    setOpenReportId(null);
     setOpenIssueId(issueId);
   }, []);
 
   const handleOpenPullRequest = useCallback((prId: string) => {
     setOpenIssueId(null);
+    setOpenReportId(null);
     setOpenPrId(prId);
+    setSelectedIds([]);
+  }, []);
+
+  const handleOpenReport = useCallback((reportId: string) => {
+    setOpenIssueId(null);
+    setOpenPrId(null);
+    setOpenReportId(reportId);
     setSelectedIds([]);
   }, []);
 
   const handleNavigate = useCallback((next: NavSection) => {
     setOpenIssueId(null);
     setOpenPrId(null);
+    setOpenReportId(null);
     setSelectedIds([]);
     setNav(next);
     if (next.type === 'all_issues') {
@@ -778,6 +830,10 @@ export function App() {
       setFilters(DEFAULT_FILTERS);
     } else if (next.type === 'pull_requests') {
       if (next.tab) setPrTab(next.tab);
+      if (!next.repo || next.repo === 'all') {
+        void updateSettings({ activeRepo: 'all' });
+      }
+    } else if (next.type === 'reports') {
       if (!next.repo || next.repo === 'all') {
         void updateSettings({ activeRepo: 'all' });
       }
@@ -801,6 +857,7 @@ export function App() {
   const handleOpenProject = useCallback((projectId: string) => {
     setOpenIssueId(null);
     setOpenPrId(null);
+    setOpenReportId(null);
     setSelectedIds([]);
     setNav({ type: 'projects', projectId });
   }, []);
@@ -808,12 +865,16 @@ export function App() {
   const handleSelectOrg = useCallback((org: string | 'all') => {
     setOpenIssueId(null);
     setOpenPrId(null);
+    setOpenReportId(null);
     setSelectedIds([]);
     setPrFilters(DEFAULT_PR_FILTERS);
     void updateSettings({ activeOrg: org, activeRepo: 'all' });
     setNav((curr) => {
       if (curr.type === 'pull_requests') {
         return { type: 'pull_requests', repo: 'all', tab: curr.tab ?? 'open' };
+      }
+      if (curr.type === 'reports') {
+        return { type: 'reports', repo: 'all' };
       }
       if (curr.type === 'milestones') {
         return { type: 'milestones', repo: 'all' };
@@ -953,6 +1014,11 @@ export function App() {
           handleNavigate({ type: 'pull_requests', repo: 'all', tab: 'open' });
           return;
         }
+        if (key === 'd') {
+          e.preventDefault();
+          handleNavigate({ type: 'reports', repo: 'all' });
+          return;
+        }
         if (key === 'p') {
           e.preventDefault();
           handleNavigate({ type: 'projects' });
@@ -1002,20 +1068,23 @@ export function App() {
         return;
       }
 
-      if (key === 'v' && !openIssueId && !openPrId) {
+      if (key === 'v' && !openIssueId && !openPrId && !openReportId) {
         e.preventDefault();
         setDisplay((prev) => ({ ...prev, layout: prev.layout === 'list' ? 'board' : 'list' }));
         return;
       }
 
-      if (key === 'f' && !openIssueId && !openPrId && !e.metaKey && !e.ctrlKey) {
+      if (key === 'f' && !openIssueId && !openPrId && !openReportId && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
         setFilterMenuOpen(true);
         return;
       }
 
       if (e.key === 'Escape') {
-        if (openPrId) {
+        if (e.defaultPrevented) return;
+        if (openReportId) {
+          setOpenReportId(null);
+        } else if (openPrId) {
           setOpenPrId(null);
         } else if (openIssueId) {
           setOpenIssueId(null);
@@ -1026,7 +1095,7 @@ export function App() {
       }
 
       // List J/K navigation & X selection & Enter open
-      if (!openIssueId && !openPrId && nav.type !== 'pull_requests' && orderedIssueIds.length > 0) {
+      if (!openIssueId && !openPrId && !openReportId && nav.type !== 'pull_requests' && nav.type !== 'reports' && orderedIssueIds.length > 0) {
         const curFocus = focusedIdRef.current ?? hoveredIdRef.current;
         if (key === 'j' || e.key === 'ArrowDown') {
           e.preventDefault();
@@ -1057,7 +1126,7 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, openPrId, orderedIssueIds, selectedIds.length, handleNavigate, nav]);
+  }, [commandOpen, createOpen, connectOpen, shortcutsOpen, openIssueId, openPrId, openReportId, orderedIssueIds, selectedIds.length, handleNavigate, nav]);
 
   const pendingMutationsCount = mutations.filter((m) => m.status !== 'error').length;
   const failedMutationsCount = mutations.filter((m) => m.status === 'error').length;
@@ -1075,7 +1144,7 @@ export function App() {
   if (reposQuery === undefined || (repos.length === 0 && deepLinkLoading)) {
     return (
       <div className="h-screen w-screen bg-[var(--bg-shell)] flex items-center justify-center text-[13px] text-[var(--text-muted)]">
-        {deepLinkLoading ? (openPrId ? 'Loading pull request…' : 'Loading issue…') : null}
+        {deepLinkLoading ? (openReportId ? 'Loading report…' : openPrId ? 'Loading pull request…' : 'Loading issue…') : null}
       </div>
     );
   }
@@ -1118,7 +1187,16 @@ export function App() {
       <div className="flex-1 min-w-0 h-full p-2 pl-0 flex">
         <div className="flex-1 min-w-0 h-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] overflow-hidden flex flex-col">
           <Suspense fallback={null}>
-            {openPrId ? (
+            {openReportId ? (
+              <ReportDetailView
+                key={openReportId}
+                reportId={openReportId}
+                onBack={() => setOpenReportId(null)}
+                onOpenIssue={handleOpenIssue}
+                onCanonicalizeReportId={setOpenReportId}
+                onOpenGitHubSettings={() => handleNavigate({ type: 'settings', tab: 'github' })}
+              />
+            ) : openPrId ? (
               <PullRequestDetailView
                 prId={openPrId}
                 orderedPrIds={orderedPrIds}
@@ -1188,6 +1266,33 @@ export function App() {
                     searchInputRef={searchInputRef}
                     filterMenuOpen={filterMenuOpen}
                     onFilterMenuOpenChange={setFilterMenuOpen}
+                  />
+                );
+              })()
+            ) : nav.type === 'reports' ? (
+              (() => {
+                const reportRepo = nav.repo ?? 'all';
+                const reportTitle =
+                  reportRepo === 'all'
+                    ? 'Reports'
+                    : `${reportRepo.split('/')[1] ?? reportRepo} · Reports`;
+                const scopedDiscussions =
+                  activeOrg === 'all'
+                    ? allDiscussions
+                    : allDiscussions.filter(
+                        (d) => d.repoFullName.split('/')[0]?.toLowerCase() === activeOrg.toLowerCase()
+                      );
+                return (
+                  <ReportsListView
+                    title={reportTitle}
+                    repoFilter={reportRepo}
+                    discussions={scopedDiscussions}
+                    repos={scopedRepos}
+                    onOpenReport={handleOpenReport}
+                    syncRuntime={syncRuntime}
+                    livePollingEnabled={settings.livePollingEnabled !== false}
+                    onOpenSyncSettings={handleOpenSyncSettings}
+                    offlineMode={settings.offlineMode}
                   />
                 );
               })()
@@ -1400,10 +1505,12 @@ export function App() {
             issues={allIssues}
             pullRequests={allPullRequests}
             projects={allProjects}
+            discussions={allDiscussions}
             settings={settings}
             onOpenIssue={handleOpenIssue}
             onOpenPullRequest={handleOpenPullRequest}
             onOpenProject={handleOpenProject}
+            onOpenReport={handleOpenReport}
             onNewIssue={() => {
               setCreateDefaultState('todo');
               setCreateProjectCtx({ projectId: null });
@@ -1414,6 +1521,8 @@ export function App() {
                 handleNavigate({ type: 'all_issues', repo: 'all', tab: 'all' });
               } else if (target === 'pull_requests') {
                 handleNavigate({ type: 'pull_requests', repo: 'all', tab: 'open' });
+              } else if (target === 'reports') {
+                handleNavigate({ type: 'reports', repo: 'all' });
               } else if (target === 'settings_sync') {
                 handleNavigate({ type: 'settings', tab: 'sync' });
               } else if (target === 'settings') {
