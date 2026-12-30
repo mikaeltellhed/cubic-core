@@ -14,7 +14,9 @@ import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   GitHubIssue,
   GitHubLabel,
+  GitHubMilestone,
   GitHubPullRequest,
+  GitHubUser,
   RateBudgetRecord,
 } from '../types/github';
 import { getIssueNativeState, NATIVE_STATE_META } from '../utils/priority';
@@ -26,6 +28,17 @@ import {
   UserAvatar,
 } from './Icons';
 import { LiveSyncIndicator } from './LiveSyncIndicator';
+import {
+  applyPullRequestFilters,
+  countActivePullRequestFilters,
+  DEFAULT_PR_FILTERS,
+  getPullRequestStateKey,
+  PullRequestFilterBar,
+  PullRequestFilterMenuButton,
+  PullRequestSortButton,
+  type PrSortBy,
+  type PullRequestFilterState,
+} from './PullRequestFilterBar';
 
 export type PullRequestTab = 'open' | 'draft' | 'merged' | 'closed' | 'all';
 
@@ -37,6 +50,13 @@ interface PullRequestListViewProps {
   pullRequests: GitHubPullRequest[];
   allIssues: GitHubIssue[];
   labels: GitHubLabel[];
+  milestones: GitHubMilestone[];
+  collaborators: GitHubUser[];
+  viewer?: GitHubUser | null;
+  filters: PullRequestFilterState;
+  onChangeFilters: (next: PullRequestFilterState) => void;
+  sortBy: PrSortBy;
+  onChangeSortBy: (next: PrSortBy) => void;
   showRepoPrefix: boolean;
   onOpenPullRequest: (prId: string) => void;
   onOpenIssue: (issueId: string) => void;
@@ -46,6 +66,9 @@ interface PullRequestListViewProps {
   livePollingEnabled?: boolean;
   rateBudgets?: RateBudgetRecord[];
   onOpenSyncSettings?: () => void;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  filterMenuOpen?: boolean;
+  onFilterMenuOpenChange?: (open: boolean) => void;
 }
 
 type PrGroupKey = 'open' | 'draft' | 'merged' | 'closed';
@@ -62,12 +85,6 @@ const PR_GROUP_META: Record<
 
 const PR_GROUP_ORDER: PrGroupKey[] = ['open', 'draft', 'merged', 'closed'];
 
-function getPrGroupKey(pr: GitHubPullRequest): PrGroupKey {
-  if (pr.state === 'merged') return 'merged';
-  if (pr.state === 'closed') return 'closed';
-  return pr.isDraft ? 'draft' : 'open';
-}
-
 export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
   title,
   repoFilter,
@@ -76,6 +93,13 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
   pullRequests,
   allIssues,
   labels,
+  milestones,
+  collaborators,
+  viewer,
+  filters,
+  onChangeFilters,
+  sortBy,
+  onChangeSortBy,
   showRepoPrefix,
   onOpenPullRequest,
   onOpenIssue,
@@ -85,11 +109,20 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
   livePollingEnabled = true,
   rateBudgets = [],
   onOpenSyncSettings,
+  searchInputRef,
+  filterMenuOpen: controlledFilterOpen,
+  onFilterMenuOpenChange,
 }) => {
-  const [search, setSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
+  const [internalFilterOpen, setInternalFilterOpen] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
+
+  const filterOpen = controlledFilterOpen ?? internalFilterOpen;
+  const setFilterOpen = (next: boolean) => {
+    setInternalFilterOpen(next);
+    onFilterMenuOpenChange?.(next);
+  };
 
   // Sync PRs quietly on entering the Pull Requests view
   useEffect(() => {
@@ -113,38 +146,25 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
     return map;
   }, [allIssues]);
 
-  const filteredPrs = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return pullRequests
-      .filter((pr) => {
-        if (activeTab === 'open') {
-          if (pr.state !== 'open' || pr.isDraft) return false;
-        } else if (activeTab === 'draft') {
-          if (!(pr.state === 'open' && pr.isDraft)) return false;
-        } else if (activeTab === 'merged') {
-          if (pr.state !== 'merged') return false;
-        } else if (activeTab === 'closed') {
-          if (pr.state !== 'closed') return false;
-        }
-        if (q) {
-          return (
-            pr.title.toLowerCase().includes(q) ||
-            `#${pr.number}`.includes(q) ||
-            pr.headRef.toLowerCase().includes(q) ||
-            pr.user.login.toLowerCase().includes(q) ||
-            pr.labels.some((l) => l.toLowerCase().includes(q))
-          );
-        }
-        return true;
-      })
-      .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  }, [pullRequests, activeTab, search]);
+  const activeFilterCount = countActivePullRequestFilters(filters);
+
+  const filteredPrs = useMemo(
+    () =>
+      applyPullRequestFilters({
+        pullRequests,
+        activeTab,
+        filters,
+        sortBy,
+        linkedIssuesByPrKey,
+      }),
+    [pullRequests, activeTab, filters, sortBy, linkedIssuesByPrKey]
+  );
 
   const groups = useMemo(() => {
     return PR_GROUP_ORDER.map((key) => ({
       key,
       meta: PR_GROUP_META[key],
-      items: filteredPrs.filter((pr) => getPrGroupKey(pr) === key),
+      items: filteredPrs.filter((pr) => getPullRequestStateKey(pr) === key),
     })).filter((g) => g.items.length > 0);
   }, [filteredPrs]);
 
@@ -196,12 +216,17 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
               ['all', 'All'],
             ] as [PullRequestTab, string][]
           ).map(([tabKey, tabLabel]) => {
-            const active = activeTab === tabKey;
+            const active = filters.states.length === 0 && activeTab === tabKey;
             return (
               <button
                 key={tabKey}
                 type="button"
-                onClick={() => onSelectTab(tabKey)}
+                onClick={() => {
+                  if (filters.states.length > 0) {
+                    onChangeFilters({ ...filters, states: [] });
+                  }
+                  onSelectTab(tabKey);
+                }}
                 className={`h-[29px] px-3 rounded-full text-[12.5px] font-medium transition-colors cursor-pointer shrink-0 ${
                   active
                     ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
@@ -215,16 +240,17 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {searchOpen || search ? (
+          {searchOpen || filters.search ? (
             <div className="relative flex items-center">
               <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none" />
               <input
+                ref={searchInputRef}
                 type="search"
                 autoFocus={searchOpen}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                value={filters.search}
+                onChange={(e) => onChangeFilters({ ...filters, search: e.target.value })}
                 onBlur={() => {
-                  if (!search.trim()) setSearchOpen(false);
+                  if (!filters.search.trim()) setSearchOpen(false);
                 }}
                 placeholder="Filter pull requests…"
                 aria-label="Filter pull requests"
@@ -235,13 +261,28 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              title="Filter pull requests"
-              aria-label="Filter pull requests"
+              title="Search pull requests (/)"
+              aria-label="Search pull requests"
               className="w-[29px] h-[29px] flex items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
             >
               <Search className="w-3.5 h-3.5" />
             </button>
           )}
+
+          <PullRequestFilterMenuButton
+            open={filterOpen}
+            onOpenChange={setFilterOpen}
+            filters={filters}
+            onChange={onChangeFilters}
+            pullRequests={pullRequests}
+            labels={labels}
+            milestones={milestones}
+            collaborators={collaborators}
+            viewer={viewer}
+            activeCount={activeFilterCount}
+          />
+
+          <PullRequestSortButton sortBy={sortBy} onChange={onChangeSortBy} />
 
           {syncRuntime && (
             <LiveSyncIndicator
@@ -269,6 +310,14 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
         </div>
       </div>
 
+      {/* Active Filter Chips Strip */}
+      <PullRequestFilterBar
+        filters={filters}
+        onChange={onChangeFilters}
+        milestones={milestones}
+        searchInputRef={searchInputRef}
+      />
+
       {/* Main List */}
       <div role="table" aria-label="Pull requests list" className="flex-1 overflow-y-auto pb-16">
         {filteredPrs.length === 0 ? (
@@ -291,13 +340,24 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = ({
                 </button>
               </div>
             ) : (
-              <div className="space-y-1">
+              <div className="space-y-2">
                 <p className="text-[13.5px] font-medium text-[var(--text-primary)]">
                   No matching pull requests
                 </p>
                 <p className="text-[12.5px] text-[var(--text-muted)]">
-                  Try switching tabs or refreshing from GitHub.
+                  {activeFilterCount > 0 || filters.search.trim()
+                    ? 'Try adjusting or clearing your active filters.'
+                    : 'Try switching tabs or refreshing from GitHub.'}
                 </p>
+                {(activeFilterCount > 0 || filters.search.trim()) && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeFilters(DEFAULT_PR_FILTERS)}
+                    className="mt-1 h-[28px] px-3 rounded-full border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Clear filters
+                  </button>
+                )}
               </div>
             )}
           </div>

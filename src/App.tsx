@@ -1,6 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { IssueListView, type IssueTab } from './components/IssueListView';
+import {
+  DEFAULT_PR_FILTERS,
+  type PrSortBy,
+  type PullRequestFilterState,
+} from './components/PullRequestFilterBar';
 import type { PullRequestTab } from './components/PullRequestListView';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -86,6 +91,8 @@ export function App() {
     Boolean(initialRoute.openIssueId || initialRoute.openPrId)
   );
   const [filters, setFilters] = useState<IssueFilterState>(DEFAULT_FILTERS);
+  const [prFilters, setPrFilters] = useState<PullRequestFilterState>(DEFAULT_PR_FILTERS);
+  const [prSortBy, setPrSortBy] = useState<PrSortBy>('updated');
   const [display, setDisplay] = useState<DisplayOptions>(DEFAULT_DISPLAY);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -798,6 +805,7 @@ export function App() {
     setOpenIssueId(null);
     setOpenPrId(null);
     setSelectedIds([]);
+    setPrFilters(DEFAULT_PR_FILTERS);
     void updateSettings({ activeOrg: org, activeRepo: 'all' });
     setNav((curr) => {
       if (curr.type === 'pull_requests') {
@@ -1111,6 +1119,13 @@ export function App() {
                     pullRequests={repoScopedPullRequests}
                     allIssues={allIssues}
                     labels={scopedLabels}
+                    milestones={scopedMilestones}
+                    collaborators={uniqueCollaborators}
+                    viewer={settings.viewer}
+                    filters={prFilters}
+                    onChangeFilters={setPrFilters}
+                    sortBy={prSortBy}
+                    onChangeSortBy={setPrSortBy}
                     showRepoPrefix={prRepo === 'all' && scopedRepos.length > 1}
                     onOpenPullRequest={handleOpenPullRequest}
                     onOpenIssue={handleOpenIssue}
@@ -1120,6 +1135,9 @@ export function App() {
                     livePollingEnabled={settings.livePollingEnabled !== false}
                     rateBudgets={rateBudgets}
                     onOpenSyncSettings={() => handleNavigate({ type: 'settings', tab: 'sync' })}
+                    searchInputRef={searchInputRef}
+                    filterMenuOpen={filterMenuOpen}
+                    onFilterMenuOpenChange={setFilterMenuOpen}
                   />
                 );
               })()
