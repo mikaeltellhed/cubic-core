@@ -6,10 +6,12 @@ import {
   Check,
   Code2,
   Copy,
+  Database,
   ExternalLink,
   Eye,
   Github,
   Link2,
+  Loader2,
   MessageSquare,
   Pencil,
   RefreshCw,
@@ -22,7 +24,7 @@ import { buildReportShareUrl } from '../utils/router';
 import { formatFullDate, formatRelativeDate } from '../utils/time';
 import { UserAvatar } from './Icons';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { ReportRenderer } from './reports/ReportRenderer';
+import { ReportRenderer, type ReportEngineStatus } from './reports/ReportRenderer';
 
 interface ReportDetailViewProps {
   reportId: string;
@@ -59,6 +61,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [copiedType, setCopiedType] = useState<'cubic' | 'github' | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [engineStatus, setEngineStatus] = useState<ReportEngineStatus | null>(null);
+  const [enginePopoverOpen, setEnginePopoverOpen] = useState(false);
+  const enginePopoverRef = useRef<HTMLDivElement>(null);
 
   // Optional inline edit mode (enabled when viewerCanUpdate; falls back gracefully on 403)
   const [editing, setEditing] = useState(false);
@@ -81,11 +86,29 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     };
   }, []);
 
+  // Close engine status popover on outside click
+  useEffect(() => {
+    if (!enginePopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (enginePopoverRef.current && !enginePopoverRef.current.contains(e.target as Node)) {
+        setEnginePopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [enginePopoverOpen]);
+
   // Intercept Escape before global App handler so unsaved edits are never discarded
-  // and the comments sidebar closes cleanly before navigating back to the reports list.
+  // and popovers / comments sidebar close cleanly before navigating back to the reports list.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (enginePopoverOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setEnginePopoverOpen(false);
+        return;
+      }
       if (editing) {
         e.preventDefault();
         e.stopPropagation();
@@ -99,7 +122,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [editing, commentsOpen]);
+  }, [editing, commentsOpen, enginePopoverOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -308,6 +331,113 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {engineStatus?.isCubicReport && (
+            <div ref={enginePopoverRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setEnginePopoverOpen((v) => !v)}
+                aria-expanded={enginePopoverOpen}
+                aria-label="Report engine status and data sources"
+                title={
+                  engineStatus.loading
+                    ? 'Running SQLite queries…'
+                    : engineStatus.totalDurationMs > 0
+                      ? `Live Report · SQLite ${engineStatus.totalDurationMs}ms`
+                      : 'Live Report · SQLite engine'
+                }
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  enginePopoverOpen
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)]'
+                    : engineStatus.loading
+                      ? 'text-[var(--accent-fg)] hover:bg-[var(--bg-hover)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                {engineStatus.loading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {enginePopoverOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-72 rounded-lg border border-[var(--border-popover)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] p-3 z-50 space-y-2.5 text-[12px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                      <Database className="w-3.5 h-3.5 text-[var(--accent-fg)]" />
+                      Live Report
+                    </span>
+                    <span className="text-[11px] font-mono-tabular text-[var(--text-muted)]">
+                      {engineStatus.loading
+                        ? 'Running…'
+                        : engineStatus.totalDurationMs > 0
+                          ? `SQLite ${engineStatus.totalDurationMs}ms`
+                          : 'Ready'}
+                    </span>
+                  </div>
+
+                  {engineStatus.loadedMeta.length > 0 ? (
+                    <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+                      <div className="text-[10.5px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                        Data sources
+                      </div>
+                      {engineStatus.loadedMeta.map((m) => (
+                        <div
+                          key={m.name}
+                          className="rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2 py-1.5 space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono-tabular font-medium text-[var(--text-primary)] truncate">
+                              {m.name}
+                            </span>
+                            <span className="text-[11px] tabular-nums text-[var(--text-secondary)] shrink-0">
+                              {m.rowCount.toLocaleString()} rows
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
+                            <span className="truncate font-mono-tabular">
+                              {m.repoFullName}/{m.path}
+                            </span>
+                            <span className="shrink-0">
+                              {m.offlineFallback
+                                ? 'offline'
+                                : m.cachedBlobs > 0 && m.fetchedBlobs === 0
+                                  ? 'cached'
+                                  : `${m.fileCount} ${m.fileCount === 1 ? 'file' : 'files'}`}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[11.5px] text-[var(--text-muted)] border-t border-[var(--border-subtle)] pt-2">
+                      Executed in-browser via SQLite using built-in workspace tables / inline SQL.
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
+                    <span className="tabular-nums">
+                      {engineStatus.queriesCount}{' '}
+                      {engineStatus.queriesCount === 1 ? 'query' : 'queries'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={engineStatus.loading}
+                      onClick={() => {
+                        setRefreshNonce((n) => n + 1);
+                        setEnginePopoverOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] font-medium cursor-pointer disabled:opacity-40"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Re-run
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => void handleRefresh()}
@@ -535,6 +665,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 repoFullName={discussion.repoFullName}
                 defaultBranch={repo?.defaultBranch}
                 refreshNonce={refreshNonce}
+                onEngineStatus={setEngineStatus}
                 onClickIssueRef={(num) => onOpenIssue(`${discussion.repoFullName}#${num}`)}
               />
             )}

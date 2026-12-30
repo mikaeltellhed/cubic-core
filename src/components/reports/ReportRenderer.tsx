@@ -1,11 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Database,
   ExternalLink,
   KeyRound,
-  Loader2,
-  RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
 import { MarkdownRenderer } from '../MarkdownRenderer';
@@ -51,18 +48,22 @@ class ReportBlockErrorBoundary extends React.Component<
   }
 }
 
+export interface ReportEngineStatus {
+  isCubicReport: boolean;
+  loading: boolean;
+  totalDurationMs: number;
+  sourcesCount: number;
+  queriesCount: number;
+  loadedMeta: LoadedSourceMeta[];
+}
+
 interface ReportRendererProps {
   markdown: string;
   repoFullName?: string;
   defaultBranch?: string;
   refreshNonce?: number;
   onClickIssueRef?: (issueNumber: number) => void;
-  onEngineStatus?: (info: {
-    loading: boolean;
-    totalDurationMs: number;
-    sourcesCount: number;
-    queriesCount: number;
-  }) => void;
+  onEngineStatus?: (info: ReportEngineStatus) => void;
 }
 
 export const ReportRenderer: React.FC<ReportRendererProps> = ({
@@ -82,14 +83,11 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   const onEngineStatusRef = useRef(onEngineStatus);
   onEngineStatusRef.current = onEngineStatus;
 
-  const [loading, setLoading] = useState(false);
-  const [loadedMeta, setLoadedMeta] = useState<LoadedSourceMeta[]>([]);
   const [needsApproval, setNeedsApproval] = useState<CrossRepoApprovalNeeded[]>([]);
   const [missingAccess, setMissingAccess] = useState<MissingSourceAccess[]>([]);
   const [sourceErrors, setSourceErrors] = useState<SourceLoadError[]>([]);
   const [sourceWarnings, setSourceWarnings] = useState<string[]>([]);
   const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>({});
-  const [totalDurationMs, setTotalDurationMs] = useState(0);
   const [fatalError, setFatalError] = useState<string | null>(null);
   const [localReloadTick, setLocalReloadTick] = useState(0);
 
@@ -108,26 +106,32 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   const runPipeline = useCallback(
     async (signal: AbortSignal) => {
       // Always reset stale state when report markdown or repo context changes
-      setLoadedMeta([]);
       setNeedsApproval([]);
       setMissingAccess([]);
       setSourceErrors([]);
       setSourceWarnings([]);
       setQueryResults({});
-      setTotalDurationMs(0);
       setFatalError(null);
 
       if (!parsed.isCubicReport) {
-        setLoading(false);
+        onEngineStatusRef.current?.({
+          isCubicReport: false,
+          loading: false,
+          totalDurationMs: 0,
+          sourcesCount: 0,
+          queriesCount: 0,
+          loadedMeta: [],
+        });
         return;
       }
 
-      setLoading(true);
       onEngineStatusRef.current?.({
+        isCubicReport: true,
         loading: true,
         totalDurationMs: 0,
         sourcesCount: parsed.sources.length,
         queriesCount: parsed.sqlQueries.length,
+        loadedMeta: [],
       });
 
       try {
@@ -137,7 +141,6 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         });
         if (signal.aborted) return;
 
-        setLoadedMeta(loaded.loadedMeta);
         setNeedsApproval(loaded.needsApproval);
         setMissingAccess(loaded.missingAccess);
         setSourceErrors(loaded.errors);
@@ -161,38 +164,38 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
           }
           setSourceWarnings(notices);
           setQueryResults(execRes.results);
-          setTotalDurationMs(execRes.totalDurationMs);
           onEngineStatusRef.current?.({
+            isCubicReport: true,
             loading: false,
             totalDurationMs: execRes.totalDurationMs,
             sourcesCount: loaded.loadedMeta.length,
             queriesCount: parsed.sqlQueries.length,
+            loadedMeta: loaded.loadedMeta,
           });
         } else {
           setSourceWarnings(notices);
           setQueryResults({});
-          setTotalDurationMs(0);
           onEngineStatusRef.current?.({
+            isCubicReport: true,
             loading: false,
             totalDurationMs: 0,
             sourcesCount: loaded.loadedMeta.length,
             queriesCount: 0,
+            loadedMeta: loaded.loadedMeta,
           });
         }
       } catch (err) {
         if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
         setQueryResults({});
-        setLoadedMeta([]);
-        setTotalDurationMs(0);
         setFatalError(err instanceof Error ? err.message : 'Failed to execute report.');
         onEngineStatusRef.current?.({
+          isCubicReport: true,
           loading: false,
           totalDurationMs: 0,
           sourcesCount: 0,
           queriesCount: parsed.sqlQueries.length,
+          loadedMeta: [],
         });
-      } finally {
-        if (!signal.aborted) setLoading(false);
       }
     },
     [parsed, repoFullName]
@@ -273,62 +276,10 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   }
 
   const allNotices = [...parsed.warnings, ...sourceWarnings];
-  const showStatusStrip = loading || loadedMeta.length > 0 || parsed.sqlQueries.length > 0;
   const resetKey = `${repoFullName ?? ''}::${markdown.length}::${localReloadTick}::${refreshNonce}`;
 
   return (
     <div className="space-y-3">
-      {/* Data source status strip */}
-      {showStatusStrip && (
-        <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-group)] text-[11.5px] text-[var(--text-muted)]">
-          <div className="flex items-center gap-2 flex-wrap">
-            {loading ? (
-              <span className="inline-flex items-center gap-1.5 text-[var(--accent-fg)]">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Loading report data & running SQLite queries…
-              </span>
-            ) : (
-              <>
-                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium">
-                  <Database className="w-3.5 h-3.5 text-[var(--accent-fg)]" />
-                  Live Report
-                </span>
-                {loadedMeta.map((m) => (
-                  <span
-                    key={m.name}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-tabular text-[11px]"
-                    title={`${m.repoFullName}/${m.path} (${m.fileCount} ${m.fileCount === 1 ? 'file' : 'files'}, ${m.cachedBlobs} cached / ${m.fetchedBlobs} fetched)`}
-                  >
-                    {m.name}: {m.rowCount.toLocaleString()} rows
-                    {m.offlineFallback
-                      ? ' · offline cached'
-                      : m.cachedBlobs > 0 && m.fetchedBlobs === 0
-                        ? ' · cached'
-                        : ''}
-                  </span>
-                ))}
-                {totalDurationMs > 0 && (
-                  <span className="tabular-nums text-[var(--text-faint)]">
-                    SQLite {totalDurationMs}ms
-                  </span>
-                )}
-              </>
-            )}
-          </div>
-          {!loading && (
-            <button
-              type="button"
-              onClick={() => setLocalReloadTick((t) => t + 1)}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-              title="Re-fetch data sources and re-run queries"
-            >
-              <RefreshCw className="w-3 h-3" />
-              Re-run
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Cross-repo data source consent prompt (prevents untrusted Discussions from reading other repos silently) */}
       {approvalsByPair.map(([pairKey, entries]) => {
         const first = entries[0];
