@@ -31,7 +31,6 @@ import {
 import { getIssueNativeState, NATIVE_STATE_META } from '../utils/priority';
 import { formatRelativeDate } from '../utils/time';
 import {
-  AvatarStack,
   PullRequestIcon,
   StatusIcon,
   UserAvatar,
@@ -706,14 +705,55 @@ const PullRequestRow: React.FC<PullRequestRowProps> = React.memo(
             </span>
           )}
 
-          {/* Author / Assignees */}
-          <div className="min-w-[26px] flex items-center justify-end shrink-0 ml-0.5">
-            {pr.assignees.length > 0 ? (
-              <AvatarStack users={pr.assignees} size={20} max={2} />
-            ) : (
-              <UserAvatar user={pr.user} size={20} />
-            )}
-          </div>
+          {/* Author + Assignees (overlapping when distinct, deduplicated when author is self-assigned) */}
+          {(() => {
+            const authorLogin = pr.user.login.toLowerCase();
+            const isSelfAssigned = pr.assignees.some(
+              (a) => a.login.toLowerCase() === authorLogin
+            );
+            const otherAssignees = pr.assignees.filter(
+              (a) => a.login.toLowerCase() !== authorLogin
+            );
+            const shownAssignees = otherAssignees.slice(0, 2);
+            const extraCount = otherAssignees.length - shownAssignees.length;
+            const authorTitle = isSelfAssigned
+              ? `Author & Assignee: @${pr.user.login}`
+              : `Author: @${pr.user.login}`;
+
+            return (
+              <div className="min-w-[26px] flex items-center justify-end shrink-0 ml-0.5">
+                <div className="flex items-center -space-x-1.5">
+                  <UserAvatar
+                    user={pr.user}
+                    size={20}
+                    title={authorTitle}
+                    className="ring-[var(--bg-canvas)]"
+                  />
+                  {shownAssignees.map((assignee) => (
+                    <UserAvatar
+                      key={assignee.login}
+                      user={assignee}
+                      size={20}
+                      title={`Assigned to: @${assignee.login}`}
+                      className="ring-[var(--bg-canvas)]"
+                    />
+                  ))}
+                  {extraCount > 0 && (
+                    <span
+                      title={otherAssignees
+                        .slice(2)
+                        .map((a) => `Assigned to: @${a.login}`)
+                        .join(', ')}
+                      style={{ width: 20, height: 20, fontSize: 9 }}
+                      className="inline-flex items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] ring-1 ring-[var(--bg-canvas)] font-medium"
+                    >
+                      +{extraCount}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Updated Date */}
           <span className="text-[12px] text-[var(--text-muted)] tabular-nums min-w-[46px] text-right shrink-0">

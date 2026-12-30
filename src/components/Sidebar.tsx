@@ -18,6 +18,7 @@ import {
   Milestone,
   Monitor,
   Moon,
+  MoreHorizontal,
   Plus,
   Search,
   Settings,
@@ -30,10 +31,38 @@ import {
 } from 'lucide-react';
 import { getEffectiveToken, useAuthSession } from '../services/authSession';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
-import type { AppSettings, GitHubAccountOwner, RepoRecord, SavedView } from '../types/github';
+import type {
+  AppSettings,
+  GitHubAccountOwner,
+  RepoNavItemKey,
+  RepoRecord,
+  SavedView,
+  SidebarConfig,
+  WorkspaceNavItemKey,
+} from '../types/github';
+import {
+  applyRepoConfigToAll,
+  countCustomRepoOverrides,
+  getHiddenRepoDefaults,
+  getHiddenRepoItems,
+  getHiddenWorkspaceItems,
+  isRepoItemVisible,
+  isWorkspaceItemVisible,
+  REPO_NAV_ITEMS,
+  showAllRepoItems,
+  showAllWorkspaceItems,
+  toggleRepoItem,
+  toggleWorkspaceItem,
+  WORKSPACE_NAV_ITEMS,
+} from '../utils/sidebarConfig';
 import { AddRepoPopover } from './AddRepoPopover';
 import { CubicLogo, getProjectAccentColor, ProjectCubeIcon } from './Icons';
 import type { SettingsTab } from './SettingsView';
+import {
+  SidebarSectionPopover,
+  type SidebarCustomizeFooterAction,
+  type SidebarCustomizeItem,
+} from './SidebarSectionPopover';
 
 export type NavSection =
   | { type: 'inbox' }
@@ -66,6 +95,7 @@ interface SidebarProps {
   onOpenNewIssue: () => void;
   onOpenConnectRepo: () => void;
   onSetTheme: (theme: 'dark' | 'light' | 'system') => void;
+  onUpdateSidebarConfig: (next: SidebarConfig) => void;
   onLogOut: () => void;
 }
 
@@ -88,6 +118,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onOpenNewIssue,
   onOpenConnectRepo,
   onSetTheme,
+  onUpdateSidebarConfig,
   onLogOut,
 }) => {
   useAuthSession();
@@ -96,6 +127,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const [addRepoOpen, setAddRepoOpen] = useState(false);
   const addRepoBtnRef = useRef<HTMLButtonElement>(null);
+  const [openCustomize, setOpenCustomize] = useState<
+    { kind: 'workspace' } | { kind: 'repo'; fullName: string } | null
+  >(null);
+  const workspaceCustomizeBtnRef = useRef<HTMLButtonElement>(null);
+  const repoCustomizeBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const activeCustomizeAnchorRef = useRef<HTMLElement | null>(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(true);
   const [viewsOpen, setViewsOpen] = useState(true);
   const [reposOpen, setReposOpen] = useState(true);
@@ -104,6 +141,131 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     for (const r of repos) map[r.fullName] = true;
     return map;
   });
+
+  const sidebarConfig = settings.sidebarConfig;
+
+  const openWorkspaceCustomize = () => {
+    setAddRepoOpen(false);
+    activeCustomizeAnchorRef.current = workspaceCustomizeBtnRef.current;
+    setOpenCustomize((prev) => (prev?.kind === 'workspace' ? null : { kind: 'workspace' }));
+  };
+
+  const openRepoCustomize = (fullName: string, anchorEl?: HTMLElement | null) => {
+    setAddRepoOpen(false);
+    activeCustomizeAnchorRef.current = anchorEl ?? repoCustomizeBtnRefs.current[fullName] ?? null;
+    setOpenCustomize((prev) =>
+      prev?.kind === 'repo' && prev.fullName === fullName ? null : { kind: 'repo', fullName }
+    );
+  };
+
+  const renderWorkspaceIcon = (key: WorkspaceNavItemKey) => {
+    switch (key) {
+      case 'all_issues':
+        return <Layers className="w-[14px] h-[14px] text-[var(--text-muted)]" />;
+      case 'pull_requests':
+        return <GitPullRequest className="w-[14px] h-[14px] text-[var(--text-muted)]" />;
+      case 'reports':
+        return <BarChart3 className="w-[14px] h-[14px] text-[var(--text-muted)]" />;
+      case 'projects':
+        return <ProjectCubeIcon size={14} className="text-[var(--text-muted)]" />;
+      case 'milestones':
+        return <Milestone className="w-[14px] h-[14px] text-[var(--text-muted)]" />;
+      case 'labels':
+        return <Tag className="w-[14px] h-[14px] text-[var(--text-muted)]" />;
+    }
+  };
+
+  const navigateWorkspaceItem = (key: WorkspaceNavItemKey) => {
+    onSelectRepo('all');
+    switch (key) {
+      case 'all_issues':
+        onNavigate({ type: 'all_issues', repo: 'all', tab: 'active' });
+        break;
+      case 'pull_requests':
+        onNavigate({ type: 'pull_requests', repo: 'all', tab: 'open' });
+        break;
+      case 'reports':
+        onNavigate({ type: 'reports', repo: 'all' });
+        break;
+      case 'projects':
+        onNavigate({ type: 'projects' });
+        break;
+      case 'milestones':
+        onNavigate({ type: 'milestones', repo: 'all' });
+        break;
+      case 'labels':
+        onNavigate({ type: 'labels', repo: 'all' });
+        break;
+    }
+  };
+
+  const isWorkspaceItemActive = (key: WorkspaceNavItemKey): boolean => {
+    switch (key) {
+      case 'all_issues':
+        return nav.type === 'all_issues' && activeRepo === 'all';
+      case 'pull_requests':
+        return nav.type === 'pull_requests' && (!nav.repo || nav.repo === 'all');
+      case 'reports':
+        return nav.type === 'reports' && (!nav.repo || nav.repo === 'all');
+      case 'projects':
+        return nav.type === 'projects' && !nav.repo;
+      case 'milestones':
+        return nav.type === 'milestones' && (!nav.repo || nav.repo === 'all');
+      case 'labels':
+        return nav.type === 'labels' && (!nav.repo || nav.repo === 'all');
+    }
+  };
+
+  const renderRepoIcon = (key: RepoNavItemKey) => {
+    switch (key) {
+      case 'issues':
+        return <CircleDot className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />;
+      case 'pull_requests':
+        return <GitPullRequest className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />;
+      case 'reports':
+        return <BarChart3 className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />;
+      case 'milestones':
+        return <Milestone className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />;
+      case 'projects':
+        return <ProjectCubeIcon size={13.5} className="text-[var(--text-muted)]" />;
+    }
+  };
+
+  const navigateRepoItem = (repo: RepoRecord, key: RepoNavItemKey) => {
+    onSelectRepo(repo.fullName);
+    switch (key) {
+      case 'issues':
+        onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'active' });
+        break;
+      case 'pull_requests':
+        onNavigate({ type: 'pull_requests', repo: repo.fullName, tab: 'open' });
+        break;
+      case 'reports':
+        onNavigate({ type: 'reports', repo: repo.fullName });
+        break;
+      case 'milestones':
+        onNavigate({ type: 'milestones', repo: repo.fullName });
+        break;
+      case 'projects':
+        onNavigate({ type: 'projects', owner: repo.owner, repo: repo.fullName });
+        break;
+    }
+  };
+
+  const isRepoItemActive = (repo: RepoRecord, key: RepoNavItemKey): boolean => {
+    switch (key) {
+      case 'issues':
+        return nav.type === 'all_issues' && activeRepo === repo.fullName;
+      case 'pull_requests':
+        return nav.type === 'pull_requests' && nav.repo === repo.fullName;
+      case 'reports':
+        return nav.type === 'reports' && nav.repo === repo.fullName;
+      case 'milestones':
+        return nav.type === 'milestones' && nav.repo === repo.fullName;
+      case 'projects':
+        return nav.type === 'projects' && nav.repo === repo.fullName;
+    }
+  };
 
   useEffect(() => {
     if (!workspaceMenuOpen) return;
@@ -391,102 +553,62 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
         {/* Workspace Section */}
         <div>
-          <button
-            type="button"
-            onClick={() => setWorkspaceOpen((v) => !v)}
-            className="flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer w-full"
-          >
-            <span>Workspace</span>
-            {workspaceOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-          </button>
+          <div className="group/ws flex items-center justify-between px-2 py-1">
+            <button
+              type="button"
+              onClick={() => setWorkspaceOpen((v) => !v)}
+              className="flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+            >
+              <span>Workspace</span>
+              {workspaceOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            </button>
+            <button
+              ref={workspaceCustomizeBtnRef}
+              type="button"
+              onClick={openWorkspaceCustomize}
+              title="Customize workspace sidebar"
+              aria-label="Customize workspace sidebar"
+              aria-expanded={openCustomize?.kind === 'workspace'}
+              className={`w-5 h-5 flex items-center justify-center rounded transition-all cursor-pointer ${
+                openCustomize?.kind === 'workspace'
+                  ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
+                  : 'opacity-0 group-hover/ws:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-hover)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
           {workspaceOpen && (
             <div className="mt-0.5 space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectRepo('all');
-                  onNavigate({ type: 'all_issues', repo: 'all', tab: 'active' });
-                }}
-                className={navItemClass(nav.type === 'all_issues' && activeRepo === 'all')}
-              >
-                <span className="flex items-center gap-2">
-                  <Layers className="w-[14px] h-[14px] text-[var(--text-muted)]" />
-                  <span>All issues</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectRepo('all');
-                  onNavigate({ type: 'pull_requests', repo: 'all', tab: 'open' });
-                }}
-                className={navItemClass(
-                  nav.type === 'pull_requests' && (!nav.repo || nav.repo === 'all')
-                )}
-              >
-                <span className="flex items-center gap-2">
-                  <GitPullRequest className="w-[14px] h-[14px] text-[var(--text-muted)]" />
-                  <span>Pull requests</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectRepo('all');
-                  onNavigate({ type: 'reports', repo: 'all' });
-                }}
-                className={navItemClass(
-                  nav.type === 'reports' && (!nav.repo || nav.repo === 'all')
-                )}
-              >
-                <span className="flex items-center gap-2">
-                  <BarChart3 className="w-[14px] h-[14px] text-[var(--text-muted)]" />
-                  <span>Reports</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectRepo('all');
-                  onNavigate({ type: 'projects' });
-                }}
-                className={navItemClass(nav.type === 'projects' && !nav.repo)}
-              >
-                <span className="flex items-center gap-2">
-                  <ProjectCubeIcon size={14} className="text-[var(--text-muted)]" />
-                  <span>Projects</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectRepo('all');
-                  onNavigate({ type: 'milestones', repo: 'all' });
-                }}
-                className={navItemClass(
-                  nav.type === 'milestones' && (!nav.repo || nav.repo === 'all')
-                )}
-              >
-                <span className="flex items-center gap-2">
-                  <Milestone className="w-[14px] h-[14px] text-[var(--text-muted)]" />
-                  <span>Milestones</span>
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectRepo('all');
-                  onNavigate({ type: 'labels', repo: 'all' });
-                }}
-                className={navItemClass(
-                  nav.type === 'labels' && (!nav.repo || nav.repo === 'all')
-                )}
-              >
-                <span className="flex items-center gap-2">
-                  <Tag className="w-[14px] h-[14px] text-[var(--text-muted)]" />
-                  <span>Labels</span>
-                </span>
-              </button>
+              {(() => {
+                const visibleWorkspaceItems = WORKSPACE_NAV_ITEMS.filter((item) =>
+                  isWorkspaceItemVisible(sidebarConfig, item.key)
+                );
+                if (visibleWorkspaceItems.length === 0) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={openWorkspaceCustomize}
+                      className="w-full h-[27px] px-2 rounded-[6px] text-[12px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] text-left transition-colors cursor-pointer"
+                    >
+                      All items hidden · Customize…
+                    </button>
+                  );
+                }
+                return visibleWorkspaceItems.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => navigateWorkspaceItem(item.key)}
+                    className={navItemClass(isWorkspaceItemActive(item.key))}
+                  >
+                    <span className="flex items-center gap-2">
+                      {renderWorkspaceIcon(item.key)}
+                      <span>{item.label}</span>
+                    </span>
+                  </button>
+                ));
+              })()}
             </div>
           )}
         </div>
@@ -540,7 +662,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <button
               ref={addRepoBtnRef}
               type="button"
-              onClick={() => setAddRepoOpen((v) => !v)}
+              onClick={() => {
+                setOpenCustomize(null);
+                setAddRepoOpen((v) => !v);
+              }}
               title="Add repository"
               aria-label="Add GitHub repository"
               aria-expanded={addRepoOpen}
@@ -575,106 +700,92 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             <div className="mt-0.5 space-y-1">
               {repos.map((repo) => {
                 const isExpanded = expandedRepos[repo.fullName] ?? true;
-                const isActiveRepo = nav.type === 'all_issues' && activeRepo === repo.fullName;
+                const isCustomizeOpen =
+                  openCustomize?.kind === 'repo' && openCustomize.fullName === repo.fullName;
+                const visibleRepoItems = REPO_NAV_ITEMS.filter((item) =>
+                  isRepoItemVisible(sidebarConfig, repo.fullName, item.key)
+                );
 
                 return (
                   <div key={repo.fullName}>
-                    <button
-                      type="button"
-                      onClick={() => toggleRepoExpand(repo.fullName)}
-                      className="flex items-center gap-1.5 w-full h-[28px] px-2 rounded-[6px] text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                    >
-                      <span className="w-4 h-4 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0">
-                        <FolderGit2 className="w-3 h-3" />
-                      </span>
-                      <span className="truncate flex-1 text-left">{repo.name}</span>
-                      {repo.isDemo && (
-                        <span className="text-[10px] px-1 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
-                          demo
+                    <div className="group/repo flex items-center h-[28px] rounded-[6px] hover:bg-[var(--bg-hover)] transition-colors">
+                      <button
+                        type="button"
+                        onClick={() => toggleRepoExpand(repo.fullName)}
+                        className="flex items-center gap-1.5 flex-1 min-w-0 h-full pl-2 pr-1 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer"
+                      >
+                        <span className="w-4 h-4 rounded-[4px] bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0">
+                          <FolderGit2 className="w-3 h-3" />
                         </span>
-                      )}
-                      {isExpanded ? (
-                        <ChevronDown className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                      ) : (
-                        <ChevronRight className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
-                      )}
-                    </button>
+                        <span className="truncate flex-1 text-left">{repo.name}</span>
+                        {repo.isDemo && (
+                          <span className="text-[10px] px-1 py-0.5 rounded bg-[var(--bg-surface)] text-[var(--text-muted)] border border-[var(--border-subtle)]">
+                            demo
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="flex items-center pr-1 gap-0.5 shrink-0">
+                        <button
+                          ref={(el) => {
+                            repoCustomizeBtnRefs.current[repo.fullName] = el;
+                          }}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openRepoCustomize(repo.fullName, e.currentTarget);
+                          }}
+                          title={`Customize ${repo.name} sidebar`}
+                          aria-label={`Customize ${repo.name} sidebar`}
+                          aria-expanded={isCustomizeOpen}
+                          className={`w-5 h-5 flex items-center justify-center rounded transition-all cursor-pointer ${
+                            isCustomizeOpen
+                              ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
+                              : 'opacity-0 group-hover/repo:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-active)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleRepoExpand(repo.fullName)}
+                          aria-label={isExpanded ? `Collapse ${repo.name}` : `Expand ${repo.name}`}
+                          className="w-5 h-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-3 h-3" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
 
                     {isExpanded && (
                       <div className="pl-3 mt-0.5 space-y-0.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'all_issues', repo: repo.fullName, tab: 'active' });
-                          }}
-                          className={navItemClass(isActiveRepo)}
-                        >
-                          <span className="flex items-center gap-2">
-                            <CircleDot className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
-                            <span>Issues</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'pull_requests', repo: repo.fullName, tab: 'open' });
-                          }}
-                          className={navItemClass(
-                            nav.type === 'pull_requests' && nav.repo === repo.fullName
-                          )}
-                        >
-                          <span className="flex items-center gap-2">
-                            <GitPullRequest className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
-                            <span>Pull requests</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'reports', repo: repo.fullName });
-                          }}
-                          className={navItemClass(
-                            nav.type === 'reports' && nav.repo === repo.fullName
-                          )}
-                        >
-                          <span className="flex items-center gap-2">
-                            <BarChart3 className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
-                            <span>Reports</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'milestones', repo: repo.fullName });
-                          }}
-                          className={navItemClass(
-                            nav.type === 'milestones' && nav.repo === repo.fullName
-                          )}
-                        >
-                          <span className="flex items-center gap-2">
-                            <Milestone className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
-                            <span>Milestones</span>
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectRepo(repo.fullName);
-                            onNavigate({ type: 'projects', owner: repo.owner, repo: repo.fullName });
-                          }}
-                          className={navItemClass(
-                            nav.type === 'projects' && nav.repo === repo.fullName
-                          )}
-                        >
-                          <span className="flex items-center gap-2">
-                            <ProjectCubeIcon size={13.5} className="text-[var(--text-muted)]" />
-                            <span>Projects</span>
-                          </span>
-                        </button>
+                        {visibleRepoItems.length === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => openRepoCustomize(repo.fullName)}
+                            className="w-full h-[27px] px-2 rounded-[6px] text-[12px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] text-left transition-colors cursor-pointer"
+                          >
+                            All items hidden · Customize…
+                          </button>
+                        ) : (
+                          visibleRepoItems.map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() => navigateRepoItem(repo, item.key)}
+                              className={navItemClass(isRepoItemActive(repo, item.key))}
+                            >
+                              <span className="flex items-center gap-2">
+                                {renderRepoIcon(item.key)}
+                                <span>{item.label}</span>
+                              </span>
+                            </button>
+                          ))
+                        )}
                       </div>
                     )}
                   </div>
@@ -684,6 +795,95 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           )}
         </div>
       </nav>
+
+      {/* Inline Sidebar Section Customize Popover (Workspace or Per-Repo) */}
+      {(() => {
+        if (!openCustomize) return null;
+
+        if (openCustomize.kind === 'workspace') {
+          const hiddenCount = getHiddenWorkspaceItems(sidebarConfig).length;
+          const items: SidebarCustomizeItem[] = WORKSPACE_NAV_ITEMS.map((item) => ({
+            key: item.key,
+            label: item.label,
+            icon: renderWorkspaceIcon(item.key),
+            visible: isWorkspaceItemVisible(sidebarConfig, item.key),
+            onToggle: () => onUpdateSidebarConfig(toggleWorkspaceItem(sidebarConfig, item.key)),
+            onOpen: () => navigateWorkspaceItem(item.key),
+          }));
+          const footerActions: SidebarCustomizeFooterAction[] =
+            hiddenCount > 0
+              ? [
+                  {
+                    label: 'Show all',
+                    onClick: () => onUpdateSidebarConfig(showAllWorkspaceItems(sidebarConfig)),
+                  },
+                ]
+              : [];
+
+          return (
+            <SidebarSectionPopover
+              key="workspace"
+              open
+              onClose={() => setOpenCustomize(null)}
+              anchorRef={activeCustomizeAnchorRef}
+              title="Workspace"
+              items={items}
+              footerActions={footerActions}
+            />
+          );
+        }
+
+        const targetRepo = repos.find((r) => r.fullName === openCustomize.fullName);
+        if (!targetRepo) return null;
+
+        const hiddenForRepo = getHiddenRepoItems(sidebarConfig, targetRepo.fullName);
+        const hiddenDefaults = getHiddenRepoDefaults(sidebarConfig);
+        const differsFromDefaults =
+          hiddenForRepo.length !== hiddenDefaults.length ||
+          hiddenForRepo.some((k, idx) => hiddenDefaults[idx] !== k);
+        const hasOtherOverrides = countCustomRepoOverrides(sidebarConfig) > 0;
+
+        const items: SidebarCustomizeItem[] = REPO_NAV_ITEMS.map((item) => ({
+          key: item.key,
+          label: item.label,
+          icon: renderRepoIcon(item.key),
+          visible: isRepoItemVisible(sidebarConfig, targetRepo.fullName, item.key),
+          onToggle: () =>
+            onUpdateSidebarConfig(toggleRepoItem(sidebarConfig, targetRepo.fullName, item.key)),
+          onOpen: () => navigateRepoItem(targetRepo, item.key),
+        }));
+
+        const footerActions: SidebarCustomizeFooterAction[] = [];
+        if (allRepos.length > 1 && (differsFromDefaults || hasOtherOverrides)) {
+          footerActions.push({
+            label: 'Apply to all repos',
+            tone: 'accent',
+            onClick: () => {
+              onUpdateSidebarConfig(applyRepoConfigToAll(sidebarConfig, targetRepo.fullName));
+              setOpenCustomize(null);
+            },
+          });
+        }
+        if (hiddenForRepo.length > 0) {
+          footerActions.push({
+            label: 'Show all',
+            onClick: () =>
+              onUpdateSidebarConfig(showAllRepoItems(sidebarConfig, targetRepo.fullName)),
+          });
+        }
+
+        return (
+          <SidebarSectionPopover
+            key={targetRepo.fullName}
+            open
+            onClose={() => setOpenCustomize(null)}
+            anchorRef={activeCustomizeAnchorRef}
+            title={targetRepo.name}
+            items={items}
+            footerActions={footerActions}
+          />
+        );
+      })()}
 
       {/* Bottom Settings & Theme Bar (Sync stays invisible unless offline or error) */}
       <div className="p-2 border-t border-[var(--border-subtle)] space-y-1 shrink-0">

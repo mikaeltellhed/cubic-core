@@ -954,11 +954,17 @@ export const PullRequestDetailView: React.FC<PullRequestDetailViewProps> = ({
                 </button>
               )}
 
-              <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
-                <UserAvatar user={pr.user} size={18} />
-                <span className="truncate font-medium text-[var(--text-primary)]">
-                  {pr.user.name ?? pr.user.login}
+              <div
+                className="flex items-center justify-between gap-2 text-[12.5px] text-[var(--text-secondary)]"
+                title={`Author: @${pr.user.login}`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <UserAvatar user={pr.user} size={18} title={`Author: @${pr.user.login}`} />
+                  <span className="truncate font-medium text-[var(--text-primary)]">
+                    {pr.user.name ?? pr.user.login}
+                  </span>
                 </span>
+                <span className="text-[11px] text-[var(--text-muted)] shrink-0">Author</span>
               </div>
             </div>
           </div>
@@ -984,6 +990,30 @@ export const PullRequestDetailView: React.FC<PullRequestDetailViewProps> = ({
                   <span className="text-[var(--danger)]">-{pr.deletions ?? 0}</span>
                 </span>
               </a>
+            </div>
+          )}
+
+          {/* Assignees */}
+          {pr.assignees.length > 0 && (
+            <div className="space-y-2">
+              <span className="text-[12px] font-medium text-[var(--text-muted)] block">
+                Assignees
+              </span>
+              <div className="space-y-1.5">
+                {pr.assignees.map((assignee) => (
+                  <div
+                    key={assignee.login}
+                    className="flex items-center gap-2 text-[12.5px] text-[var(--text-primary)]"
+                  >
+                    <UserAvatar
+                      user={assignee}
+                      size={18}
+                      title={`Assigned to: @${assignee.login}`}
+                    />
+                    <span className="truncate">{assignee.name ?? assignee.login}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

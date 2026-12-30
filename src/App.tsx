@@ -78,6 +78,7 @@ import type {
   GitHubIssue,
   IssueFilterState,
   IssueNativeState,
+  SidebarConfig,
 } from './types/github';
 import { DEFAULT_DISPLAY, DEFAULT_FILTERS } from './types/github';
 import { getIssueNativeState, getIssuePriority } from './utils/priority';
@@ -901,6 +902,10 @@ export function App() {
     void updateSettings({ theme });
   }, []);
 
+  const handleUpdateSidebarConfig = useCallback((sidebarConfig: SidebarConfig) => {
+    void updateSettings({ sidebarConfig });
+  }, []);
+
   const handleToggleOffline = useCallback(() => {
     const next = !settings.offlineMode;
     void updateSettings({ offlineMode: next }).then(() => {
@@ -1180,6 +1185,7 @@ export function App() {
         onOpenNewIssue={handleOpenNewIssue}
         onOpenConnectRepo={handleOpenConnectRepo}
         onSetTheme={handleSetTheme}
+        onUpdateSidebarConfig={handleUpdateSidebarConfig}
         onLogOut={handleLogOut}
       />
 

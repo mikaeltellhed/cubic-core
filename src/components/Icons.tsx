@@ -134,14 +134,17 @@ export const UserAvatar: React.FC<{
   user: Pick<GitHubUser, 'login' | 'avatar_url' | 'name'>;
   size?: number;
   className?: string;
-}> = React.memo(({ user, size = 18, className = '' }) => {
+  title?: string;
+}> = React.memo(({ user, size = 18, className = '', title }) => {
   const initials = (user.name ?? user.login).slice(0, 2).toUpperCase();
+  const resolvedTitle =
+    title ?? (user.name ? `${user.name} (@${user.login})` : `@${user.login}`);
   if (user.avatar_url) {
     return (
       <img
         src={getSizedAvatarUrl(user.avatar_url, size)}
         alt={user.login}
-        title={user.name ? `${user.name} (@${user.login})` : `@${user.login}`}
+        title={resolvedTitle}
         width={size}
         height={size}
         loading="lazy"
@@ -153,7 +156,7 @@ export const UserAvatar: React.FC<{
   }
   return (
     <span
-      title={`@${user.login}`}
+      title={resolvedTitle}
       style={{ width: size, height: size, fontSize: Math.max(9, Math.floor(size * 0.48)) }}
       className={`inline-flex items-center justify-center rounded-full shrink-0 bg-[var(--bg-elevated)] text-[var(--text-secondary)] font-medium ring-1 ring-[var(--border-default)] ${className}`}
     >

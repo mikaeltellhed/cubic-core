@@ -702,6 +702,30 @@ export interface GitHubAccountOwner {
   projectsPermission?: 'read' | 'write' | 'none';
 }
 
+export type WorkspaceNavItemKey =
+  | 'all_issues'
+  | 'pull_requests'
+  | 'reports'
+  | 'projects'
+  | 'milestones'
+  | 'labels';
+
+export type RepoNavItemKey =
+  | 'issues'
+  | 'pull_requests'
+  | 'reports'
+  | 'milestones'
+  | 'projects';
+
+export interface SidebarConfig {
+  /** Workspace-level nav items hidden from the sidebar */
+  hiddenWorkspaceItems?: WorkspaceNavItemKey[];
+  /** Default repo-level nav items hidden across all repositories */
+  hiddenRepoDefaults?: RepoNavItemKey[];
+  /** Per-repo overrides keyed by lowercase `owner/repo` */
+  repoHiddenOverrides?: Record<string, RepoNavItemKey[]>;
+}
+
 export interface AppSettings {
   id: 'singleton';
   githubClientId?: string;
@@ -718,6 +742,8 @@ export interface AppSettings {
   cacheWindowDays?: 30 | 90 | 180;
   /** Max recently-accessed issues whose comments/timeline are retained in IndexedDB */
   detailCacheMaxEntities?: number;
+  /** Custom visibility preferences for Workspace and per-repository sidebar items */
+  sidebarConfig?: SidebarConfig;
   rateLimitRemaining: number | null;
   rateLimitLimit: number | null;
   rateLimitReset: number | null;

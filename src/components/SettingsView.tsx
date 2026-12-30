@@ -2,17 +2,22 @@ import React, { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   AlertCircle,
+  BarChart3,
   BookOpen,
   Check,
   CheckCircle2,
   ChevronLeft,
+  CircleDot,
   Database,
   ExternalLink,
   FolderGit2,
   Github,
+  GitPullRequest,
   KeyRound,
   Keyboard,
+  Layers,
   Loader2,
+  Milestone,
   Monitor,
   Moon,
   Plus,
@@ -21,6 +26,7 @@ import {
   ShieldCheck,
   Sliders,
   Sun,
+  Tag,
   Trash2,
   Wifi,
   WifiOff,
@@ -37,10 +43,29 @@ import {
 import { githubApi } from '../services/githubApi';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
-import type { AppSettings, MutationRecord, RateBudgetRecord, RepoRecord } from '../types/github';
+import type {
+  AppSettings,
+  MutationRecord,
+  RateBudgetRecord,
+  RepoNavItemKey,
+  RepoRecord,
+  WorkspaceNavItemKey,
+} from '../types/github';
+import {
+  clearRepoOverrides,
+  countCustomRepoOverrides,
+  getHiddenRepoDefaults,
+  hasAnySidebarCustomization,
+  isWorkspaceItemVisible,
+  REPO_NAV_ITEMS,
+  resetSidebarConfig,
+  toggleRepoDefaultItem,
+  toggleWorkspaceItem,
+  WORKSPACE_NAV_ITEMS,
+} from '../utils/sidebarConfig';
 import { formatRelativeDate } from '../utils/time';
 import { GitHubDeviceLoginCard } from './GitHubDeviceLoginCard';
-import { UserAvatar } from './Icons';
+import { ProjectCubeIcon, UserAvatar } from './Icons';
 
 export type SettingsTab = 'general' | 'github' | 'sync';
 
@@ -334,6 +359,176 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </button>
                     );
                   })}
+                </div>
+
+                <div className="border-t border-[var(--border-subtle)] pt-5 space-y-3">
+                  {(() => {
+                    const sidebarCfg = settings.sidebarConfig;
+                    const hiddenRepoDefaults = getHiddenRepoDefaults(sidebarCfg);
+                    const customOverrides = countCustomRepoOverrides(sidebarCfg);
+                    const hasCustom = hasAnySidebarCustomization(sidebarCfg);
+
+                    const renderWorkspaceChipIcon = (key: WorkspaceNavItemKey) => {
+                      switch (key) {
+                        case 'all_issues':
+                          return <Layers className="w-3.5 h-3.5 shrink-0" />;
+                        case 'pull_requests':
+                          return <GitPullRequest className="w-3.5 h-3.5 shrink-0" />;
+                        case 'reports':
+                          return <BarChart3 className="w-3.5 h-3.5 shrink-0" />;
+                        case 'projects':
+                          return <ProjectCubeIcon size={13.5} className="shrink-0" />;
+                        case 'milestones':
+                          return <Milestone className="w-3.5 h-3.5 shrink-0" />;
+                        case 'labels':
+                          return <Tag className="w-3.5 h-3.5 shrink-0" />;
+                      }
+                    };
+
+                    const renderRepoChipIcon = (key: RepoNavItemKey) => {
+                      switch (key) {
+                        case 'issues':
+                          return <CircleDot className="w-3.5 h-3.5 shrink-0" />;
+                        case 'pull_requests':
+                          return <GitPullRequest className="w-3.5 h-3.5 shrink-0" />;
+                        case 'reports':
+                          return <BarChart3 className="w-3.5 h-3.5 shrink-0" />;
+                        case 'milestones':
+                          return <Milestone className="w-3.5 h-3.5 shrink-0" />;
+                        case 'projects':
+                          return <ProjectCubeIcon size={13.5} className="shrink-0" />;
+                      }
+                    };
+
+                    return (
+                      <>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <div className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                              Sidebar navigation
+                            </div>
+                            <div className="text-[12px] text-[var(--text-muted)]">
+                              Choose which sections appear in the sidebar. Hover any section or repository header and click{' '}
+                              <span className="font-mono-tabular">···</span> to customize per repo.
+                            </div>
+                          </div>
+                          {hasCustom && (
+                            <button
+                              type="button"
+                              onClick={() => void updateSettings({ sidebarConfig: resetSidebarConfig() })}
+                              className="h-[26px] px-2.5 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer transition-colors"
+                            >
+                              Reset all
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 divide-y divide-[var(--border-subtle)]">
+                          <div className="p-3.5 space-y-2">
+                            <div className="text-[11.5px] font-medium text-[var(--text-muted)]">
+                              Workspace
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {WORKSPACE_NAV_ITEMS.map((item) => {
+                                const visible = isWorkspaceItemVisible(sidebarCfg, item.key);
+                                return (
+                                  <button
+                                    key={item.key}
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={visible}
+                                    onClick={() =>
+                                      void updateSettings({
+                                        sidebarConfig: toggleWorkspaceItem(sidebarCfg, item.key),
+                                      })
+                                    }
+                                    className={`h-[28px] px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                      visible
+                                        ? 'bg-[var(--bg-elevated)] border-[var(--border-default)] text-[var(--text-primary)] font-medium'
+                                        : 'bg-transparent border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-default)]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-[13px] h-[13px] rounded-[3.5px] flex items-center justify-center shrink-0 transition-colors ${
+                                        visible
+                                          ? 'bg-[var(--accent)] border border-[var(--accent)] text-white'
+                                          : 'border border-[var(--border-strong)] text-transparent'
+                                      }`}
+                                    >
+                                      <Check className="w-[9.5px] h-[9.5px]" strokeWidth={2.75} />
+                                    </span>
+                                    <span className={visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}>
+                                      {renderWorkspaceChipIcon(item.key)}
+                                    </span>
+                                    <span>{item.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="p-3.5 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11.5px] font-medium text-[var(--text-muted)]">
+                                Repositories (default)
+                              </span>
+                              {customOverrides > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void updateSettings({
+                                      sidebarConfig: clearRepoOverrides(sidebarCfg),
+                                    })
+                                  }
+                                  className="text-[11.5px] text-[var(--accent-fg)] hover:underline cursor-pointer"
+                                >
+                                  Apply defaults to {customOverrides} customized{' '}
+                                  {customOverrides === 1 ? 'repo' : 'repos'}
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {REPO_NAV_ITEMS.map((item) => {
+                                const visible = !hiddenRepoDefaults.includes(item.key);
+                                return (
+                                  <button
+                                    key={item.key}
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={visible}
+                                    onClick={() =>
+                                      void updateSettings({
+                                        sidebarConfig: toggleRepoDefaultItem(sidebarCfg, item.key),
+                                      })
+                                    }
+                                    className={`h-[28px] px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                      visible
+                                        ? 'bg-[var(--bg-elevated)] border-[var(--border-default)] text-[var(--text-primary)] font-medium'
+                                        : 'bg-transparent border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-secondary)] hover:border-[var(--border-default)]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-[13px] h-[13px] rounded-[3.5px] flex items-center justify-center shrink-0 transition-colors ${
+                                        visible
+                                          ? 'bg-[var(--accent)] border border-[var(--accent)] text-white'
+                                          : 'border border-[var(--border-strong)] text-transparent'
+                                      }`}
+                                    >
+                                      <Check className="w-[9.5px] h-[9.5px]" strokeWidth={2.75} />
+                                    </span>
+                                    <span className={visible ? 'text-[var(--text-muted)]' : 'text-[var(--text-faint)]'}>
+                                      {renderRepoChipIcon(item.key)}
+                                    </span>
+                                    <span>{item.label}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <div className="border-t border-[var(--border-subtle)] pt-5 flex items-center justify-between">
