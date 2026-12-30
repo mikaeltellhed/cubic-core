@@ -3,7 +3,6 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
   BarChart3,
-  Bot,
   Check,
   Code2,
   Copy,
@@ -15,6 +14,7 @@ import {
   Pencil,
   RefreshCw,
   Send,
+  X,
 } from 'lucide-react';
 import { db } from '../db/database';
 import { syncEngine } from '../services/syncEngine';
@@ -30,50 +30,6 @@ interface ReportDetailViewProps {
   onOpenIssue: (issueId: string) => void;
   onOpenGitHubSettings?: () => void;
 }
-
-const AGENT_SPEC_SNIPPET = `# Cubic Report Format (for coding agents)
-Store the report as a GitHub Discussion (e.g. in the "Reports" category).
-Full reference: https://docs.cubicissues.dev/reports
-
-\`\`\`markdown
----
-title: Nightly Eval Dashboard
-sources:
-  runs:
-    repo: OWNER/eval-results
-    path: runs/        # single .json/.jsonl/.csv file OR directory of files
-    format: json       # json | jsonl | ndjson | csv (auto-inferred)
-    limit: 60          # max files when path is a directory
----
-
-\\\`\\\`\\\`sql summary
-SELECT pass_rate, total_cases, avg_latency_s FROM runs ORDER BY run_date DESC LIMIT 1
-\\\`\\\`\\\`
-
-\\\`\\\`\\\`kpi
-- query: summary
-  value: pass_rate
-  label: Pass Rate
-  format: percent
-\\\`\\\`\\\`
-
-\\\`\\\`\\\`chart
-query: runs_trend
-type: line        # line | area | bar | bar_horizontal | scatter | stacked_bar
-x: run_date
-y: pass_rate
-yFormat: percent
-\\\`\\\`\\\`
-
-\\\`\\\`\\\`table
-query: runs_trend
-title: Recent Runs
-sortBy: run_date
-sortDir: desc
-\\\`\\\`\\\`
-\`\`\`
-Built-in tables always available (no sources required): cubic_issues, cubic_pull_requests.
-`;
 
 export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   reportId,
@@ -97,7 +53,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
 
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
-  const [copiedType, setCopiedType] = useState<'cubic' | 'github' | 'agent' | null>(null);
+  const [copiedType, setCopiedType] = useState<'cubic' | 'github' | null>(null);
+  const [commentsOpen, setCommentsOpen] = useState(false);
 
   // Optional inline edit mode (enabled when viewerCanUpdate; falls back gracefully on 403)
   const [editing, setEditing] = useState(false);
@@ -155,14 +112,12 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     }
   }, [reportId]);
 
-  const handleCopy = async (kind: 'cubic' | 'github' | 'agent') => {
+  const handleCopy = async (kind: 'cubic' | 'github') => {
     if (!discussion) return;
     const text =
       kind === 'cubic'
         ? buildReportShareUrl(discussion.repoFullName, discussion.number)
-        : kind === 'github'
-          ? discussion.url
-          : AGENT_SPEC_SNIPPET;
+        : discussion.url;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedType(kind);
@@ -283,6 +238,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     );
   }
 
+  const totalComments = comments?.length ?? discussion.commentsCount;
+
   return (
     <div className="h-full flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
       {/* Top Bar */}
@@ -310,22 +267,6 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => void handleCopy('agent')}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            title="Copy Cubic Report format snippet for coding agents"
-          >
-            {copiedType === 'agent' ? (
-              <Check className="w-3.5 h-3.5 text-[var(--success)]" />
-            ) : (
-              <Bot className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden md:inline">
-              {copiedType === 'agent' ? 'Copied spec' : 'Agent spec'}
-            </span>
-          </button>
-
           <button
             type="button"
             onClick={() => void handleRefresh()}
@@ -384,192 +325,227 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
             <Github className="w-3.5 h-3.5" />
             <ExternalLink className="w-3 h-3" />
           </a>
+
+          <div className="w-px h-4 bg-[var(--border-subtle)] mx-1" />
+
+          <button
+            type="button"
+            onClick={() => setCommentsOpen((v) => !v)}
+            aria-expanded={commentsOpen}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[12px] transition-colors cursor-pointer ${
+              commentsOpen
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-fg)] font-medium'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+            }`}
+            title={commentsOpen ? 'Hide comments sidebar' : 'Show comments sidebar'}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Comments</span>
+            {totalComments > 0 && (
+              <span className="text-[11px] tabular-nums px-1.5 py-0.2 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                {totalComments}
+              </span>
+            )}
+          </button>
         </div>
       </header>
 
-      {/* Scrollable Report Canvas */}
-      <div className="flex-1 overflow-y-auto">
-        <div className="max-w-5xl mx-auto px-6 py-6 space-y-6">
-          {/* Header block */}
-          <div className="space-y-2 border-b border-[var(--border-subtle)] pb-4">
-            <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)] leading-snug">
-              {discussion.title}
-            </h1>
-            <div className="flex items-center gap-2.5 flex-wrap text-[12px] text-[var(--text-muted)]">
-              {discussion.author && (
-                <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <UserAvatar user={discussion.author} size={18} />
-                  {discussion.author.login}
+      {/* Main split: Scrollable Report Canvas + Collapsible Right Comments Sidebar */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <div className="flex-1 min-w-0 overflow-y-auto">
+          <div className="max-w-5xl mx-auto px-6 py-6 space-y-6">
+            {/* Header block */}
+            <div className="space-y-2 border-b border-[var(--border-subtle)] pb-4">
+              <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)] leading-snug">
+                {discussion.title}
+              </h1>
+              <div className="flex items-center gap-2.5 flex-wrap text-[12px] text-[var(--text-muted)]">
+                {discussion.author && (
+                  <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+                    <UserAvatar user={discussion.author} size={18} />
+                    {discussion.author.login}
+                  </span>
+                )}
+                <span>·</span>
+                <span title={formatFullDate(discussion.updatedAt)}>
+                  Updated {formatRelativeDate(discussion.updatedAt)}
                 </span>
-              )}
-              <span>·</span>
-              <span title={formatFullDate(discussion.updatedAt)}>
-                Updated {formatRelativeDate(discussion.updatedAt)}
-              </span>
-              {discussion.labels.map((l) => (
-                <span
-                  key={l.name}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] border border-[var(--border-default)]"
-                >
+                {discussion.labels.map((l) => (
                   <span
-                    className="w-2 h-2 rounded-full"
-                    style={{ backgroundColor: `#${l.color}` }}
-                  />
-                  {l.name}
-                </span>
-              ))}
-            </div>
-          </div>
-
-          {/* Body or Editor */}
-          {editing ? (
-            <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden">
-              <div className="px-3.5 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setEditTab('write')}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] cursor-pointer ${
-                      editTab === 'write'
-                        ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
+                    key={l.name}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] border border-[var(--border-default)]"
                   >
-                    <Code2 className="w-3.5 h-3.5" />
-                    Markdown
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditTab('preview')}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] cursor-pointer ${
-                      editTab === 'preview'
-                        ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
-                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    Live Preview
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditing(false)}
-                    className="px-2.5 py-1 rounded text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={savingEdit}
-                    onClick={() => void handleSaveEdit()}
-                    className="px-3 py-1 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12px] font-medium disabled:opacity-40 cursor-pointer"
-                  >
-                    {savingEdit ? 'Saving…' : 'Save to GitHub'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="p-4 space-y-3">
-                <input
-                  type="text"
-                  value={editTitle}
-                  onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[14px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                />
-                {editTab === 'write' ? (
-                  <textarea
-                    rows={18}
-                    value={editBody}
-                    onChange={(e) => setEditBody(e.target.value)}
-                    className="w-full px-3 py-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[12.5px] font-mono-tabular text-[var(--text-primary)] outline-none focus:border-[var(--accent)] resize-y"
-                  />
-                ) : (
-                  <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
-                    <ReportRenderer
-                      markdown={editBody}
-                      repoFullName={discussion.repoFullName}
-                      defaultBranch={repo?.defaultBranch}
-                      onClickIssueRef={(num) => onOpenIssue(`${discussion.repoFullName}#${num}`)}
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: `#${l.color}` }}
                     />
-                  </div>
-                )}
-
-                {editError && (
-                  <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)] flex items-center justify-between gap-2 flex-wrap">
-                    <span>{editError}</span>
-                    <a
-                      href={discussion.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline font-medium"
-                    >
-                      Edit on GitHub
-                    </a>
-                  </div>
-                )}
+                    {l.name}
+                  </span>
+                ))}
               </div>
             </div>
-          ) : (
-            <ReportRenderer
-              markdown={discussion.body}
-              repoFullName={discussion.repoFullName}
-              defaultBranch={repo?.defaultBranch}
-              refreshNonce={refreshNonce}
-              onClickIssueRef={(num) => onOpenIssue(`${discussion.repoFullName}#${num}`)}
-            />
-          )}
 
-          {/* Discussion comments section */}
-          <section className="pt-6 border-t border-[var(--border-subtle)] space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-[13.5px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                <MessageSquare className="w-4 h-4 text-[var(--text-muted)]" />
-                Discussion ({comments?.length ?? discussion.commentsCount})
-              </h2>
-              <a
-                href={discussion.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-[12px] text-[var(--text-muted)] hover:text-[var(--accent-fg)] inline-flex items-center gap-1"
+            {/* Body or Editor */}
+            {editing ? (
+              <div className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setEditTab('write')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] cursor-pointer ${
+                        editTab === 'write'
+                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      Markdown
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditTab('preview')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[12px] cursor-pointer ${
+                        editTab === 'preview'
+                          ? 'bg-[var(--bg-active)] text-[var(--text-primary)] font-medium'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Live Preview
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditing(false)}
+                      className="px-2.5 py-1 rounded text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingEdit}
+                      onClick={() => void handleSaveEdit()}
+                      className="px-3 py-1 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12px] font-medium disabled:opacity-40 cursor-pointer"
+                    >
+                      {savingEdit ? 'Saving…' : 'Save to GitHub'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 space-y-3">
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[14px] font-medium text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                  {editTab === 'write' ? (
+                    <textarea
+                      rows={18}
+                      value={editBody}
+                      onChange={(e) => setEditBody(e.target.value)}
+                      className="w-full px-3 py-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[12.5px] font-mono-tabular text-[var(--text-primary)] outline-none focus:border-[var(--accent)] resize-y"
+                    />
+                  ) : (
+                    <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+                      <ReportRenderer
+                        markdown={editBody}
+                        repoFullName={discussion.repoFullName}
+                        defaultBranch={repo?.defaultBranch}
+                        onClickIssueRef={(num) => onOpenIssue(`${discussion.repoFullName}#${num}`)}
+                      />
+                    </div>
+                  )}
+
+                  {editError && (
+                    <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)] flex items-center justify-between gap-2 flex-wrap">
+                      <span>{editError}</span>
+                      <a
+                        href={discussion.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="underline font-medium"
+                      >
+                        Edit on GitHub
+                      </a>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <ReportRenderer
+                markdown={discussion.body}
+                repoFullName={discussion.repoFullName}
+                defaultBranch={repo?.defaultBranch}
+                refreshNonce={refreshNonce}
+                onClickIssueRef={(num) => onOpenIssue(`${discussion.repoFullName}#${num}`)}
+              />
+            )}
+          </div>
+        </div>
+
+        {/* Collapsible Right-Hand Comments Sidebar (collapsed by default) */}
+        {commentsOpen && (
+          <aside
+            aria-label="Report comments"
+            className="w-[340px] max-w-[85vw] shrink-0 border-l border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-col overflow-hidden"
+          >
+            <div className="shrink-0 h-11 px-4 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
+                <MessageSquare className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                <span>Comments</span>
+                <span className="text-[11.5px] font-normal text-[var(--text-muted)] tabular-nums">
+                  ({totalComments})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCommentsOpen(false)}
+                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                aria-label="Close comments sidebar"
+                title="Close comments"
               >
-                Open thread on GitHub
-                <ExternalLink className="w-3 h-3" />
-              </a>
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
 
-            {threadedComments.topLevel.length === 0 ? (
-              <p className="text-[12.5px] text-[var(--text-muted)]">No comments yet.</p>
-            ) : (
-              <div className="space-y-3">
-                {threadedComments.topLevel.map((c) => {
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+              {threadedComments.topLevel.length === 0 ? (
+                <div className="py-10 text-center space-y-1.5">
+                  <MessageSquare className="w-5 h-5 text-[var(--text-faint)] mx-auto" />
+                  <p className="text-[12.5px] text-[var(--text-muted)]">No comments yet.</p>
+                </div>
+              ) : (
+                threadedComments.topLevel.map((c) => {
                   const replies = threadedComments.repliesByParent.get(c.id) ?? [];
                   return (
                     <div
                       key={c.id}
                       className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] overflow-hidden"
                     >
-                      <div className="px-3.5 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between text-[12px]">
-                        <div className="flex items-center gap-2">
-                          {c.author && <UserAvatar user={c.author} size={18} />}
-                          <span className="font-medium text-[var(--text-primary)]">
+                      <div className="px-3 py-2 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-[11.5px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {c.author && <UserAvatar user={c.author} size={16} />}
+                          <span className="font-medium text-[var(--text-primary)] truncate">
                             {c.author?.login ?? 'ghost'}
                           </span>
                           <span
-                            className="text-[var(--text-muted)]"
+                            className="text-[var(--text-muted)] shrink-0"
                             title={formatFullDate(c.createdAt)}
                           >
                             {formatRelativeDate(c.createdAt)}
                           </span>
                         </div>
                         {c.isAnswer && (
-                          <span className="text-[11px] font-medium px-1.5 py-0.5 rounded text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)]">
+                          <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)] shrink-0">
                             Answer
                           </span>
                         )}
                       </div>
-                      <div className="px-4 py-3">
+                      <div className="px-3 py-2.5 text-[13px]">
                         <MarkdownRenderer
                           markdown={c.body}
                           repoFullName={discussion.repoFullName}
@@ -583,9 +559,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       {replies.length > 0 && (
                         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-group)] divide-y divide-[var(--border-subtle)]">
                           {replies.map((r) => (
-                            <div key={r.id} className="px-5 py-2.5 space-y-1.5">
-                              <div className="flex items-center gap-2 text-[11.5px]">
-                                {r.author && <UserAvatar user={r.author} size={16} />}
+                            <div key={r.id} className="px-3.5 py-2 space-y-1">
+                              <div className="flex items-center gap-1.5 text-[11px]">
+                                {r.author && <UserAvatar user={r.author} size={15} />}
                                 <span className="font-medium text-[var(--text-primary)]">
                                   {r.author?.login ?? 'ghost'}
                                 </span>
@@ -610,53 +586,46 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       )}
                     </div>
                   );
-                })}
-              </div>
-            )}
+                })
+              )}
+            </div>
 
-            {/* Optional reply composer (gracefully degrades to GitHub link if token is read-only) */}
             {!discussion.locked && (
               <form
                 onSubmit={(e) => void handlePostComment(e)}
-                className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 space-y-2.5"
+                className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-3 space-y-2"
               >
                 <textarea
                   rows={3}
                   value={commentText}
                   onChange={(e) => setCommentText(e.target.value)}
-                  placeholder="Add a comment to this report discussion…"
-                  className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-input)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-y"
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentText.trim()) {
+                      e.preventDefault();
+                      void handlePostComment(e);
+                    }
+                  }}
+                  placeholder="Add a comment…"
+                  className="w-full px-2.5 py-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)] resize-none"
                 />
                 {commentError && (
-                  <div className="text-[12px] text-[var(--danger)] flex items-center justify-between gap-2 flex-wrap">
-                    <span>{commentError}</span>
-                    <a
-                      href={discussion.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="underline font-medium"
-                    >
-                      Comment on GitHub
-                    </a>
-                  </div>
+                  <div className="text-[11.5px] text-[var(--danger)]">{commentError}</div>
                 )}
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    Requires Discussions (Read &amp; write) to post from Cubic.
-                  </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] text-[var(--text-muted)]">⌘↵ to send</span>
                   <button
                     type="submit"
                     disabled={postingComment || !commentText.trim()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12px] font-medium disabled:opacity-40 cursor-pointer disabled:cursor-default"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12px] font-medium disabled:opacity-40 cursor-pointer disabled:cursor-default"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    <Send className="w-3 h-3" />
                     {postingComment ? 'Posting…' : 'Comment'}
                   </button>
                 </div>
               </form>
             )}
-          </section>
-        </div>
+          </aside>
+        )}
       </div>
     </div>
   );
