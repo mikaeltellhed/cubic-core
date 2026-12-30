@@ -480,7 +480,7 @@ async function handleDeviceProxy(request: Request, url: URL, env: WorkerEnv): Pr
   }
 }
 
-const SAFE_ROUTE_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+const SAFE_ROUTE_SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 const RESERVED_ROUTE_SEGMENTS = new Set([
   'inbox',
   'my-issues',
@@ -632,11 +632,11 @@ export function rewriteOpenGraphHtml(html: string, meta: OpenGraphMeta): string 
       `<meta\\s+[^>]*${attr}="${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*>`,
       'i'
     );
-    return input.replace(re, `<meta ${attr}="${key}" content="${content}" />`);
+    return input.replace(re, () => `<meta ${attr}="${key}" content="${content}" />`);
   };
 
   let out = html;
-  out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${title}</title>`);
+  out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${title}</title>`);
   out = replaceMeta(out, 'name', 'description', ogDesc);
   out = replaceMeta(out, 'property', 'og:url', ogUrl);
   out = replaceMeta(out, 'property', 'og:title', ogTitle);

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Code2,
+  ExternalLink,
   Search,
 } from 'lucide-react';
 import type {
@@ -55,6 +56,48 @@ const EXACT_STATUS_TONE: Record<string, SemanticTone> = {
   skip: 'neutral',
   skipped: 'neutral',
 };
+
+const STATUS_LIKE_COLUMN_RE = /^(status|state|result|outcome|health|verdict)$/i;
+const NUMERIC_STRING_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function toSortableNumber(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (NUMERIC_STRING_RE.test(t)) {
+      const n = Number(t);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+function compareCellValues(va: unknown, vb: unknown, dir: 1 | -1): number {
+  if (va === vb) return 0;
+  if (va === null || va === undefined || va === '') return 1;
+  if (vb === null || vb === undefined || vb === '') return -1;
+  const na = toSortableNumber(va);
+  const nb = toSortableNumber(vb);
+  if (na !== null && nb !== null) {
+    return (na - nb) * dir;
+  }
+  return String(va).localeCompare(String(vb), undefined, { numeric: true }) * dir;
+}
+
+function parseSafeHttpsUrl(raw: unknown): { href: string; hostname: string; isGitHub: boolean } | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    const isGitHub = host === 'github.com' || host.endsWith('.github.com');
+    return { href: parsed.href, hostname: host, isGitHub };
+  } catch {
+    return null;
+  }
+}
 
 function resolveSemanticTone(rawValue: unknown, explicitTone?: unknown): SemanticTone | null {
   if (typeof explicitTone === 'string') {
@@ -167,7 +210,24 @@ const InlineCellSparkline: React.FC<{
 }> = ({ series, tone, format, precision }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number } | null>(null);
+  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number; below: boolean } | null>(
+    null
+  );
+
+  // Dismiss floating tooltip on scroll or viewport resize
+  useEffect(() => {
+    if (hoverIdx === null) return;
+    const dismiss = () => {
+      setHoverIdx(null);
+      setTooltipPos(null);
+    };
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [hoverIdx]);
 
   const numeric = series.map((s) => s.value).filter((v): v is number => v !== null);
   if (numeric.length === 0) {
@@ -240,9 +300,14 @@ const InlineCellSparkline: React.FC<{
     const safeIdx = Math.max(0, Math.min(series.length - 1, idx));
     setHoverIdx(safeIdx);
     const ptX = (xForIndex(safeIdx) / width) * rect.width;
+    const rawLeft = rect.left + ptX;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const clampedLeft = Math.max(84, Math.min(vw - 84, rawLeft));
+    const below = rect.top < 44;
     setTooltipPos({
-      left: rect.left + ptX,
-      top: rect.top - 8,
+      left: clampedLeft,
+      top: below ? rect.bottom + 8 : rect.top - 8,
+      below,
     });
   };
 
@@ -267,7 +332,6 @@ const InlineCellSparkline: React.FC<{
         className="inline-block align-middle overflow-visible cursor-crosshair select-none"
         aria-label="Trend sparkline"
       >
-        {/* Invisible full-area hit target so hovering anywhere on the sparkline tracks smoothly */}
         <rect x={0} y={0} width={width} height={height} fill="transparent" />
 
         {hoveredX !== null && (
@@ -321,7 +385,7 @@ const InlineCellSparkline: React.FC<{
               position: 'fixed',
               left: tooltipPos.left,
               top: tooltipPos.top,
-              transform: 'translate(-50%, -100%)',
+              transform: tooltipPos.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
             }}
             className="pointer-events-none z-[120] px-2 py-1 rounded-md border border-[var(--border-popover)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[11.5px] whitespace-nowrap flex items-center gap-1.5"
           >
@@ -351,6 +415,14 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>(config.sortDir ?? 'desc');
   const [page, setPage] = useState(0);
   const [showSql, setShowSql] = useState(false);
+
+  // Reset interactive table controls when the report block config changes (e.g. switching reports or live preview edits)
+  useEffect(() => {
+    setSearch('');
+    setSortBy(config.sortBy ?? null);
+    setSortDir(config.sortDir ?? 'desc');
+    setPage(0);
+  }, [config.query, config.sortBy, config.sortDir, config.groupBy]);
 
   const columns: ReportTableColumnConfig[] = useMemo(() => {
     if (config.columns && config.columns.length > 0) {
@@ -389,41 +461,65 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     return set;
   }, [columns, result?.rows]);
 
-  const filteredSorted = useMemo(() => {
+  const filteredRows = useMemo(() => {
     const rows = result?.rows ?? [];
     const q = search.trim().toLowerCase();
-    const filtered = q
-      ? rows.filter((row) => {
-          if (
-            config.groupBy &&
-            String(row[config.groupBy] ?? '')
-              .toLowerCase()
-              .includes(q)
-          ) {
-            return true;
-          }
-          return columns.some((col) =>
-            String(row[col.key] ?? '')
-              .toLowerCase()
-              .includes(q)
-          );
-        })
-      : rows;
-
-    if (!sortBy) return filtered;
-    const dir = sortDir === 'asc' ? 1 : -1;
-    return [...filtered].sort((a, b) => {
-      const va = a[sortBy];
-      const vb = b[sortBy];
-      if (va === vb) return 0;
-      if (va === null || va === undefined) return 1;
-      if (vb === null || vb === undefined) return -1;
-      if (typeof va === 'number' && typeof vb === 'number') {
-        return (va - vb) * dir;
+    if (!q) return rows;
+    return rows.filter((row) => {
+      if (
+        config.groupBy &&
+        String(row[config.groupBy] ?? '')
+          .toLowerCase()
+          .includes(q)
+      ) {
+        return true;
       }
-      return String(va).localeCompare(String(vb), undefined, { numeric: true }) * dir;
+      return columns.some((col) => {
+        if (String(row[col.key] ?? '').toLowerCase().includes(q)) return true;
+        if (
+          col.subtextColumn &&
+          String(row[col.subtextColumn] ?? '').toLowerCase().includes(q)
+        ) {
+          return true;
+        }
+        if (
+          col.tagColumn &&
+          String(row[col.tagColumn] ?? '').toLowerCase().includes(q)
+        ) {
+          return true;
+        }
+        return false;
+      });
     });
-  }, [result?.rows, search, columns, config.groupBy, sortBy, sortDir]);
+  }, [result?.rows, search, columns, config.groupBy]);
+
+  const filteredSorted = useMemo(() => {
+    if (!sortBy) return filteredRows;
+    const dir: 1 | -1 = sortDir === 'asc' ? 1 : -1;
+
+    // When groupBy is active, keep groups intact and sort rows *within* each group
+    if (config.groupBy) {
+      const groupMap = new Map<string, Record<string, unknown>[]>();
+      for (const row of filteredRows) {
+        const rawGroup = row[config.groupBy];
+        const label =
+          rawGroup === null || rawGroup === undefined || rawGroup === ''
+            ? 'Other'
+            : String(rawGroup);
+        const list = groupMap.get(label) ?? [];
+        list.push(row);
+        groupMap.set(label, list);
+      }
+      const out: Record<string, unknown>[] = [];
+      for (const list of groupMap.values()) {
+        list.sort((a, b) => compareCellValues(a[sortBy], b[sortBy], dir));
+        out.push(...list);
+      }
+      return out;
+    }
+
+    return [...filteredRows].sort((a, b) => compareCellValues(a[sortBy], b[sortBy], dir));
+  }, [filteredRows, config.groupBy, sortBy, sortDir]);
 
   const isGrouped = Boolean(config.groupBy);
   const pageSize = isGrouped ? 200 : (config.pageSize ?? 25);
@@ -462,11 +558,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     const subtext = col.subtextColumn ? row[col.subtextColumn] : undefined;
     const tag = col.tagColumn ? row[col.tagColumn] : undefined;
     const explicitTone = col.toneColumn ? row[col.toneColumn] : undefined;
-    const rawLink = col.linkColumn ? row[col.linkColumn] : undefined;
-    const safeLink =
-      typeof rawLink === 'string' && /^https:\/\//i.test(rawLink.trim())
-        ? rawLink.trim()
-        : null;
+    const safeLink = col.linkColumn ? parseSafeHttpsUrl(row[col.linkColumn]) : null;
 
     if (col.type === 'sparkline') {
       const labelsRaw = col.sparklineLabelsColumn ? row[col.sparklineLabelsColumn] : undefined;
@@ -504,7 +596,11 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         return formatReportValue(val, col.format, col.precision);
       }
       if (typeof val === 'string') {
-        const autoTone = !subtext && !tag ? resolveSemanticTone(val, explicitTone) : null;
+        const allowAutoBadge =
+          !subtext &&
+          !tag &&
+          (Boolean(col.toneColumn) || STATUS_LIKE_COLUMN_RE.test(col.key));
+        const autoTone = allowAutoBadge ? resolveSemanticTone(val, explicitTone) : null;
         if (autoTone) {
           return (
             <span
@@ -550,12 +646,24 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
 
     const primaryNode = safeLink ? (
       <a
-        href={safeLink}
+        href={safeLink.href}
         target="_blank"
         rel="noopener noreferrer"
-        className="hover:text-[var(--accent-fg)] hover:underline"
+        title={safeLink.isGitHub ? safeLink.href : `External link (${safeLink.hostname})`}
+        onClick={(e) => {
+          if (!safeLink.isGitHub) {
+            const ok = window.confirm(
+              `Open external link on ${safeLink.hostname}?\n\n${safeLink.href}`
+            );
+            if (!ok) e.preventDefault();
+          }
+        }}
+        className="inline-flex items-center gap-1 hover:text-[var(--accent-fg)] hover:underline"
       >
         {baseText}
+        {!safeLink.isGitHub && (
+          <ExternalLink className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+        )}
       </a>
     ) : (
       baseText
@@ -633,6 +741,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
               <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums">
                 {filteredSorted.length.toLocaleString()}{' '}
                 {filteredSorted.length === 1 ? 'row' : 'rows'}
+                {result?.truncated ? ' (capped)' : ''}
               </span>
             )}
           </div>
@@ -653,6 +762,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
                     setPage(0);
                   }}
                   placeholder="Filter rows…"
+                  aria-label="Filter table rows"
                   className="w-full pl-7 pr-2.5 py-1 text-[12px] rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-primary)] placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
@@ -689,7 +799,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
               <span>
                 {result.error
                   ? 'error'
-                  : `${result.rows.length.toLocaleString()} ${result.rows.length === 1 ? 'row' : 'rows'} · ${result.durationMs}ms`}
+                  : `${result.rows.length.toLocaleString()} ${result.rows.length === 1 ? 'row' : 'rows'}${result.truncated ? '+' : ''} · ${result.durationMs}ms`}
               </span>
             )}
           </div>

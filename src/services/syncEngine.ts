@@ -1,4 +1,4 @@
-import { db, getSettings, updateSettings } from '../db/database';
+import { db, getSettings, getWorkspaceEpoch, updateSettings } from '../db/database';
 import type {
   GitHubAccountOwner,
   GitHubComment,
@@ -81,7 +81,8 @@ export interface SyncRuntimeState {
   projectsErrorMessage: string | null;
   pullsAccessError: 'forbidden' | null;
   discussionsSyncing: boolean;
-  discussionsAccessError: 'forbidden' | null;
+  discussionsAccessError: 'forbidden' | 'unauthorized' | null;
+  discussionsForbiddenRepos: string[];
   mode: SyncMode;
   livePollingEnabled: boolean;
   isLeader: boolean;
@@ -107,6 +108,7 @@ class SyncEngine {
     pullsAccessError: null,
     discussionsSyncing: false,
     discussionsAccessError: null,
+    discussionsForbiddenRepos: [],
     mode: 'active',
     livePollingEnabled: true,
     isLeader: false,
@@ -129,6 +131,7 @@ class SyncEngine {
     string,
     { repositoryId: string | null; hasDiscussionsEnabled: boolean; categories: GitHubDiscussionCategory[] }
   >();
+  private discussionsForbiddenSet = new Set<string>();
   private ownerSchemaSyncedAt = new Map<string, number>();
   private repoLinkedPrsSyncedAt = new Map<string, number>();
   private repoLinkedPrsForbiddenUntil = new Map<string, number>();
@@ -378,7 +381,14 @@ class SyncEngine {
     this.repoLinkedPrsSyncedAt.clear();
     this.repoPullsForbiddenUntil.clear();
     this.ownerSchemaSyncedAt.clear();
-    this.emit({ pausedUntil: null, pullsAccessError: null });
+    this.discussionCategoriesCache.clear();
+    this.discussionsForbiddenSet.clear();
+    this.emit({
+      pausedUntil: null,
+      pullsAccessError: null,
+      discussionsAccessError: null,
+      discussionsForbiddenRepos: [],
+    });
     for (const key of this.jobNextDue.keys()) {
       if (
         key.startsWith('open_issue:') ||
@@ -2907,6 +2917,9 @@ class SyncEngine {
         db.pullReviewComments,
         db.discussions,
         db.discussionComments,
+        db.reportBlobs,
+        db.reportDataTokens,
+        db.reportSourceGrants,
         db.collaborators,
         db.mutations,
         db.readState,
@@ -2926,6 +2939,11 @@ class SyncEngine {
         await db.pullReviewComments.where('repoFullName').equals(fullName).delete();
         await db.discussions.where('repoFullName').equals(fullName).delete();
         await db.discussionComments.where('repoFullName').equals(fullName).delete();
+        const lowerFull = fullName.toLowerCase();
+        await db.reportBlobs.where('repoFullName').equals(lowerFull).delete();
+        await db.reportDataTokens.delete(lowerFull);
+        await db.reportSourceGrants.where('reportRepo').equals(lowerFull).delete();
+        await db.reportSourceGrants.where('dataRepo').equals(lowerFull).delete();
         await db.collaborators.where('repoFullName').equals(fullName).delete();
         await db.mutations.where('repoFullName').equals(fullName).delete();
         await db.readState.where('issueKey').startsWith(`${fullName}#`).delete();
@@ -2936,6 +2954,11 @@ class SyncEngine {
     );
     this.repoHeartbeatCache.delete(fullName);
     this.discussionCategoriesCache.delete(fullName);
+    this.discussionsForbiddenSet.delete(fullName);
+    this.emit({
+      discussionsForbiddenRepos: Array.from(this.discussionsForbiddenSet),
+      discussionsAccessError: this.discussionsForbiddenSet.size > 0 ? 'forbidden' : null,
+    });
     const settings = await getSettings();
     if (settings.activeRepo === fullName) {
       await updateSettings({ activeRepo: 'all' });
@@ -4689,38 +4712,69 @@ class SyncEngine {
       return { hasDiscussionsEnabled: false, categories: [], forbidden: false };
     }
 
+    const epoch = getWorkspaceEpoch();
     const res = await githubGraphql.fetchRepoDiscussions(owner, name, token, {
       first: 50,
       signal: options.signal,
     });
+    if (getWorkspaceEpoch() !== epoch) {
+      return { hasDiscussionsEnabled: true, categories: [], forbidden: false };
+    }
+    if (res.unauthorized) {
+      this.emit({ discussionsAccessError: 'unauthorized' });
+      return { hasDiscussionsEnabled: true, categories: [], forbidden: false };
+    }
     if (res.forbidden) {
-      this.emit({ discussionsAccessError: 'forbidden' });
+      this.discussionsForbiddenSet.add(repoFullName);
+      this.emit({
+        discussionsAccessError: 'forbidden',
+        discussionsForbiddenRepos: Array.from(this.discussionsForbiddenSet),
+      });
       return { hasDiscussionsEnabled: true, categories: [], forbidden: true };
     }
 
-    this.emit({ discussionsAccessError: null });
+    this.discussionsForbiddenSet.delete(repoFullName);
+    this.emit({
+      discussionsForbiddenRepos: Array.from(this.discussionsForbiddenSet),
+      discussionsAccessError: this.discussionsForbiddenSet.size > 0 ? 'forbidden' : null,
+    });
+
+    // If repository returned null (inaccessible/transient), never wipe local cached discussions
+    if (res.repoMissing) {
+      return { hasDiscussionsEnabled: true, categories: [], forbidden: false };
+    }
+
     this.discussionCategoriesCache.set(repoFullName, {
       repositoryId: res.repositoryId,
       hasDiscussionsEnabled: res.hasDiscussionsEnabled,
       categories: res.categories,
     });
 
-    await db.transaction('rw', [db.discussions], async () => {
+    await db.transaction('rw', [db.repos, db.discussions, db.discussionComments], async () => {
+      if (getWorkspaceEpoch() !== epoch) return;
+      if (!(await db.repos.get(repoFullName))) return;
       const existing = await db.discussions.where('repoFullName').equals(repoFullName).toArray();
       const existingMap = new Map(existing.map((d) => [d.id, d]));
       const nextIds = new Set(res.discussions.map((d) => d.id));
       const merged = res.discussions.map((d) => {
         const prev = existingMap.get(d.id);
-        return prev?.commentsLoadedAt ? { ...d, commentsLoadedAt: prev.commentsLoadedAt } : d;
+        return prev
+          ? {
+              ...d,
+              commentsLoadedAt: prev.commentsLoadedAt,
+              lastAccessedAt: prev.lastAccessedAt,
+            }
+          : d;
       });
       if (merged.length > 0) {
         await db.discussions.bulkPut(merged);
       }
-      // Remove deleted discussions from cache when the full list fits inside our 50-item page
-      if (res.discussions.length < 50) {
+      // Remove deleted discussions + orphaned comments only after a complete, error-free scan
+      if (!res.partialError && res.discussions.length < 50) {
         const removedIds = existing.filter((d) => !nextIds.has(d.id)).map((d) => d.id);
         if (removedIds.length > 0) {
           await db.discussions.bulkDelete(removedIds);
+          await db.discussionComments.where('discussionKey').anyOf(removedIds).delete();
         }
       }
     });
@@ -4753,7 +4807,7 @@ class SyncEngine {
   async syncDiscussionDetail(
     discussionKey: string,
     options: { signal?: AbortSignal } = {}
-  ): Promise<{ discussion: GitHubDiscussion | null; forbidden: boolean }> {
+  ): Promise<{ discussion: GitHubDiscussion | null; forbidden: boolean; unauthorized?: boolean }> {
     const tildeIdx = discussionKey.lastIndexOf('~');
     if (tildeIdx <= 0) return { discussion: null, forbidden: false };
     const repoFullName = discussionKey.slice(0, tildeIdx);
@@ -4770,11 +4824,23 @@ class SyncEngine {
     if (!token) {
       return { discussion: (await db.discussions.get(discussionKey)) ?? null, forbidden: false };
     }
+    const epoch = getWorkspaceEpoch();
     const res = await githubGraphql.fetchDiscussionDetail(owner, name, num, token, {
       signal: options.signal,
     });
+    if (getWorkspaceEpoch() !== epoch) {
+      return { discussion: null, forbidden: false };
+    }
+    if (res.unauthorized) {
+      this.emit({ discussionsAccessError: 'unauthorized' });
+      return { discussion: null, forbidden: false, unauthorized: true };
+    }
     if (res.forbidden) {
-      this.emit({ discussionsAccessError: 'forbidden' });
+      this.discussionsForbiddenSet.add(repoFullName);
+      this.emit({
+        discussionsAccessError: 'forbidden',
+        discussionsForbiddenRepos: Array.from(this.discussionsForbiddenSet),
+      });
       return { discussion: null, forbidden: true };
     }
     if (res.discussion) {
@@ -4782,8 +4848,11 @@ class SyncEngine {
       const merged: GitHubDiscussion = {
         ...res.discussion,
         pinned: existing?.pinned ?? res.discussion.pinned,
+        lastAccessedAt: Date.now(),
       };
-      await db.transaction('rw', [db.discussions, db.discussionComments], async () => {
+      await db.transaction('rw', [db.repos, db.discussions, db.discussionComments], async () => {
+        if (getWorkspaceEpoch() !== epoch) return;
+        if (!(await db.repos.get(repoFullName))) return;
         await db.discussions.put(merged);
         await db.discussionComments.where('discussionKey').equals(merged.id).delete();
         if (res.comments.length > 0) {
@@ -4815,7 +4884,7 @@ class SyncEngine {
     if (matchedRepo) {
       const existing = await db.discussions.get(`${matchedRepo.fullName}~${num}`);
       if (existing) {
-        void this.syncDiscussionDetail(existing.id);
+        void this.syncDiscussionDetail(existing.id).catch(() => {});
         return { status: 'found', canonicalId: existing.id };
       }
     }
@@ -4829,14 +4898,25 @@ class SyncEngine {
       return { status: 'auth_required', message: `Sign in with GitHub to view report ${repoFullName}#${num}.` };
     }
 
+    const epoch = getWorkspaceEpoch();
     try {
       let canonicalRepo = matchedRepo?.fullName ?? repoFullName;
       if (!matchedRepo) {
         const repoRecord = await githubApi.getRepo(owner, repo, token);
+        if (getWorkspaceEpoch() !== epoch) {
+          return { status: 'auth_required', message: 'Session changed while loading report.' };
+        }
         canonicalRepo = repoRecord.fullName;
         await db.repos.put(repoRecord);
+        void this.syncRepo(repoRecord.fullName, { full: true }).catch(() => {});
       }
       const res = await this.syncDiscussionDetail(`${canonicalRepo}~${num}`);
+      if (res.unauthorized) {
+        return {
+          status: 'auth_required',
+          message: 'Your GitHub session expired. Sign in again to view this report.',
+        };
+      }
       if (res.forbidden) {
         return {
           status: 'error',
@@ -4863,6 +4943,9 @@ class SyncEngine {
     body: string;
   }): Promise<GitHubDiscussion> {
     const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      throw new Error('Cannot publish a report while offline.');
+    }
     const token = await ensureFreshToken(settings.githubToken);
     if (!token) throw new Error('Sign in with GitHub to create a report.');
     let meta = this.discussionCategoriesCache.get(input.repoFullName);
@@ -4873,6 +4956,7 @@ class SyncEngine {
     if (!meta?.repositoryId) {
       throw new Error('Could not resolve repository ID. Ensure Discussions are enabled on this repo.');
     }
+    const epoch = getWorkspaceEpoch();
     const created = await githubGraphql.createDiscussion(
       {
         repositoryId: meta.repositoryId,
@@ -4883,7 +4967,9 @@ class SyncEngine {
       input.repoFullName,
       token
     );
-    await db.discussions.put(created);
+    if (getWorkspaceEpoch() === epoch) {
+      await db.discussions.put(created);
+    }
     return created;
   }
 
@@ -4895,8 +4981,12 @@ class SyncEngine {
     const existing = await db.discussions.get(discussionKey);
     if (!existing) throw new Error('Report not found in local cache.');
     const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      throw new Error('Cannot edit a report while offline.');
+    }
     const token = await ensureFreshToken(settings.githubToken);
     if (!token) throw new Error('Sign in with GitHub to edit this report.');
+    const epoch = getWorkspaceEpoch();
     const updated = await githubGraphql.updateDiscussion(
       {
         discussionId: existing.nodeId,
@@ -4911,7 +5001,9 @@ class SyncEngine {
       pinned: existing.pinned,
       commentsLoadedAt: existing.commentsLoadedAt,
     };
-    await db.discussions.put(merged);
+    if (getWorkspaceEpoch() === epoch) {
+      await db.discussions.put(merged);
+    }
     return merged;
   }
 
@@ -4924,8 +5016,12 @@ class SyncEngine {
     const existing = await db.discussions.get(discussionKey);
     if (!existing) throw new Error('Report not found in local cache.');
     const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      throw new Error('Cannot post a comment while offline.');
+    }
     const token = await ensureFreshToken(settings.githubToken);
     if (!token) throw new Error('Sign in with GitHub to post a comment.');
+    const epoch = getWorkspaceEpoch();
     const comment = await githubGraphql.addDiscussionComment(
       {
         discussionId: existing.nodeId,
@@ -4936,14 +5032,35 @@ class SyncEngine {
       existing.repoFullName,
       token
     );
-    await db.transaction('rw', [db.discussions, db.discussionComments], async () => {
-      await db.discussionComments.put(comment);
-      await db.discussions.update(existing.id, {
-        commentsCount: existing.commentsCount + 1,
-        updatedAt: comment.createdAt,
+    if (getWorkspaceEpoch() === epoch) {
+      await db.transaction('rw', [db.discussions, db.discussionComments], async () => {
+        await db.discussionComments.put(comment);
+        await db.discussions.update(existing.id, {
+          commentsCount: existing.commentsCount + 1,
+          updatedAt: comment.createdAt,
+        });
       });
-    });
+    }
     return comment;
+  }
+
+  /** Approve reports inside `reportRepo` to fetch data from a different `dataRepo` */
+  async grantReportSourceAccess(reportRepo: string, dataRepo: string): Promise<void> {
+    const r = reportRepo.trim().toLowerCase();
+    const d = dataRepo.trim().toLowerCase();
+    if (!r || !d) return;
+    await db.reportSourceGrants.put({
+      key: `${r}->${d}`,
+      reportRepo: r,
+      dataRepo: d,
+      grantedAt: Date.now(),
+    });
+  }
+
+  /** Revoke cross-repository report data access approval */
+  async revokeReportSourceAccess(reportRepo: string, dataRepo: string): Promise<void> {
+    const key = `${reportRepo.trim().toLowerCase()}->${dataRepo.trim().toLowerCase()}`;
+    await db.reportSourceGrants.delete(key);
   }
 
   /** Save a local-only Fine-Grained PAT for reading report data from a specific repo (wiped on logout) */

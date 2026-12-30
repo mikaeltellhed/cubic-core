@@ -236,6 +236,14 @@ export interface ReportDataTokenRecord {
   addedAt: number;
 }
 
+/** Explicit user approval allowing reports in `reportRepo` to fetch data from a different `dataRepo` */
+export interface ReportSourceGrantRecord {
+  key: string; // `${reportRepo.toLowerCase()}->${dataRepo.toLowerCase()}`
+  reportRepo: string; // lowercase `owner/repo`
+  dataRepo: string; // lowercase `owner/repo`
+  grantedAt: number;
+}
+
 export type ReactionContent =
   | '+1'
   | '-1'

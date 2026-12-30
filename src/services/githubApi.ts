@@ -2078,18 +2078,18 @@ export const githubApi = {
 
   /**
    * Fetch GitHub repository Contents metadata (single file or directory listing) with ETag support.
-   * Never redirects to untrusted origins; returns `{ kind: 'forbidden' }` on 401/403/404
-   * so Cubic can prompt for a repo-scoped Fine-Grained PAT when needed.
+   * Strictly rejects path traversal (`.` / `..`) and asserts the resolved pathname stays inside
+   * `/repos/{owner}/{repo}/contents` before attaching credentials.
    */
   async getRepoContentMeta(
     owner: string,
     repo: string,
     filePath: string,
     token: string,
-    options: { ref?: string; etag?: string; signal?: AbortSignal } = {}
+    options: { ref?: string; etag?: string; signal?: AbortSignal; skipGlobalBudget?: boolean } = {}
   ): Promise<
     | { kind: 'not_modified'; etag?: string }
-    | { kind: 'forbidden'; status: number; message: string }
+    | { kind: 'forbidden'; status: number; message: string; isRateLimit?: boolean }
     | {
         kind: 'file';
         name: string;
@@ -2106,12 +2106,14 @@ export const githubApi = {
         etag?: string;
       }
   > {
-    const cleanPath = filePath.replace(/^\/+|\/+$/g, '');
-    const encodedPath = cleanPath
-      ? cleanPath.split('/').map((seg) => encodeURIComponent(seg)).join('/')
-      : '';
+    const validated = validateRepoContentsTarget(owner, repo, filePath);
+    if (!validated) {
+      throw new GitHubApiError('Invalid repository owner, name, or file path.', 400);
+    }
+    const { encodedOwner, encodedRepo, encodedPath, cleanPath } = validated;
     const refQuery = options.ref ? `?ref=${encodeURIComponent(options.ref)}` : '';
-    const url = `${API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${encodedPath ? `/${encodedPath}` : ''}${refQuery}`;
+    const url = `${API_BASE}/repos/${encodedOwner}/${encodedRepo}/contents${encodedPath ? `/${encodedPath}` : ''}${refQuery}`;
+    assertRepoApiPathname(url, `/repos/${encodedOwner}/${encodedRepo}/contents`);
 
     try {
       const res = await ghRequest<Record<string, unknown> | Record<string, unknown>[]>(url, token, {
@@ -2150,84 +2152,265 @@ export const githubApi = {
         etag: res.etag,
       };
     } catch (err) {
-      if (err instanceof GitHubApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
-        return { kind: 'forbidden', status: err.status, message: err.message };
+      if (err instanceof GitHubApiError) {
+        if (err.isRateLimit) {
+          throw err;
+        }
+        if (err.status === 401 || err.status === 403 || err.status === 404) {
+          return { kind: 'forbidden', status: err.status, message: err.message };
+        }
       }
       throw err;
     }
   },
 
   /**
+   * Fetch an immutable Git blob directly by its 40-char SHA (`GET /repos/{owner}/{repo}/git/blobs/{sha}`)
+   * using `Accept: application/vnd.github.raw+json`.
+   * Guarantees content-addressed cache integrity (a concurrent push to the branch can never poison a SHA),
+   * enforces a strict streaming byte cap (default 15 MB), and avoids polluting the main OAuth rate budget
+   * when `skipGlobalBudget` is set for a dedicated data-repo PAT.
+   */
+  async getRepoGitBlob(
+    owner: string,
+    repo: string,
+    sha: string,
+    token: string,
+    options: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      maxBytes?: number;
+      skipGlobalBudget?: boolean;
+    } = {}
+  ): Promise<
+    | { ok: true; text: string; byteLength: number }
+    | { ok: false; status: number; message: string; isRateLimit?: boolean }
+  > {
+    if (!isSafeRepoSegment(owner) || !isSafeRepoSegment(repo) || !/^[0-9a-f]{40}$/i.test(sha)) {
+      return { ok: false, status: 400, message: 'Invalid repository or Git blob SHA.' };
+    }
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const url = `${API_BASE}/repos/${encodedOwner}/${encodedRepo}/git/blobs/${sha.toLowerCase()}`;
+    if (!isTrustedGitHubApiUrl(url)) {
+      return { ok: false, status: 400, message: 'Untrusted GitHub URL.' };
+    }
+    assertRepoApiPathname(url, `/repos/${encodedOwner}/${encodedRepo}/git/blobs/`);
+
+    return fetchGitHubRawText(url, token, options);
+  },
+
+  /**
    * Fetch raw UTF-8 text of a file from GitHub Contents API (`Accept: application/vnd.github.raw+json`).
-   * Supports files up to 100 MB with direct CORS on `api.github.com`.
+   * Strictly rejects path traversal and enforces a streaming byte cap.
    */
   async getRepoRawBlob(
     owner: string,
     repo: string,
     filePath: string,
     token: string,
-    options: { ref?: string; signal?: AbortSignal; timeoutMs?: number } = {}
-  ): Promise<{ ok: true; text: string } | { ok: false; status: number; message: string }> {
-    const cleanPath = filePath.replace(/^\/+|\/+$/g, '');
-    const encodedPath = cleanPath.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+    options: {
+      ref?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      maxBytes?: number;
+      skipGlobalBudget?: boolean;
+    } = {}
+  ): Promise<
+    | { ok: true; text: string; byteLength: number }
+    | { ok: false; status: number; message: string; isRateLimit?: boolean }
+  > {
+    const validated = validateRepoContentsTarget(owner, repo, filePath);
+    if (!validated || !validated.encodedPath) {
+      return { ok: false, status: 400, message: 'Invalid repository owner, name, or file path.' };
+    }
+    const { encodedOwner, encodedRepo, encodedPath } = validated;
     const refQuery = options.ref ? `?ref=${encodeURIComponent(options.ref)}` : '';
-    const url = `${API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${refQuery}`;
+    const url = `${API_BASE}/repos/${encodedOwner}/${encodedRepo}/contents/${encodedPath}${refQuery}`;
     if (!isTrustedGitHubApiUrl(url)) {
       return { ok: false, status: 400, message: 'Untrusted GitHub URL.' };
     }
+    assertRepoApiPathname(url, `/repos/${encodedOwner}/${encodedRepo}/contents/`);
 
-    const headers: Record<string, string> = {
-      Accept: 'application/vnd.github.raw+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-
-    return requestGovernor.runRead(async () => {
-      const controller = new AbortController();
-      const onAbort = () => controller.abort();
-      if (options.signal) {
-        if (options.signal.aborted) controller.abort();
-        else options.signal.addEventListener('abort', onAbort, { once: true });
-      }
-      const timeoutHandle = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000);
-      try {
-        const res = await fetch(url, {
-          method: 'GET',
-          cache: 'no-store',
-          headers,
-          signal: controller.signal,
-        });
-        requestGovernor.observeHeaders('core', res.headers, { isMutation: false });
-        if (!res.ok) {
-          let message = `GitHub API error (${res.status})`;
-          try {
-            const errJson = (await res.json()) as { message?: string };
-            if (errJson.message) message = errJson.message;
-          } catch {
-            // ignore
-          }
-          if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
-            requestGovernor.recordRateLimitHit({
-              resource: 'core',
-              status: res.status,
-              headers: res.headers,
-              message,
-            });
-          }
-          return { ok: false as const, status: res.status, message };
-        }
-        requestGovernor.recordSuccess('core');
-        const text = await res.text();
-        return { ok: true as const, text };
-      } finally {
-        clearTimeout(timeoutHandle);
-        if (options.signal) options.signal.removeEventListener('abort', onAbort);
-      }
-    });
+    return fetchGitHubRawText(url, token, options);
   },
 };
+
+const SAFE_REPO_SEGMENT_RE = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
+const DEFAULT_MAX_RAW_BLOB_BYTES = 15 * 1024 * 1024; // 15 MB per report data file
+
+export function isSafeRepoSegment(segment: string): boolean {
+  return SAFE_REPO_SEGMENT_RE.test(segment);
+}
+
+export function validateRepoContentsTarget(
+  owner: string,
+  repo: string,
+  filePath: string
+): { encodedOwner: string; encodedRepo: string; encodedPath: string; cleanPath: string } | null {
+  if (!isSafeRepoSegment(owner) || !isSafeRepoSegment(repo)) return null;
+  if (filePath.includes('\\') || filePath.includes('\0')) return null;
+  const cleanPath = filePath.replace(/^\/+|\/+$/g, '');
+  if (cleanPath) {
+    const segments = cleanPath.split('/');
+    for (const seg of segments) {
+      if (!seg || seg === '.' || seg === '..') return null;
+      // Also guard against pre-encoded dot segments like `%2e%2e`
+      try {
+        const decoded = decodeURIComponent(seg);
+        if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
+    const encodedOwner = encodeURIComponent(owner);
+    const encodedRepo = encodeURIComponent(repo);
+    const encodedPath = segments.map((s) => encodeURIComponent(s)).join('/');
+    return { encodedOwner, encodedRepo, encodedPath, cleanPath };
+  }
+  return {
+    encodedOwner: encodeURIComponent(owner),
+    encodedRepo: encodeURIComponent(repo),
+    encodedPath: '',
+    cleanPath: '',
+  };
+}
+
+function assertRepoApiPathname(rawUrl: string, expectedPrefix: string): void {
+  const parsed = new URL(rawUrl);
+  if (parsed.origin !== API_BASE || !parsed.pathname.startsWith(expectedPrefix)) {
+    throw new GitHubApiError('Refusing to send GitHub credentials outside the target repository path.', 400);
+  }
+}
+
+async function fetchGitHubRawText(
+  url: string,
+  token: string,
+  options: {
+    signal?: AbortSignal;
+    timeoutMs?: number;
+    maxBytes?: number;
+    skipGlobalBudget?: boolean;
+  } = {}
+): Promise<
+  | { ok: true; text: string; byteLength: number }
+  | { ok: false; status: number; message: string; isRateLimit?: boolean }
+> {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_RAW_BLOB_BYTES;
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github.raw+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  return requestGovernor.runRead(async () => {
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    if (options.signal) {
+      if (options.signal.aborted) controller.abort();
+      else options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const timeoutHandle = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        cache: 'no-store',
+        headers,
+        signal: controller.signal,
+      });
+      if (!options.skipGlobalBudget) {
+        requestGovernor.observeHeaders('core', res.headers, { isMutation: false });
+      }
+      if (!res.ok) {
+        let message = `GitHub API error (${res.status})`;
+        try {
+          const errJson = (await res.json()) as { message?: string };
+          if (errJson.message) message = errJson.message;
+        } catch {
+          // ignore
+        }
+        const remainingHeader = res.headers.get('x-ratelimit-remaining');
+        const isRateLimit =
+          res.status === 429 ||
+          (res.status === 403 &&
+            (remainingHeader === '0' ||
+              res.headers.has('retry-after') ||
+              isPrimaryRateLimitMessage(message) ||
+              isSecondaryRateLimitMessage(message)));
+        if (isRateLimit && !options.skipGlobalBudget) {
+          requestGovernor.recordRateLimitHit({
+            resource: 'core',
+            status: res.status,
+            headers: res.headers,
+            message,
+          });
+        }
+        return { ok: false as const, status: res.status, message, isRateLimit };
+      }
+
+      if (!options.skipGlobalBudget) {
+        requestGovernor.recordSuccess('core');
+      }
+
+      const contentLength = Number(res.headers.get('content-length') ?? '0');
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        return {
+          ok: false as const,
+          status: 413,
+          message: `Report data file exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit.`,
+        };
+      }
+
+      if (!res.body) {
+        const text = await res.text();
+        const byteLength = new TextEncoder().encode(text).byteLength;
+        if (byteLength > maxBytes) {
+          return {
+            ok: false as const,
+            status: 413,
+            message: `Report data file exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit.`,
+          };
+        }
+        return { ok: true as const, text, byteLength };
+      }
+
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return {
+              ok: false as const,
+              status: 413,
+              message: `Report data file exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit.`,
+            };
+          }
+          chunks.push(value);
+        }
+      }
+      const combined = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        combined.set(c, offset);
+        offset += c.byteLength;
+      }
+      const text = new TextDecoder('utf-8').decode(combined);
+      return { ok: true as const, text, byteLength: total };
+    } finally {
+      clearTimeout(timeoutHandle);
+      if (options.signal) options.signal.removeEventListener('abort', onAbort);
+    }
+  });
+}
 
 function decodeBase64Utf8(b64: string): string {
   const cleaned = b64.replace(/\s+/g, '');

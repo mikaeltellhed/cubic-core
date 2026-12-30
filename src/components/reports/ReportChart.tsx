@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Code2 } from 'lucide-react';
 import type { Markish } from '@observablehq/plot';
 import type { ReportChartConfig } from '../../services/reports/parser';
@@ -21,37 +21,54 @@ const SERIES_PALETTE = [
   '#64748b',
 ];
 
+const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
+
 function maybeParseDate(val: unknown): unknown {
   if (typeof val !== 'string') return val;
-  // ISO date (YYYY-MM-DD or YYYY-MM-DDTHH:mm...) -> Date object for crisp time axes
-  if (/^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2})?/.test(val)) {
-    const d = new Date(val);
+  const trimmed = val.trim();
+  const dateOnly = trimmed.match(ISO_DATE_ONLY_RE);
+  if (dateOnly) {
+    // Parse date-only ISO strings at local noon so negative UTC offsets never shift the day back by 1
+    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 12, 0, 0);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  if (ISO_DATETIME_RE.test(trimmed)) {
+    const d = new Date(trimmed);
     if (!Number.isNaN(d.getTime())) return d;
   }
   return val;
 }
 
+function toFiniteNumberOrNull(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlText }) => {
-  const hostRef = useRef<HTMLDivElement>(null);
+  // Callback ref state ensures ResizeObserver attaches even when the chart container mounts asynchronously
+  const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(640);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [themeTick, setThemeTick] = useState(0);
   const [showSql, setShowSql] = useState(false);
 
-  // Observe container resize so Observable Plot SVGs stay razor-sharp at any width
+  // Observe container resize so Observable Plot SVGs stay full-width and razor-sharp
   useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
+    if (!hostEl) return;
     const update = () => {
-      const w = Math.floor(el.getBoundingClientRect().width);
+      const w = Math.floor(hostEl.getBoundingClientRect().width);
       if (w > 120) setContainerWidth(w);
     };
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(update);
-    ro.observe(el);
+    ro.observe(hostEl);
     return () => ro.disconnect();
-  }, []);
+  }, [hostEl]);
 
   // Re-render Plot SVG when user toggles Light / Dark theme
   useEffect(() => {
@@ -63,29 +80,24 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
 
   const preparedRows = useMemo(() => {
     if (!result || result.rows.length === 0) return [];
-    const shouldParseXDates = config.type !== 'bar_horizontal';
+    const isHorizontal = config.type === 'bar_horizontal';
     return result.rows.map((row) => {
       const copy: Record<string, unknown> = { ...row };
-      if (shouldParseXDates) {
+      if (isHorizontal) {
+        // Horizontal bar: x is numeric value, y is category label
+        copy[config.x] = toFiniteNumberOrNull(row[config.x]);
+      } else {
         copy[config.x] = maybeParseDate(row[config.x]);
-      }
-      const yNum = Number(row[config.y]);
-      if (Number.isFinite(yNum)) {
-        copy[config.y] = yNum;
-      }
-      if (config.type === 'bar_horizontal') {
-        const xNum = Number(row[config.x]);
-        if (Number.isFinite(xNum)) copy[config.x] = xNum;
+        copy[config.y] = toFiniteNumberOrNull(row[config.y]);
       }
       return copy;
     });
   }, [result, config.x, config.y, config.type]);
 
   useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
+    if (!hostEl) return;
     if (!result || result.error || preparedRows.length === 0) {
-      el.replaceChildren();
+      hostEl.replaceChildren();
       return;
     }
 
@@ -94,7 +106,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
 
     void import('@observablehq/plot')
       .then((Plot) => {
-        if (cancelled || !hostRef.current) return;
+        if (cancelled || !hostEl) return;
 
         const styles = getComputedStyle(document.documentElement);
         const textSecondary = styles.getPropertyValue('--text-secondary').trim() || '#8b8f9a';
@@ -104,7 +116,8 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
         const textPrimary = styles.getPropertyValue('--text-primary').trim() || '#f2f3f5';
 
         const seriesField = config.series;
-        const formatY = config.yFormat
+        const isHorizontal = config.type === 'bar_horizontal';
+        const formatValue = config.yFormat
           ? (d: unknown) => formatReportValue(d, config.yFormat)
           : undefined;
 
@@ -117,7 +130,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
               y: config.y,
               stroke: seriesField ? seriesField : accent,
               strokeWidth: 2,
-              curve: 'catmull-rom',
+              curve: 'monotone-x',
             }),
             Plot.dot(preparedRows, {
               x: config.x,
@@ -136,21 +149,26 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
             )
           );
         } else if (config.type === 'area') {
+          const lineOptions = {
+            x: config.x,
+            y: config.y,
+            stroke: seriesField ? seriesField : accent,
+            strokeWidth: 2,
+            curve: 'monotone-x' as const,
+          };
           marks.push(
             Plot.areaY(preparedRows, {
               x: config.x,
               y: config.y,
               fill: seriesField ? seriesField : accent,
               fillOpacity: 0.18,
-              curve: 'catmull-rom',
+              curve: 'monotone-x',
             }),
-            Plot.lineY(preparedRows, {
-              x: config.x,
-              y: config.y,
-              stroke: seriesField ? seriesField : accent,
-              strokeWidth: 2,
-              curve: 'catmull-rom',
-            }),
+            // Match Plot.areaY's automatic vertical stacking when multiple series are present
+            Plot.lineY(
+              preparedRows,
+              seriesField ? Plot.stackY(lineOptions) : lineOptions
+            ),
             Plot.tip(
               preparedRows,
               Plot.pointerX({
@@ -172,7 +190,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
             }),
             Plot.ruleY([0], { stroke: borderDefault })
           );
-        } else if (config.type === 'bar_horizontal') {
+        } else if (isHorizontal) {
           marks.push(
             Plot.barX(preparedRows, {
               x: config.x,
@@ -199,7 +217,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
         const plotEl = Plot.plot({
           width: Math.max(260, containerWidth),
           height: config.height ?? 260,
-          marginLeft: config.type === 'bar_horizontal' ? 120 : 54,
+          marginLeft: isHorizontal ? 120 : 54,
           marginRight: 18,
           marginTop: 18,
           marginBottom: 38,
@@ -212,13 +230,23 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
           },
           x: {
             label: config.xLabel ?? null,
-            grid: config.type === 'bar_horizontal' ? config.grid !== false : false,
+            grid: isHorizontal ? config.grid !== false : false,
+            ...(isHorizontal
+              ? {
+                  domain: config.yDomain,
+                  tickFormat: formatValue,
+                }
+              : {}),
           },
           y: {
             label: config.yLabel ?? null,
-            grid: config.type === 'bar_horizontal' ? false : config.grid !== false,
-            domain: config.yDomain,
-            tickFormat: formatY,
+            grid: isHorizontal ? false : config.grid !== false,
+            ...(!isHorizontal
+              ? {
+                  domain: config.yDomain,
+                  tickFormat: formatValue,
+                }
+              : {}),
           },
           color: seriesField
             ? {
@@ -229,9 +257,11 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
           marks: marks as Markish[],
         });
 
-        // Apply crisp text color to SVG tooltips/legends
-        plotEl.style.color = textPrimary;
-        hostRef.current.replaceChildren(plotEl);
+        // Keep axis ticks subtly secondary while giving tooltips/legends crisp primary contrast
+        plotEl.querySelectorAll('g[aria-label="tip"]').forEach((g) => {
+          (g as SVGElement).style.color = textPrimary;
+        });
+        hostEl.replaceChildren(plotEl);
       })
       .catch((err) => {
         if (!cancelled) {
@@ -242,7 +272,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
     return () => {
       cancelled = true;
     };
-  }, [config, result, preparedRows, containerWidth, themeTick]);
+  }, [hostEl, config, result, preparedRows, containerWidth, themeTick]);
 
   return (
     <div className="my-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3.5 group">
@@ -286,7 +316,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
               <span>
                 {result.error
                   ? 'error'
-                  : `${result.rows.length.toLocaleString()} ${result.rows.length === 1 ? 'row' : 'rows'} · ${result.durationMs}ms`}
+                  : `${result.rows.length.toLocaleString()} ${result.rows.length === 1 ? 'row' : 'rows'}${result.truncated ? '+' : ''} · ${result.durationMs}ms`}
               </span>
             )}
           </div>
@@ -313,7 +343,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
           No rows returned by <code className="font-mono-tabular">{config.query}</code>.
         </div>
       ) : (
-        <div ref={hostRef} className="w-full overflow-x-auto" />
+        <div ref={setHostEl} className="w-full overflow-visible" />
       )}
     </div>
   );

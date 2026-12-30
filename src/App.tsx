@@ -344,11 +344,16 @@ export function App() {
   }, [activeOrg]);
 
   useEffect(() => {
+    if (openReportId) {
+      syncEngine.setActiveView('report_detail');
+      return;
+    }
     if (openIssueId || openPrId) {
       syncEngine.setActiveView('issue_detail');
       return;
     }
     if (nav.type === 'inbox') syncEngine.setActiveView('inbox');
+    else if (nav.type === 'reports') syncEngine.setActiveView('reports');
     else if (nav.type === 'milestones') {
       syncEngine.setActiveView(nav.milestoneId ? 'milestone_detail' : 'milestones');
     } else if (nav.type === 'labels') syncEngine.setActiveView('labels');
@@ -356,7 +361,7 @@ export function App() {
       syncEngine.setActiveView(nav.projectId ? 'project_detail' : 'projects');
     } else if (nav.type === 'settings') syncEngine.setActiveView('settings');
     else syncEngine.setActiveView('issues');
-  }, [nav, openIssueId, openPrId]);
+  }, [nav, openIssueId, openPrId, openReportId]);
 
   // Resolve `/projects/:owner/:number` deep link once projects are hydrated in IndexedDB
   useEffect(() => {
@@ -1076,6 +1081,7 @@ export function App() {
       }
 
       if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
         if (openReportId) {
           setOpenReportId(null);
         } else if (openPrId) {
@@ -1183,9 +1189,11 @@ export function App() {
           <Suspense fallback={null}>
             {openReportId ? (
               <ReportDetailView
+                key={openReportId}
                 reportId={openReportId}
                 onBack={() => setOpenReportId(null)}
                 onOpenIssue={handleOpenIssue}
+                onCanonicalizeReportId={setOpenReportId}
                 onOpenGitHubSettings={() => handleNavigate({ type: 'settings', tab: 'github' })}
               />
             ) : openPrId ? (

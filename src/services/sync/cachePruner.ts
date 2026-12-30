@@ -239,17 +239,21 @@ export async function pruneWorkspaceCache(options: {
     }
   }
 
-  // 5. Bound immutable report data blobs to REPORT_BLOB_MAX_BYTES (LRU by lastAccessedAt)
-  const allBlobs = await db.reportBlobs.toArray();
+  // 5. Bound immutable report data blobs to REPORT_BLOB_MAX_BYTES (LRU by lastAccessedAt without holding all content in RAM)
+  const blobMetas: { id: string; sizeBytes: number; lastAccessedAt: number }[] = [];
   let totalBlobBytes = 0;
-  for (const b of allBlobs) totalBlobBytes += b.sizeBytes || b.content.length;
+  await db.reportBlobs.each((b) => {
+    const size = b.sizeBytes || b.content.length;
+    totalBlobBytes += size;
+    blobMetas.push({ id: b.id, sizeBytes: size, lastAccessedAt: b.lastAccessedAt });
+  });
   if (totalBlobBytes > REPORT_BLOB_MAX_BYTES) {
-    allBlobs.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
+    blobMetas.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
     const blobsToDelete: string[] = [];
-    for (const b of allBlobs) {
+    for (const b of blobMetas) {
       if (totalBlobBytes <= REPORT_BLOB_MAX_BYTES * 0.8) break;
       blobsToDelete.push(b.id);
-      totalBlobBytes -= b.sizeBytes || b.content.length;
+      totalBlobBytes -= b.sizeBytes;
     }
     if (blobsToDelete.length > 0) {
       await db.reportBlobs.bulkDelete(blobsToDelete);

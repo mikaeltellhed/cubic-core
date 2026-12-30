@@ -21,7 +21,9 @@ export type ReportValueFormat =
   | 'number'
   | 'integer'
   | 'percent'
+  | 'percent_points'
   | 'signed_percent'
+  | 'signed_percent_points'
   | 'signed_number'
   | 'currency'
   | 'duration_s'
@@ -208,7 +210,8 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
   while (i < lines.length) {
     const line = lines[i];
     const fenceMatch = line.match(/^(`{3,}|~{3,})\s*(.*)$/);
-    if (!fenceMatch) {
+    // Per CommonMark, backtick fence info strings cannot contain backticks (prevents matching inline ```code```)
+    if (!fenceMatch || (fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))) {
       mdBuffer.push(line);
       i += 1;
       continue;
@@ -239,7 +242,10 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
       j += 1;
     }
 
-    if (!isSpecial) {
+    if (!isSpecial || !closed) {
+      if (isSpecial && !closed) {
+        warnings.push(`Ignored unclosed \`${info}\` block (missing closing fence).`);
+      }
       // Regular code fence (e.g. ```ts, ```json, plain ```sql without query name) -> keep as Markdown
       mdBuffer.push(line);
       mdBuffer.push(...innerLines);
@@ -253,6 +259,9 @@ export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): 
 
     if (sqlMatch) {
       const queryName = sqlMatch[1];
+      if (sqlQueries.some((q) => q.name === queryName)) {
+        warnings.push(`Duplicate SQL query name "${queryName}" — later query overrides the earlier one.`);
+      }
       blocks.push({ kind: 'sql', id: `sql-${blockIndex++}`, name: queryName, sql: rawContent });
       sqlQueries.push({ name: queryName, sql: rawContent });
     } else if (lowerInfo === 'kpi') {
@@ -362,7 +371,7 @@ function normalizeKpiBlock(raw: unknown): {
       value,
       label: typeof o.label === 'string' ? o.label : undefined,
       format: normalizeValueFormat(o.format),
-      precision: typeof o.precision === 'number' ? o.precision : undefined,
+      precision: clampPrecisionOpt(o.precision),
       delta: typeof o.delta === 'string' ? o.delta.trim() : undefined,
       deltaFormat: normalizeValueFormat(o.deltaFormat),
       deltaLabel: typeof o.deltaLabel === 'string' ? o.deltaLabel : undefined,
@@ -462,7 +471,7 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
             label: typeof co.label === 'string' ? co.label : undefined,
             type: colType,
             format: normalizeValueFormat(co.format),
-            precision: typeof co.precision === 'number' ? co.precision : undefined,
+            precision: clampPrecisionOpt(co.precision),
             align:
               co.align === 'left' || co.align === 'right' || co.align === 'center'
                 ? co.align
@@ -511,6 +520,11 @@ function normalizeTableConfig(raw: unknown): ReportTableConfig {
   };
 }
 
+function clampPrecisionOpt(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  return Math.max(0, Math.min(20, Math.floor(raw)));
+}
+
 function normalizeValueFormat(raw: unknown): ReportValueFormat | undefined {
   if (typeof raw !== 'string') return undefined;
   const f = raw.trim().toLowerCase();
@@ -518,7 +532,9 @@ function normalizeValueFormat(raw: unknown): ReportValueFormat | undefined {
     f === 'number' ||
     f === 'integer' ||
     f === 'percent' ||
+    f === 'percent_points' ||
     f === 'signed_percent' ||
+    f === 'signed_percent_points' ||
     f === 'signed_number' ||
     f === 'currency' ||
     f === 'duration_s' ||
@@ -632,7 +648,12 @@ export function parseLooseYaml(input: string): unknown {
       }
       idx += 1;
       if (kv.value === '') {
-        if (idx < lines.length && lines[idx].indent > cur.indent) {
+        if (
+          idx < lines.length &&
+          (lines[idx].indent > cur.indent ||
+            (lines[idx].indent === cur.indent &&
+              (lines[idx].text.startsWith('- ') || lines[idx].text === '-')))
+        ) {
           obj[kv.key] = parseNode(lines[idx].indent);
         } else {
           obj[kv.key] = null;
@@ -659,7 +680,8 @@ function stripInlineComment(line: string): string {
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
+    // Only enter quoted mode when the quote starts a token (prevents apostrophes like "Team's" from eating # comments)
+    if ((ch === '"' || ch === "'") && (i === 0 || /[\s:[\],{]/.test(line[i - 1]))) {
       quote = ch;
     } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
       return line.slice(0, i);
@@ -717,7 +739,7 @@ function parseScalar(raw: string): unknown {
     } catch {
       const inner = s.slice(1, -1).trim();
       if (!inner) return [];
-      return inner.split(',').map((part) => parseScalar(part));
+      return splitFlowArrayItems(inner).map((part) => parseScalar(part));
     }
   }
   if (s.startsWith('{') && s.endsWith('}')) {
@@ -732,4 +754,33 @@ function parseScalar(raw: string): unknown {
     if (Number.isFinite(n)) return n;
   }
   return s;
+}
+
+function splitFlowArrayItems(inner: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (quote) {
+      cur += ch;
+      if (ch === '\\' && quote === '"') {
+        if (i + 1 < inner.length) cur += inner[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === ',') {
+      parts.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim().length > 0 || parts.length > 0) parts.push(cur);
+  return parts;
 }

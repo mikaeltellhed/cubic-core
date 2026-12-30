@@ -24,7 +24,7 @@ export interface ParsedRoute {
 const VALID_ISSUE_TABS = new Set<IssueTab>(['all', 'active', 'backlog', 'closed']);
 const VALID_PR_TABS = new Set<PullRequestTab>(['open', 'draft', 'merged', 'closed', 'all']);
 const VALID_SETTINGS_TABS = new Set<SettingsTab>(['general', 'github', 'sync']);
-const SAFE_SEGMENT_RE = /^[A-Za-z0-9_.-]+$/;
+const SAFE_SEGMENT_RE = /^(?!\.{1,2}$)[A-Za-z0-9_.-]+$/;
 
 function normalizeIssueTab(raw?: string): IssueTab {
   if (!raw) return 'active';

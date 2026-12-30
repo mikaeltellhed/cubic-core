@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Database,
@@ -6,11 +6,13 @@ import {
   KeyRound,
   Loader2,
   RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { parseReportMarkdown } from '../../services/reports/parser';
 import {
   loadReportSources,
+  type CrossRepoApprovalNeeded,
   type LoadedSourceMeta,
   type MissingSourceAccess,
   type SourceLoadError,
@@ -20,6 +22,34 @@ import { syncEngine } from '../../services/syncEngine';
 import { ReportKpiGrid } from './ReportKpiGrid';
 import { ReportChart } from './ReportChart';
 import { ReportDataTable } from './ReportDataTable';
+
+class ReportBlockErrorBoundary extends React.Component<
+  { label: string; resetKey: string; children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="my-3 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]">
+          {this.props.label} failed to render: {this.state.error.message}
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 interface ReportRendererProps {
   markdown: string;
@@ -48,10 +78,16 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     [markdown, repoFullName]
   );
 
+  // Keep callback in a ref so inline arrow callbacks never trigger re-fetch loops
+  const onEngineStatusRef = useRef(onEngineStatus);
+  onEngineStatusRef.current = onEngineStatus;
+
   const [loading, setLoading] = useState(false);
   const [loadedMeta, setLoadedMeta] = useState<LoadedSourceMeta[]>([]);
+  const [needsApproval, setNeedsApproval] = useState<CrossRepoApprovalNeeded[]>([]);
   const [missingAccess, setMissingAccess] = useState<MissingSourceAccess[]>([]);
   const [sourceErrors, setSourceErrors] = useState<SourceLoadError[]>([]);
+  const [sourceWarnings, setSourceWarnings] = useState<string[]>([]);
   const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>({});
   const [totalDurationMs, setTotalDurationMs] = useState(0);
   const [fatalError, setFatalError] = useState<string | null>(null);
@@ -63,26 +99,31 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     return map;
   }, [parsed.sqlQueries]);
 
-  // Per-repo Fine-Grained PAT inline connection form state
+  // Per-repo Fine-Grained PAT inline connection form state (errors scoped per repo)
   const [tokenInputs, setTokenInputs] = useState<Record<string, string>>({});
   const [savingRepo, setSavingRepo] = useState<string | null>(null);
-  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [tokenErrors, setTokenErrors] = useState<Record<string, string | null>>({});
+  const [approvingPair, setApprovingPair] = useState<string | null>(null);
 
   const runPipeline = useCallback(
-    async (signal: AbortSignal, forceRefresh: boolean) => {
+    async (signal: AbortSignal) => {
+      // Always reset stale state when report markdown or repo context changes
+      setLoadedMeta([]);
+      setNeedsApproval([]);
+      setMissingAccess([]);
+      setSourceErrors([]);
+      setSourceWarnings([]);
+      setQueryResults({});
+      setTotalDurationMs(0);
+      setFatalError(null);
+
       if (!parsed.isCubicReport) {
         setLoading(false);
-        setQueryResults({});
-        setLoadedMeta([]);
-        setMissingAccess([]);
-        setSourceErrors([]);
-        setFatalError(null);
         return;
       }
 
       setLoading(true);
-      setFatalError(null);
-      onEngineStatus?.({
+      onEngineStatusRef.current?.({
         loading: true,
         totalDurationMs: 0,
         sourcesCount: parsed.sources.length,
@@ -92,29 +133,46 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       try {
         const loaded = await loadReportSources(parsed.sources, repoFullName, {
           signal,
-          forceRefresh,
+          queriesSql: parsed.sqlQueries.map((q) => q.sql),
         });
         if (signal.aborted) return;
 
         setLoadedMeta(loaded.loadedMeta);
+        setNeedsApproval(loaded.needsApproval);
         setMissingAccess(loaded.missingAccess);
         setSourceErrors(loaded.errors);
 
+        const notices = [...loaded.warnings];
+
         if (parsed.sqlQueries.length > 0) {
-          const execRes = await executeReportQueries(loaded.tables, parsed.sqlQueries);
+          const execRes = await executeReportQueries(loaded.tables, parsed.sqlQueries, { signal });
           if (signal.aborted) return;
+          if (execRes.tableErrors) {
+            for (const [tbl, msg] of Object.entries(execRes.tableErrors)) {
+              notices.push(`Table "${tbl}" failed to load into SQLite: ${msg}`);
+            }
+          }
+          for (const [qName, qRes] of Object.entries(execRes.results)) {
+            if (qRes.truncated) {
+              notices.push(
+                `Query "${qName}" returned more than ${qRes.rows.length.toLocaleString()} rows and was truncated for responsiveness.`
+              );
+            }
+          }
+          setSourceWarnings(notices);
           setQueryResults(execRes.results);
           setTotalDurationMs(execRes.totalDurationMs);
-          onEngineStatus?.({
+          onEngineStatusRef.current?.({
             loading: false,
             totalDurationMs: execRes.totalDurationMs,
             sourcesCount: loaded.loadedMeta.length,
             queriesCount: parsed.sqlQueries.length,
           });
         } else {
+          setSourceWarnings(notices);
           setQueryResults({});
           setTotalDurationMs(0);
-          onEngineStatus?.({
+          onEngineStatusRef.current?.({
             loading: false,
             totalDurationMs: 0,
             sourcesCount: loaded.loadedMeta.length,
@@ -122,9 +180,12 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
           });
         }
       } catch (err) {
-        if (signal.aborted) return;
+        if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setQueryResults({});
+        setLoadedMeta([]);
+        setTotalDurationMs(0);
         setFatalError(err instanceof Error ? err.message : 'Failed to execute report.');
-        onEngineStatus?.({
+        onEngineStatusRef.current?.({
           loading: false,
           totalDurationMs: 0,
           sourcesCount: 0,
@@ -134,14 +195,26 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         if (!signal.aborted) setLoading(false);
       }
     },
-    [parsed, repoFullName, onEngineStatus]
+    [parsed, repoFullName]
   );
 
   useEffect(() => {
     const controller = new AbortController();
-    void runPipeline(controller.signal, refreshNonce > 0);
+    void runPipeline(controller.signal);
     return () => controller.abort();
   }, [runPipeline, refreshNonce, localReloadTick]);
+
+  // Deduplicate cross-repo approval prompts by (reportRepo -> dataRepo)
+  const approvalsByPair = useMemo(() => {
+    const map = new Map<string, CrossRepoApprovalNeeded[]>();
+    for (const a of needsApproval) {
+      const key = `${a.reportRepo.toLowerCase()}->${a.dataRepo.toLowerCase()}`;
+      const list = map.get(key) ?? [];
+      list.push(a);
+      map.set(key, list);
+    }
+    return Array.from(map.entries());
+  }, [needsApproval]);
 
   // Deduplicate missingAccess by repoFullName so we show one clean connect card per private data repo
   const missingByRepo = useMemo(() => {
@@ -155,17 +228,34 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     return Array.from(map.values());
   }, [missingAccess]);
 
+  const handleApproveCrossRepo = async (pairKey: string, reportRepo: string, dataRepo: string) => {
+    setApprovingPair(pairKey);
+    try {
+      await syncEngine.grantReportSourceAccess(reportRepo, dataRepo);
+      setLocalReloadTick((t) => t + 1);
+    } finally {
+      setApprovingPair(null);
+    }
+  };
+
   const handleSaveDataToken = async (targetRepo: string) => {
     const raw = (tokenInputs[targetRepo] ?? '').trim();
     if (!raw) return;
     setSavingRepo(targetRepo);
-    setTokenError(null);
+    setTokenErrors((prev) => ({ ...prev, [targetRepo]: null }));
     try {
       await syncEngine.saveReportDataToken(targetRepo, raw);
+      // Also record explicit cross-repo consent so the report loads immediately in one step
+      if (repoFullName && repoFullName.toLowerCase() !== targetRepo.toLowerCase()) {
+        await syncEngine.grantReportSourceAccess(repoFullName, targetRepo);
+      }
       setTokenInputs((prev) => ({ ...prev, [targetRepo]: '' }));
       setLocalReloadTick((t) => t + 1);
     } catch (err) {
-      setTokenError(err instanceof Error ? err.message : 'Failed to save data token.');
+      setTokenErrors((prev) => ({
+        ...prev,
+        [targetRepo]: err instanceof Error ? err.message : 'Failed to save data token.',
+      }));
     } finally {
       setSavingRepo(null);
     }
@@ -182,10 +272,14 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     );
   }
 
+  const allNotices = [...parsed.warnings, ...sourceWarnings];
+  const showStatusStrip = loading || loadedMeta.length > 0 || parsed.sqlQueries.length > 0;
+  const resetKey = `${repoFullName ?? ''}::${markdown.length}::${localReloadTick}::${refreshNonce}`;
+
   return (
     <div className="space-y-3">
       {/* Data source status strip */}
-      {(loadedMeta.length > 0 || loading) && (
+      {showStatusStrip && (
         <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-group)] text-[11.5px] text-[var(--text-muted)]">
           <div className="flex items-center gap-2 flex-wrap">
             {loading ? (
@@ -206,7 +300,11 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
                     title={`${m.repoFullName}/${m.path} (${m.fileCount} ${m.fileCount === 1 ? 'file' : 'files'}, ${m.cachedBlobs} cached / ${m.fetchedBlobs} fetched)`}
                   >
                     {m.name}: {m.rowCount.toLocaleString()} rows
-                    {m.cachedBlobs > 0 && m.fetchedBlobs === 0 ? ' · cached' : ''}
+                    {m.offlineFallback
+                      ? ' · offline cached'
+                      : m.cachedBlobs > 0 && m.fetchedBlobs === 0
+                        ? ' · cached'
+                        : ''}
                   </span>
                 ))}
                 {totalDurationMs > 0 && (
@@ -231,11 +329,60 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         </div>
       )}
 
+      {/* Cross-repo data source consent prompt (prevents untrusted Discussions from reading other repos silently) */}
+      {approvalsByPair.map(([pairKey, entries]) => {
+        const first = entries[0];
+        return (
+          <div
+            key={pairKey}
+            className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 space-y-2.5"
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 mt-0.5">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                  Approve cross-repository data access
+                </div>
+                <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                  Reports in <code className="font-mono-tabular">{first.reportRepo}</code> want to
+                  read data from <code className="font-mono-tabular">{first.dataRepo}</code>.
+                  Approve once to allow reports in this repository to load data from{' '}
+                  <code className="font-mono-tabular">{first.dataRepo}</code>.
+                </p>
+                <div className="text-[11.5px] text-[var(--text-muted)]">
+                  Paths requested:{' '}
+                  {entries.map((e) => (
+                    <code key={e.sourceName} className="font-mono-tabular mr-2">
+                      {e.path}
+                    </code>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={approvingPair === pairKey}
+                onClick={() =>
+                  void handleApproveCrossRepo(pairKey, first.reportRepo, first.dataRepo)
+                }
+                className="px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12.5px] font-medium disabled:opacity-40 cursor-pointer"
+              >
+                {approvingPair === pairKey ? 'Approving…' : `Approve & Load ${first.dataRepo}`}
+              </button>
+            </div>
+          </div>
+        );
+      })}
+
       {/* Inline per-repo Fine-Grained PAT connect card when a private data repo returns 401/403/404 */}
       {missingByRepo.map((entries) => {
         const first = entries[0];
         const repoKey = first.repoFullName;
         const val = tokenInputs[repoKey] ?? '';
+        const repoError = tokenErrors[repoKey];
         return (
           <div
             key={repoKey}
@@ -276,6 +423,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
               <input
                 type="password"
                 autoComplete="off"
+                aria-label={`GitHub Fine-Grained token for ${repoKey}`}
                 value={val}
                 onChange={(e) =>
                   setTokenInputs((prev) => ({ ...prev, [repoKey]: e.target.value }))
@@ -310,22 +458,20 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             <div className="text-[11px] text-[var(--text-muted)]">
               Stored locally in your browser&apos;s IndexedDB only (never sent to Cubic servers, never embedded in Discussions, and automatically cleared when you sign out). Manage anytime in Settings.
             </div>
-            {tokenError && (
-              <div className="text-[12px] text-[var(--danger)]">{tokenError}</div>
-            )}
+            {repoError && <div className="text-[12px] text-[var(--danger)]">{repoError}</div>}
           </div>
         );
       })}
 
       {/* Parse warnings / source errors / fatal errors */}
-      {(parsed.warnings.length > 0 || sourceErrors.length > 0 || fatalError) && (
+      {(allNotices.length > 0 || sourceErrors.length > 0 || fatalError) && (
         <div className="rounded-lg border border-[var(--border-default)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-[12px] text-[var(--warning-fg)] space-y-1">
           <div className="flex items-center gap-1.5 font-medium">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             Report notices
           </div>
           {fatalError && <div>{fatalError}</div>}
-          {parsed.warnings.map((w, idx) => (
+          {allNotices.map((w, idx) => (
             <div key={`w-${idx}`}>{w}</div>
           ))}
           {sourceErrors.map((e, idx) => (
@@ -384,13 +530,14 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             );
           }
           return (
-            <ReportKpiGrid
-              key={block.id}
-              items={block.items}
-              variant={block.variant}
-              queryResults={queryResults}
-              sqlByName={sqlByName}
-            />
+            <ReportBlockErrorBoundary key={block.id} label="KPI block" resetKey={resetKey}>
+              <ReportKpiGrid
+                items={block.items}
+                variant={block.variant}
+                queryResults={queryResults}
+                sqlByName={sqlByName}
+              />
+            </ReportBlockErrorBoundary>
           );
         }
 
@@ -406,12 +553,13 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             );
           }
           return (
-            <ReportChart
-              key={block.id}
-              config={block.config}
-              result={queryResults[block.config.query]}
-              sqlText={sqlByName[block.config.query]}
-            />
+            <ReportBlockErrorBoundary key={block.id} label="Chart block" resetKey={resetKey}>
+              <ReportChart
+                config={block.config}
+                result={queryResults[block.config.query]}
+                sqlText={sqlByName[block.config.query]}
+              />
+            </ReportBlockErrorBoundary>
           );
         }
 
@@ -427,13 +575,14 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             );
           }
           return (
-            <ReportDataTable
-              key={block.id}
-              config={block.config}
-              result={queryResults[block.config.query]}
-              sqlText={sqlByName[block.config.query]}
-              onClickIssueRef={onClickIssueRef}
-            />
+            <ReportBlockErrorBoundary key={block.id} label="Table block" resetKey={resetKey}>
+              <ReportDataTable
+                config={block.config}
+                result={queryResults[block.config.query]}
+                sqlText={sqlByName[block.config.query]}
+                onClickIssueRef={onClickIssueRef}
+              />
+            </ReportBlockErrorBoundary>
           );
         }
 

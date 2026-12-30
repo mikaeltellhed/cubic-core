@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
@@ -28,6 +28,7 @@ interface ReportDetailViewProps {
   reportId: string;
   onBack: () => void;
   onOpenIssue: (issueId: string) => void;
+  onCanonicalizeReportId?: (canonicalId: string) => void;
   onOpenGitHubSettings?: () => void;
 }
 
@@ -35,6 +36,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   reportId,
   onBack,
   onOpenIssue,
+  onCanonicalizeReportId,
   onOpenGitHubSettings,
 }) => {
   const discussion = useLiveQuery(() => db.discussions.get(reportId), [reportId]);
@@ -52,8 +54,10 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   );
 
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [copiedType, setCopiedType] = useState<'cubic' | 'github' | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [commentsOpen, setCommentsOpen] = useState(false);
 
   // Optional inline edit mode (enabled when viewerCanUpdate; falls back gracefully on 403)
@@ -72,6 +76,32 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [loadErrorMsg, setLoadErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  // Intercept Escape before global App handler so unsaved edits are never discarded
+  // and the comments sidebar closes cleanly before navigating back to the reports list.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editing) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (commentsOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setCommentsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [editing, commentsOpen]);
+
+  useEffect(() => {
     let cancelled = false;
     setLoadState('loading');
     setLoadErrorMsg(null);
@@ -79,6 +109,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
       .resolveDeepLinkDiscussion(reportId)
       .then((res) => {
         if (cancelled) return;
+        if (res.canonicalId && res.canonicalId !== reportId) {
+          onCanonicalizeReportId?.(res.canonicalId);
+        }
         if (res.status === 'found') {
           setLoadState('loaded');
         } else if (res.status === 'auth_required') {
@@ -100,13 +133,18 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [reportId]);
+  }, [reportId, onCanonicalizeReportId]);
 
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
+    setRefreshError(null);
     try {
       await syncEngine.syncDiscussionDetail(reportId);
       setRefreshNonce((n) => n + 1);
+    } catch (err) {
+      setRefreshError(
+        err instanceof Error ? err.message : 'Failed to refresh report from GitHub.'
+      );
     } finally {
       setRefreshing(false);
     }
@@ -121,7 +159,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedType(kind);
-      setTimeout(() => setCopiedType(null), 1600);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedType(null), 1600);
     } catch {
       // ignore
     }
@@ -238,7 +277,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     );
   }
 
-  const totalComments = comments?.length ?? discussion.commentsCount;
+  const totalComments = discussion.commentsLoadedAt
+    ? (comments?.length ?? discussion.commentsCount)
+    : discussion.commentsCount;
 
   return (
     <div className="h-full flex flex-col bg-[var(--bg-canvas)] overflow-hidden">
@@ -355,6 +396,19 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
         <div className="flex-1 min-w-0 overflow-y-auto">
           <div className="max-w-5xl mx-auto px-6 py-6 space-y-6">
             {/* Header block */}
+            {refreshError && (
+              <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)] flex items-center justify-between gap-2">
+                <span>{refreshError}</span>
+                <button
+                  type="button"
+                  onClick={() => setRefreshError(null)}
+                  className="p-0.5 rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+                  aria-label="Dismiss error"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             <div className="space-y-2 border-b border-[var(--border-subtle)] pb-4">
               <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)] leading-snug">
                 {discussion.title}

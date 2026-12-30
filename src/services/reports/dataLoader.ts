@@ -1,6 +1,6 @@
-import { db, getSettings } from '../../db/database';
+import { db, getSettings, getWorkspaceEpoch } from '../../db/database';
 import { ensureFreshToken } from '../authSession';
-import { githubApi } from '../githubApi';
+import { githubApi, GitHubApiError, validateRepoContentsTarget } from '../githubApi';
 import type { ReportSourceFormat, ReportSourceSpec } from './parser';
 
 export interface LoadedSourceMeta {
@@ -12,6 +12,7 @@ export interface LoadedSourceMeta {
   cachedBlobs: number;
   fetchedBlobs: number;
   usedDedicatedToken: boolean;
+  offlineFallback?: boolean;
 }
 
 export interface MissingSourceAccess {
@@ -21,6 +22,13 @@ export interface MissingSourceAccess {
   status: number;
   message: string;
   hadDedicatedToken: boolean;
+}
+
+export interface CrossRepoApprovalNeeded {
+  sourceName: string;
+  reportRepo: string;
+  dataRepo: string;
+  path: string;
 }
 
 export interface SourceLoadError {
@@ -33,46 +41,139 @@ export interface SourceLoadError {
 export interface LoadReportSourcesResult {
   tables: Record<string, Record<string, unknown>[]>;
   loadedMeta: LoadedSourceMeta[];
+  needsApproval: CrossRepoApprovalNeeded[];
   missingAccess: MissingSourceAccess[];
   errors: SourceLoadError[];
+  warnings: string[];
+}
+
+const RESERVED_BUILTIN_TABLES = new Set(['cubic_issues', 'cubic_pull_requests']);
+const MAX_SOURCES_PER_REPORT = 12;
+const MAX_TOTAL_REPORT_BYTES = 40 * 1024 * 1024; // 40 MB aggregate per report execution
+const LISTING_CACHE_PREFIX = 'report_meta:';
+
+interface CachedListingMeta {
+  kind: 'file' | 'dir';
+  files: { name: string; path: string; sha: string }[];
+  updatedAt: number;
 }
 
 /**
- * Hydrate all declared `sources:` from GitHub Contents API (with permanent Git-SHA blob caching in Dexie)
- * and always attach built-in `cubic_issues` and `cubic_pull_requests` tables from local IndexedDB.
+ * Hydrate all declared `sources:` from GitHub Contents + immutable Git Blobs API
+ * (with SHA-addressed caching in Dexie, cross-repo consent enforcement, offline fallback,
+ * resource budgets, and session-epoch logout guards).
+ * Built-in `cubic_issues` and `cubic_pull_requests` tables are hydrated lazily when referenced
+ * by SQL queries (or always when `queriesSql` is omitted).
  */
 export async function loadReportSources(
   sources: ReportSourceSpec[],
   contextRepoFullName?: string,
-  options: { signal?: AbortSignal; forceRefresh?: boolean } = {}
+  options: {
+    signal?: AbortSignal;
+    queriesSql?: string[];
+  } = {}
 ): Promise<LoadReportSourcesResult> {
   const tables: Record<string, Record<string, unknown>[]> = {};
   const loadedMeta: LoadedSourceMeta[] = [];
+  const needsApproval: CrossRepoApprovalNeeded[] = [];
   const missingAccess: MissingSourceAccess[] = [];
   const errors: SourceLoadError[] = [];
+  const warnings: string[] = [];
 
-  // Always populate built-in Cubic workspace tables so reports work with zero external repos too
-  const builtIn = await buildBuiltInTables(contextRepoFullName);
-  tables.cubic_issues = builtIn.cubic_issues;
-  tables.cubic_pull_requests = builtIn.cubic_pull_requests;
+  // Lazily populate built-in tables only when referenced by SQL (avoids cloning unused tables into the worker)
+  const combinedSql = options.queriesSql ? options.queriesSql.join('\n') : null;
+  const wantsIssues = combinedSql === null || /\bcubic_issues\b/i.test(combinedSql);
+  const wantsPrs = combinedSql === null || /\bcubic_pull_requests\b/i.test(combinedSql);
+  if (wantsIssues || wantsPrs) {
+    const builtIn = await buildBuiltInTables(contextRepoFullName, {
+      issues: wantsIssues,
+      pullRequests: wantsPrs,
+    });
+    if (wantsIssues) tables.cubic_issues = builtIn.cubic_issues;
+    if (wantsPrs) tables.cubic_pull_requests = builtIn.cubic_pull_requests;
+  }
 
   if (sources.length === 0) {
-    return { tables, loadedMeta, missingAccess, errors };
+    return { tables, loadedMeta, needsApproval, missingAccess, errors, warnings };
+  }
+
+  const effectiveSources = sources.slice(0, MAX_SOURCES_PER_REPORT);
+  if (sources.length > MAX_SOURCES_PER_REPORT) {
+    warnings.push(
+      `Report declared ${sources.length} sources; capped at ${MAX_SOURCES_PER_REPORT} sources per report.`
+    );
   }
 
   const settings = await getSettings();
-  const sessionToken = await ensureFreshToken(settings.githubToken);
+  const isOffline =
+    Boolean(settings.offlineMode) ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false);
+  const sessionToken = isOffline ? '' : await ensureFreshToken(settings.githubToken);
+  const epoch = getWorkspaceEpoch();
+  let totalBytesLoaded = 0;
 
-  for (const spec of sources) {
+  for (const spec of effectiveSources) {
+    if (options.signal?.aborted) break;
+
+    if (RESERVED_BUILTIN_TABLES.has(spec.name.toLowerCase())) {
+      warnings.push(
+        `Source "${spec.name}" ignored because "${spec.name.toLowerCase()}" is a reserved built-in Cubic table.`
+      );
+      continue;
+    }
+
     const repoFullName = (spec.repo ?? contextRepoFullName ?? '').trim();
-    const [owner, repo] = repoFullName.split('/');
-    if (!owner || !repo) {
+    const repoParts = repoFullName.split('/');
+    const [owner, repo] = repoParts;
+    if (repoParts.length !== 2 || !owner || !repo || !validateRepoContentsTarget(owner, repo, spec.path)) {
       errors.push({
         sourceName: spec.name,
         repoFullName,
         path: spec.path,
-        message: 'Invalid repository name. Expected "owner/repo".',
+        message: 'Invalid repository ("owner/repo") or unsafe file path.',
       });
+      continue;
+    }
+
+    // Enforce explicit cross-repository approval when a report references a different repo
+    const isCrossRepo =
+      Boolean(contextRepoFullName) &&
+      repoFullName.toLowerCase() !== contextRepoFullName!.toLowerCase();
+    if (isCrossRepo) {
+      const grantKey = `${contextRepoFullName!.toLowerCase()}->${repoFullName.toLowerCase()}`;
+      const grant = await db.reportSourceGrants.get(grantKey);
+      if (!grant) {
+        needsApproval.push({
+          sourceName: spec.name,
+          reportRepo: contextRepoFullName!,
+          dataRepo: repoFullName,
+          path: spec.path,
+        });
+        continue;
+      }
+    }
+
+    const listingCacheKey = `${LISTING_CACHE_PREFIX}${repoFullName.toLowerCase()}:${spec.ref ?? 'HEAD'}:${spec.path}`;
+
+    // Offline path: hydrate cleanly from cached listing + cached immutable SHA blobs
+    if (isOffline) {
+      const offlineLoaded = await loadSourceFromOfflineCache(
+        listingCacheKey,
+        spec,
+        repoFullName,
+        warnings
+      );
+      if (offlineLoaded) {
+        tables[spec.name] = offlineLoaded.rows;
+        loadedMeta.push(offlineLoaded.meta);
+      } else {
+        errors.push({
+          sourceName: spec.name,
+          repoFullName,
+          path: spec.path,
+          message: 'Offline and this source has not been cached locally yet.',
+        });
+      }
       continue;
     }
 
@@ -84,6 +185,7 @@ export async function loadReportSources(
       const metaRes = await githubApi.getRepoContentMeta(owner, repo, spec.path, effectiveToken, {
         ref: spec.ref,
         signal: options.signal,
+        skipGlobalBudget: usedDedicatedToken,
       });
 
       if (metaRes.kind === 'forbidden') {
@@ -99,116 +201,213 @@ export async function loadReportSources(
       }
 
       if (metaRes.kind === 'not_modified') {
-        // Not expected when no ETag passed, skip gracefully
-        tables[spec.name] = [];
+        const fallback = await loadSourceFromOfflineCache(
+          listingCacheKey,
+          spec,
+          repoFullName,
+          warnings
+        );
+        tables[spec.name] = fallback?.rows ?? [];
+        if (fallback) loadedMeta.push(fallback.meta);
         continue;
       }
 
       if (metaRes.kind === 'file') {
         const format = inferFormat(metaRes.name, spec.format);
-        let text = metaRes.contentText;
+        let text: string | undefined;
         let cachedBlobs = 0;
         let fetchedBlobs = 0;
 
-        if (!text && metaRes.sha) {
-          const blobId = `${repoFullName.toLowerCase()}@${metaRes.sha}`;
-          const cached = !options.forceRefresh ? await db.reportBlobs.get(blobId) : undefined;
-          if (cached) {
-            text = cached.content;
-            cachedBlobs = 1;
-            void db.reportBlobs.update(blobId, { lastAccessedAt: Date.now() });
-          } else {
-            const raw = await githubApi.getRepoRawBlob(owner, repo, metaRes.path, effectiveToken, {
-              ref: spec.ref,
-              signal: options.signal,
-            });
-            if (!raw.ok) {
-              if (raw.status === 401 || raw.status === 403 || raw.status === 404) {
-                missingAccess.push({
-                  sourceName: spec.name,
-                  repoFullName,
-                  path: metaRes.path,
-                  status: raw.status,
-                  message: raw.message,
-                  hadDedicatedToken: usedDedicatedToken,
-                });
-              } else {
-                errors.push({
-                  sourceName: spec.name,
-                  repoFullName,
-                  path: metaRes.path,
-                  message: raw.message,
-                });
-              }
-              continue;
-            }
-            text = raw.text;
-            fetchedBlobs = 1;
-            await cacheReportBlob(repoFullName, metaRes.sha, metaRes.path, text);
-          }
-        } else if (text && metaRes.sha) {
+        const blobId = metaRes.sha ? `${repoFullName.toLowerCase()}@${metaRes.sha}` : '';
+        const cached = blobId ? await db.reportBlobs.get(blobId) : undefined;
+
+        if (cached) {
+          text = cached.content;
+          cachedBlobs = 1;
+          totalBytesLoaded += cached.sizeBytes;
+          void db.reportBlobs.update(blobId, { lastAccessedAt: Date.now() }).catch(() => {});
+        } else if (metaRes.contentText !== undefined) {
+          // Base64 content came directly in the same Contents response matching metaRes.sha
+          text = metaRes.contentText;
           fetchedBlobs = 1;
-          await cacheReportBlob(repoFullName, metaRes.sha, metaRes.path, text);
+          const byteLen = utf8ByteLength(text);
+          totalBytesLoaded += byteLen;
+          if (metaRes.sha) {
+            await cacheReportBlob(repoFullName, metaRes.sha, metaRes.path, text, byteLen, epoch);
+          }
+        } else if (metaRes.sha) {
+          // Large file (>1 MB): fetch strictly by immutable SHA via /git/blobs/{sha}
+          const raw = await githubApi.getRepoGitBlob(owner, repo, metaRes.sha, effectiveToken, {
+            signal: options.signal,
+            skipGlobalBudget: usedDedicatedToken,
+          });
+          if (!raw.ok) {
+            if (!raw.isRateLimit && (raw.status === 401 || raw.status === 403 || raw.status === 404)) {
+              missingAccess.push({
+                sourceName: spec.name,
+                repoFullName,
+                path: metaRes.path,
+                status: raw.status,
+                message: raw.message,
+                hadDedicatedToken: usedDedicatedToken,
+              });
+            } else {
+              errors.push({
+                sourceName: spec.name,
+                repoFullName,
+                path: metaRes.path,
+                message: raw.message,
+              });
+            }
+            continue;
+          }
+          text = raw.text;
+          fetchedBlobs = 1;
+          totalBytesLoaded += raw.byteLength;
+          await cacheReportBlob(repoFullName, metaRes.sha, metaRes.path, text, raw.byteLength, epoch);
         }
 
-        const rows = parseTextToRows(text ?? '', format, spec.pathKey, metaRes.name);
-        tables[spec.name] = rows;
+        if (totalBytesLoaded > MAX_TOTAL_REPORT_BYTES) {
+          errors.push({
+            sourceName: spec.name,
+            repoFullName,
+            path: spec.path,
+            message: 'Report exceeded the 40 MB total data budget.',
+          });
+          break;
+        }
+
+        await saveListingCache(
+          listingCacheKey,
+          repoFullName,
+          { kind: 'file', files: [{ name: metaRes.name, path: metaRes.path, sha: metaRes.sha }], updatedAt: Date.now() },
+          epoch
+        );
+
+        const parsed = parseTextToRowsWithWarnings(text ?? '', format, spec.pathKey, metaRes.name);
+        for (const w of parsed.warnings) warnings.push(`${spec.name}: ${w}`);
+        tables[spec.name] = parsed.rows;
         loadedMeta.push({
           name: spec.name,
           repoFullName,
           path: spec.path,
-          rowCount: rows.length,
+          rowCount: parsed.rows.length,
           fileCount: 1,
           cachedBlobs,
           fetchedBlobs,
           usedDedicatedToken,
         });
       } else if (metaRes.kind === 'dir') {
+        if (metaRes.entries.length >= 1000) {
+          warnings.push(
+            `Source "${spec.name}" directory hit GitHub's 1,000-file Contents API limit; newer files beyond 1,000 may not appear.`
+          );
+        }
+
         const limit = spec.limit ?? 60;
         const matchingFiles = metaRes.entries
           .filter((e) => e.type === 'file' && isSupportedDataFile(e.name, spec.format))
-          .sort((a, b) => b.name.localeCompare(a.name))
+          // Code-unit descending sort (consistent across all locales for ISO date filenames)
+          .sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
           .slice(0, limit);
 
         const allRows: Record<string, unknown>[] = [];
         let cachedBlobs = 0;
         let fetchedBlobs = 0;
+        let sawAccessFailure: { status: number; message: string } | null = null;
+        let skippedFiles = 0;
+        const loadedFileEntries: { name: string; path: string; sha: string }[] = [];
 
-        // Fetch blobs with modest concurrency (6 at a time)
         const concurrency = 6;
         for (let i = 0; i < matchingFiles.length; i += concurrency) {
+          if (options.signal?.aborted) break;
+          if (totalBytesLoaded > MAX_TOTAL_REPORT_BYTES) {
+            warnings.push(`Source "${spec.name}" stopped early after reaching the 40 MB report data budget.`);
+            break;
+          }
           const batch = matchingFiles.slice(i, i + concurrency);
-          const batchResults = await Promise.all(
+          const settled = await Promise.allSettled(
             batch.map(async (entry) => {
-              const blobId = `${repoFullName.toLowerCase()}@${entry.sha}`;
-              const cached =
-                !options.forceRefresh && entry.sha ? await db.reportBlobs.get(blobId) : undefined;
+              const blobId = entry.sha ? `${repoFullName.toLowerCase()}@${entry.sha}` : '';
+              const cached = blobId ? await db.reportBlobs.get(blobId) : undefined;
               if (cached) {
                 cachedBlobs += 1;
-                void db.reportBlobs.update(blobId, { lastAccessedAt: Date.now() });
+                totalBytesLoaded += cached.sizeBytes;
+                void db.reportBlobs.update(blobId, { lastAccessedAt: Date.now() }).catch(() => {});
                 return { entry, text: cached.content };
               }
-              const raw = await githubApi.getRepoRawBlob(owner, repo, entry.path, effectiveToken, {
-                ref: spec.ref,
-                signal: options.signal,
-              });
+              // Fetch strictly by immutable SHA via /git/blobs/{sha} (never races with branch pushes!)
+              const raw = entry.sha
+                ? await githubApi.getRepoGitBlob(owner, repo, entry.sha, effectiveToken, {
+                    signal: options.signal,
+                    skipGlobalBudget: usedDedicatedToken,
+                  })
+                : await githubApi.getRepoRawBlob(owner, repo, entry.path, effectiveToken, {
+                    ref: spec.ref,
+                    signal: options.signal,
+                    skipGlobalBudget: usedDedicatedToken,
+                  });
               if (!raw.ok) {
-                throw new Error(`Failed to fetch ${entry.path}: ${raw.message}`);
+                if (!raw.isRateLimit && (raw.status === 401 || raw.status === 403 || raw.status === 404)) {
+                  sawAccessFailure = { status: raw.status, message: raw.message };
+                }
+                throw new Error(`${entry.name}: ${raw.message}`);
               }
               fetchedBlobs += 1;
+              totalBytesLoaded += raw.byteLength;
               if (entry.sha) {
-                await cacheReportBlob(repoFullName, entry.sha, entry.path, raw.text);
+                await cacheReportBlob(repoFullName, entry.sha, entry.path, raw.text, raw.byteLength, epoch);
               }
               return { entry, text: raw.text };
             })
           );
 
-          for (const { entry, text } of batchResults) {
-            const fmt = inferFormat(entry.name, spec.format);
-            const rows = parseTextToRows(text, fmt, spec.pathKey, entry.name);
-            for (const r of rows) allRows.push(r);
+          for (const outcome of settled) {
+            if (outcome.status === 'rejected') {
+              skippedFiles += 1;
+              continue;
+            }
+            const { entry, text } = outcome.value;
+            loadedFileEntries.push({ name: entry.name, path: entry.path, sha: entry.sha });
+            try {
+              const fmt = inferFormat(entry.name, spec.format);
+              const parsed = parseTextToRowsWithWarnings(text, fmt, spec.pathKey, entry.name);
+              for (const w of parsed.warnings) warnings.push(`${spec.name}/${entry.name}: ${w}`);
+              for (const r of parsed.rows) allRows.push(r);
+            } catch (parseErr) {
+              skippedFiles += 1;
+              warnings.push(
+                `Skipped malformed file ${entry.name} in "${spec.name}": ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`
+              );
+            }
           }
         }
+
+        if (sawAccessFailure && loadedFileEntries.length === 0) {
+          const fail = sawAccessFailure as { status: number; message: string };
+          missingAccess.push({
+            sourceName: spec.name,
+            repoFullName,
+            path: spec.path,
+            status: fail.status,
+            message: fail.message,
+            hadDedicatedToken: usedDedicatedToken,
+          });
+          continue;
+        }
+
+        if (skippedFiles > 0) {
+          warnings.push(
+            `Source "${spec.name}" skipped ${skippedFiles} unreadable or malformed ${skippedFiles === 1 ? 'file' : 'files'}.`
+          );
+        }
+
+        await saveListingCache(
+          listingCacheKey,
+          repoFullName,
+          { kind: 'dir', files: loadedFileEntries, updatedAt: Date.now() },
+          epoch
+        );
 
         tables[spec.name] = allRows;
         loadedMeta.push({
@@ -216,32 +415,111 @@ export async function loadReportSources(
           repoFullName,
           path: spec.path,
           rowCount: allRows.length,
-          fileCount: matchingFiles.length,
+          fileCount: loadedFileEntries.length,
           cachedBlobs,
           fetchedBlobs,
           usedDedicatedToken,
         });
       }
     } catch (err) {
-      errors.push({
-        sourceName: spec.name,
-        repoFullName,
-        path: spec.path,
-        message: err instanceof Error ? err.message : String(err),
-      });
+      if (err instanceof GitHubApiError && err.isRateLimit) {
+        errors.push({
+          sourceName: spec.name,
+          repoFullName,
+          path: spec.path,
+          message: `GitHub API rate limit reached: ${err.message}`,
+        });
+      } else {
+        errors.push({
+          sourceName: spec.name,
+          repoFullName,
+          path: spec.path,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
   }
 
-  return { tables, loadedMeta, missingAccess, errors };
+  return { tables, loadedMeta, needsApproval, missingAccess, errors, warnings };
+}
+
+function utf8ByteLength(str: string): number {
+  return new TextEncoder().encode(str).byteLength;
+}
+
+async function saveListingCache(
+  key: string,
+  repoFullName: string,
+  meta: CachedListingMeta,
+  epoch: number
+): Promise<void> {
+  if (getWorkspaceEpoch() !== epoch) return;
+  try {
+    await db.httpCache.put({
+      key,
+      scope: 'repo_contents',
+      url: key,
+      repoFullName: repoFullName.toLowerCase(),
+      etag: JSON.stringify(meta),
+      checkedAt: Date.now(),
+    });
+  } catch {
+    // non-fatal offline hint
+  }
+}
+
+async function loadSourceFromOfflineCache(
+  listingCacheKey: string,
+  spec: ReportSourceSpec,
+  repoFullName: string,
+  warnings: string[]
+): Promise<{ rows: Record<string, unknown>[]; meta: LoadedSourceMeta } | null> {
+  const rec = await db.httpCache.get(listingCacheKey);
+  if (!rec?.etag) return null;
+  let meta: CachedListingMeta;
+  try {
+    meta = JSON.parse(rec.etag) as CachedListingMeta;
+  } catch {
+    return null;
+  }
+  const allRows: Record<string, unknown>[] = [];
+  let cachedBlobs = 0;
+  for (const f of meta.files) {
+    if (!f.sha) continue;
+    const blob = await db.reportBlobs.get(`${repoFullName.toLowerCase()}@${f.sha}`);
+    if (!blob) continue;
+    cachedBlobs += 1;
+    const fmt = inferFormat(f.name, spec.format);
+    const parsed = parseTextToRowsWithWarnings(blob.content, fmt, spec.pathKey, f.name);
+    for (const w of parsed.warnings) warnings.push(`${spec.name}/${f.name}: ${w}`);
+    for (const r of parsed.rows) allRows.push(r);
+  }
+  if (cachedBlobs === 0 && meta.files.length > 0) return null;
+  return {
+    rows: allRows,
+    meta: {
+      name: spec.name,
+      repoFullName,
+      path: spec.path,
+      rowCount: allRows.length,
+      fileCount: cachedBlobs,
+      cachedBlobs,
+      fetchedBlobs: 0,
+      usedDedicatedToken: false,
+      offlineFallback: true,
+    },
+  };
 }
 
 async function cacheReportBlob(
   repoFullName: string,
   sha: string,
   path: string,
-  content: string
+  content: string,
+  sizeBytes: number,
+  epoch: number
 ): Promise<void> {
-  if (!sha) return;
+  if (!sha || getWorkspaceEpoch() !== epoch) return;
   const now = Date.now();
   await db.reportBlobs.put({
     id: `${repoFullName.toLowerCase()}@${sha}`,
@@ -249,7 +527,7 @@ async function cacheReportBlob(
     sha,
     path,
     content,
-    sizeBytes: content.length,
+    sizeBytes,
     fetchedAt: now,
     lastAccessedAt: now,
   });
@@ -285,22 +563,46 @@ export function parseTextToRows(
   pathKey?: string,
   sourceFileName?: string
 ): Record<string, unknown>[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
+  return parseTextToRowsWithWarnings(text, format, pathKey, sourceFileName).rows;
+}
+
+export function parseTextToRowsWithWarnings(
+  text: string,
+  format: ReportSourceFormat,
+  pathKey?: string,
+  sourceFileName?: string
+): { rows: Record<string, unknown>[]; warnings: string[] } {
+  const warnings: string[] = [];
+  const trimmed = text.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) return { rows: [], warnings };
 
   if (format === 'csv') {
-    return parseCsv(trimmed, sourceFileName);
+    return { rows: parseCsv(trimmed, sourceFileName), warnings };
   }
 
   if (format === 'jsonl' || format === 'ndjson') {
     const rows: Record<string, unknown>[] = [];
-    for (const line of trimmed.split(/\r?\n/)) {
-      const l = line.trim();
+    const lines = trimmed.split(/\r?\n/);
+    let badLines = 0;
+    for (let idx = 0; idx < lines.length; idx++) {
+      const l = lines[idx].trim();
       if (!l) continue;
-      const parsed = JSON.parse(l);
-      rows.push(normalizeRowObject(parsed, sourceFileName));
+      try {
+        const parsed = JSON.parse(l);
+        rows.push(normalizeRowObject(parsed, sourceFileName));
+      } catch (err) {
+        badLines += 1;
+        if (badLines <= 3) {
+          warnings.push(
+            `Skipped malformed JSONL at line ${idx + 1}: ${err instanceof Error ? err.message : 'invalid JSON'}`
+          );
+        }
+      }
     }
-    return rows;
+    if (badLines > 3) {
+      warnings.push(`Skipped ${badLines - 3} additional malformed JSONL lines.`);
+    }
+    return { rows, warnings };
   }
 
   // JSON format
@@ -317,12 +619,15 @@ export function parseTextToRows(
   }
 
   if (Array.isArray(parsed)) {
-    return parsed.map((item) => normalizeRowObject(item, sourceFileName));
+    return {
+      rows: parsed.map((item) => normalizeRowObject(item, sourceFileName)),
+      warnings,
+    };
   }
   if (parsed && typeof parsed === 'object') {
-    return [normalizeRowObject(parsed, sourceFileName)];
+    return { rows: [normalizeRowObject(parsed, sourceFileName)], warnings };
   }
-  return [];
+  return { rows: [], warnings };
 }
 
 function normalizeRowObject(
@@ -330,30 +635,43 @@ function normalizeRowObject(
   sourceFileName?: string
 ): Record<string, unknown> {
   if (val && typeof val === 'object' && !Array.isArray(val)) {
-    const obj = { ...(val as Record<string, unknown>) };
+    const obj: Record<string, unknown> = Object.assign(Object.create(null), val);
     if (sourceFileName && !('_source_file' in obj)) {
       obj._source_file = sourceFileName;
     }
     return obj;
   }
-  return {
-    value: val,
-    ...(sourceFileName ? { _source_file: sourceFileName } : {}),
-  };
+  const obj: Record<string, unknown> = Object.create(null);
+  obj.value = val;
+  if (sourceFileName) obj._source_file = sourceFileName;
+  return obj;
 }
 
-/** RFC-4180 aware CSV parser with lightweight number/boolean coercion */
+interface CsvCell {
+  value: string;
+  quoted: boolean;
+}
+
+/**
+ * RFC-4180 aware CSV parser with safe type coercion:
+ * - Strips UTF-8 BOM (`\uFEFF`)
+ * - Preserves quoted fields as strings (so `"02134"` and `"1.10"` stay strings)
+ * - Never corrupts leading-zero IDs (`007`) or >53-bit integers outside `Number.isSafeInteger`
+ * - Disambiguates duplicate header names cleanly
+ */
 export function parseCsv(text: string, sourceFileName?: string): Record<string, unknown>[] {
-  const rows: string[][] = [];
-  let row: string[] = [];
+  const clean = text.replace(/^\uFEFF/, '');
+  const rows: CsvCell[][] = [];
+  let row: CsvCell[] = [];
   let field = '';
   let inQuotes = false;
+  let wasQuoted = false;
 
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
     if (inQuotes) {
       if (ch === '"') {
-        if (text[i + 1] === '"') {
+        if (clean[i + 1] === '"') {
           field += '"';
           i += 1;
         } else {
@@ -365,40 +683,53 @@ export function parseCsv(text: string, sourceFileName?: string): Record<string, 
       continue;
     }
 
-    if (ch === '"') {
+    if (ch === '"' && field.length === 0) {
       inQuotes = true;
+      wasQuoted = true;
     } else if (ch === ',') {
-      row.push(field);
+      row.push({ value: field, quoted: wasQuoted });
       field = '';
+      wasQuoted = false;
     } else if (ch === '\r') {
-      if (text[i + 1] === '\n') i += 1;
-      row.push(field);
+      if (clean[i + 1] === '\n') i += 1;
+      row.push({ value: field, quoted: wasQuoted });
       rows.push(row);
       row = [];
       field = '';
+      wasQuoted = false;
     } else if (ch === '\n') {
-      row.push(field);
+      row.push({ value: field, quoted: wasQuoted });
       rows.push(row);
       row = [];
       field = '';
+      wasQuoted = false;
     } else {
       field += ch;
     }
   }
   if (field.length > 0 || row.length > 0) {
-    row.push(field);
+    row.push({ value: field, quoted: wasQuoted });
     rows.push(row);
   }
 
   if (rows.length < 2) return [];
-  const headers = rows[0].map((h, idx) => h.trim() || `col_${idx + 1}`);
+  const seenHeaders = new Map<string, number>();
+  const headers = rows[0].map((h, idx) => {
+    const base = h.value.trim() || `col_${idx + 1}`;
+    const lower = base.toLowerCase();
+    const count = seenHeaders.get(lower) ?? 0;
+    seenHeaders.set(lower, count + 1);
+    return count === 0 ? base : `${base}_${count + 1}`;
+  });
+
   const out: Record<string, unknown>[] = [];
   for (let r = 1; r < rows.length; r++) {
     const cells = rows[r];
-    if (cells.length === 1 && cells[0].trim() === '') continue;
-    const obj: Record<string, unknown> = {};
+    if (cells.length === 1 && !cells[0].quoted && cells[0].value.trim() === '') continue;
+    const obj: Record<string, unknown> = Object.create(null);
     for (let c = 0; c < headers.length; c++) {
-      obj[headers[c]] = coerceCsvCell(cells[c] ?? '');
+      const cell = cells[c];
+      obj[headers[c]] = cell ? coerceCsvCell(cell.value, cell.quoted) : null;
     }
     if (sourceFileName && !('_source_file' in obj)) {
       obj._source_file = sourceFileName;
@@ -408,12 +739,22 @@ export function parseCsv(text: string, sourceFileName?: string): Record<string, 
   return out;
 }
 
-function coerceCsvCell(raw: string): unknown {
+function coerceCsvCell(raw: string, quoted: boolean): unknown {
+  if (quoted) {
+    return raw;
+  }
   const s = raw.trim();
   if (s === '') return null;
-  if (s === 'true' || s === 'TRUE') return 1;
-  if (s === 'false' || s === 'FALSE') return 0;
-  if (/^-?\d+(\.\d+)?$/.test(s)) {
+  if (s === 'true' || s === 'TRUE' || s === 'True') return 1;
+  if (s === 'false' || s === 'FALSE' || s === 'False') return 0;
+  // Preserve leading-zero multi-digit IDs / zip codes (e.g. "007", "02134") as strings
+  if (/^-?0\d+$/.test(s)) return s;
+  if (/^-?\d+$/.test(s)) {
+    const n = Number(s);
+    // Preserve >53-bit IDs as exact strings instead of silently rounding
+    return Number.isSafeInteger(n) ? n : s;
+  }
+  if (/^-?\d+\.\d+$/.test(s)) {
     const n = Number(s);
     if (Number.isFinite(n)) return n;
   }
@@ -421,17 +762,25 @@ function coerceCsvCell(raw: string): unknown {
 }
 
 /** Build built-in `cubic_issues` and `cubic_pull_requests` SQLite tables from local IndexedDB */
-export async function buildBuiltInTables(repoFullName?: string): Promise<{
+export async function buildBuiltInTables(
+  repoFullName?: string,
+  which: { issues?: boolean; pullRequests?: boolean } = { issues: true, pullRequests: true }
+): Promise<{
   cubic_issues: Record<string, unknown>[];
   cubic_pull_requests: Record<string, unknown>[];
 }> {
+  const lowerTarget = repoFullName?.toLowerCase();
   const [issues, pulls] = await Promise.all([
-    repoFullName
-      ? db.issues.where('repoFullName').equals(repoFullName).toArray()
-      : db.issues.toArray(),
-    repoFullName
-      ? db.pullRequests.where('repoFullName').equals(repoFullName).toArray()
-      : db.pullRequests.toArray(),
+    which.issues
+      ? lowerTarget
+        ? db.issues.filter((i) => i.repoFullName.toLowerCase() === lowerTarget).toArray()
+        : db.issues.toArray()
+      : Promise.resolve([]),
+    which.pullRequests
+      ? lowerTarget
+        ? db.pullRequests.filter((p) => p.repoFullName.toLowerCase() === lowerTarget).toArray()
+        : db.pullRequests.toArray()
+      : Promise.resolve([]),
   ]);
 
   const cubic_issues = issues.map((i) => ({

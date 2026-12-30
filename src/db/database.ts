@@ -24,6 +24,7 @@ import type {
   RepoRecord,
   ReportBlobRecord,
   ReportDataTokenRecord,
+  ReportSourceGrantRecord,
   SavedView,
   SyncLeaseRecord,
 } from '../types/github';
@@ -46,6 +47,7 @@ export class CubicDatabase extends Dexie {
   discussionComments!: EntityTable<GitHubDiscussionComment, 'id'>;
   reportBlobs!: EntityTable<ReportBlobRecord, 'id'>;
   reportDataTokens!: EntityTable<ReportDataTokenRecord, 'repoFullName'>;
+  reportSourceGrants!: EntityTable<ReportSourceGrantRecord, 'key'>;
   collaborators!: EntityTable<CollaboratorRecord, 'id'>;
   mutations!: EntityTable<MutationRecord, 'id'>;
   savedViews!: EntityTable<SavedView, 'id'>;
@@ -222,10 +224,11 @@ export class CubicDatabase extends Dexie {
       pullReviews: 'id, prKey, repoFullName, submitted_at, [prKey+submitted_at]',
       pullReviewComments: 'id, prKey, repoFullName, created_at, [prKey+created_at]',
       discussions:
-        'id, repoFullName, number, categorySlug, isCubicReport, updatedAt, [repoFullName+number], [repoFullName+updatedAt]',
+        'id, repoFullName, number, categorySlug, updatedAt, [repoFullName+number], [repoFullName+updatedAt]',
       discussionComments: 'id, discussionKey, repoFullName, createdAt, [discussionKey+createdAt]',
       reportBlobs: 'id, repoFullName, sha, lastAccessedAt',
       reportDataTokens: 'repoFullName',
+      reportSourceGrants: 'key, reportRepo, dataRepo',
       collaborators: 'id, repoFullName',
       mutations:
         'id, repoFullName, entityKey, status, createdAt, *affectedKeys, [status+createdAt], [repoFullName+status]',
@@ -277,8 +280,16 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSe
   });
 }
 
+/** Monotonic epoch incremented on logout / account switch to prevent stale in-flight writes from repopulating wiped tables */
+let workspaceEpoch = 0;
+
+export function getWorkspaceEpoch(): number {
+  return workspaceEpoch;
+}
+
 /** Wipes all cached repository, issue, project, validator, budget, lease, comment, draft, and outbox data (used on logout & account switch). */
 export async function clearAllWorkspaceData(): Promise<void> {
+  workspaceEpoch += 1;
   await db.transaction(
     'rw',
     [
@@ -299,6 +310,7 @@ export async function clearAllWorkspaceData(): Promise<void> {
       db.discussionComments,
       db.reportBlobs,
       db.reportDataTokens,
+      db.reportSourceGrants,
       db.collaborators,
       db.mutations,
       db.savedViews,
@@ -327,6 +339,7 @@ export async function clearAllWorkspaceData(): Promise<void> {
         db.discussionComments.clear(),
         db.reportBlobs.clear(),
         db.reportDataTokens.clear(),
+        db.reportSourceGrants.clear(),
         db.collaborators.clear(),
         db.mutations.clear(),
         db.savedViews.clear(),
@@ -338,4 +351,5 @@ export async function clearAllWorkspaceData(): Promise<void> {
       ]);
     }
   );
+  workspaceEpoch += 1;
 }

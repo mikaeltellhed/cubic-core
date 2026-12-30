@@ -179,6 +179,7 @@ ORDER BY run_date ASC
   delta: pass_delta
   deltaFormat: percent
   sparklineQuery: trend
+  sparklineX: run_date
   sparklineY: pass_rate
 - query: latest
   value: total_cases
@@ -235,6 +236,10 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
 
   // Create modal state
   const nonDemoRepos = useMemo(() => repos.filter((r) => !r.isDemo), [repos]);
+  const repoListKey = useMemo(
+    () => nonDemoRepos.map((r) => r.fullName).sort().join(','),
+    [nonDemoRepos]
+  );
   const [newRepo, setNewRepo] = useState<string>(
     repoFilter !== 'all' ? repoFilter : nonDemoRepos[0]?.fullName ?? ''
   );
@@ -245,9 +250,15 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
   const [newBody, setNewBody] = useState<string>(
     STARTER_TEMPLATES[0].body(repoFilter !== 'all' ? repoFilter : nonDemoRepos[0]?.fullName ?? 'owner/repo')
   );
+  const [bodyTouched, setBodyTouched] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [copiedFallback, setCopiedFallback] = useState(false);
+
+  useEffect(() => {
+    setDisabledRepos([]);
+    setCategoryFilter('smart');
+  }, [repoFilter]);
 
   useEffect(() => {
     if (repoFilter !== 'all') {
@@ -256,6 +267,13 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
       setNewRepo(nonDemoRepos[0].fullName);
     }
   }, [repoFilter, nonDemoRepos, newRepo]);
+
+  // Keep template body repo references in sync when switching newRepo unless user already edited the body
+  useEffect(() => {
+    if (bodyTouched || !newRepo) return;
+    const tpl = STARTER_TEMPLATES.find((t) => t.id === newTemplateId);
+    if (tpl) setNewBody(tpl.body(newRepo));
+  }, [newRepo, newTemplateId, bodyTouched]);
 
   const handleRefresh = async () => {
     if (isDemo || offlineMode) return;
@@ -276,13 +294,13 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
     }
   };
 
-  // Auto-sync discussions on mount or when repoFilter changes
+  // Auto-sync discussions on mount or when repoFilter / connected repos change
   useEffect(() => {
-    if (isDemo || offlineMode || nonDemoRepos.length === 0) return;
+    if (isDemo || offlineMode || !repoListKey) return;
     let cancelled = false;
     setSyncing(true);
     const targets =
-      repoFilter !== 'all' ? [repoFilter] : nonDemoRepos.map((r) => r.fullName);
+      repoFilter !== 'all' ? [repoFilter] : repoListKey.split(',').filter(Boolean);
     void (async () => {
       const disabled: string[] = [];
       for (const r of targets) {
@@ -300,11 +318,12 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [repoFilter, isDemo, offlineMode, nonDemoRepos.length]);
+  }, [repoFilter, isDemo, offlineMode, repoListKey]);
 
   // Load categories for the selected repo in the create modal
   useEffect(() => {
     if (!createOpen || !newRepo) return;
+    let cancelled = false;
     const meta = syncEngine.getRepoDiscussionMeta(newRepo);
     if (meta && meta.categories.length > 0) {
       setNewCategories(meta.categories);
@@ -316,13 +335,27 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
       );
       return;
     }
-    void syncEngine.syncRepoDiscussions(newRepo).then((res) => {
-      setNewCategories(res.categories);
-      const preferred =
-        res.categories.find((c) => REPORT_CATEGORY_SLUGS.has(c.slug.toLowerCase())) ??
-        res.categories[0];
-      setNewCategoryId(preferred?.id ?? '');
-    });
+    setNewCategories([]);
+    setNewCategoryId('');
+    void syncEngine
+      .syncRepoDiscussions(newRepo)
+      .then((res) => {
+        if (cancelled) return;
+        setNewCategories(res.categories);
+        const preferred =
+          res.categories.find((c) => REPORT_CATEGORY_SLUGS.has(c.slug.toLowerCase())) ??
+          res.categories[0];
+        setNewCategoryId(preferred?.id ?? '');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNewCategories([]);
+          setNewCategoryId('');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [createOpen, newRepo]);
 
   const scopedDiscussions = useMemo(() => {
@@ -387,6 +420,7 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
     if (!tpl) return;
     setNewTitle(tpl.title);
     setNewBody(tpl.body(newRepo || 'owner/repo'));
+    setBodyTouched(false);
   };
 
   const handleCreateReport = async (e: React.FormEvent) => {
@@ -424,9 +458,11 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
     }
   };
 
+  const showUnauthorizedBanner = syncRuntime?.discussionsAccessError === 'unauthorized';
   const showForbiddenBanner = syncRuntime?.discussionsAccessError === 'forbidden';
   const allTargetReposDisabled =
     !showForbiddenBanner &&
+    !showUnauthorizedBanner &&
     disabledRepos.length > 0 &&
     scopedDiscussions.length === 0 &&
     (repoFilter !== 'all' || disabledRepos.length === nonDemoRepos.length);
@@ -553,6 +589,30 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
 
       {/* Main list / empty / permission states */}
       <div className="flex-1 overflow-y-auto">
+        {showUnauthorizedBanner && (
+          <div className="m-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 flex items-start gap-3">
+            <Lock className="w-4 h-4 text-[var(--warning-fg)] mt-0.5 shrink-0" />
+            <div className="space-y-1.5 text-[12.5px]">
+              <div className="font-semibold text-[var(--text-primary)]">
+                GitHub session expired
+              </div>
+              <p className="text-[var(--text-secondary)] leading-relaxed">
+                Your GitHub authentication token is expired or invalid. Sign in again in Settings to
+                load Reports from GitHub Discussions.
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleRefresh()}
+                  className="px-2.5 py-1 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {showForbiddenBanner && (
           <div className="m-4 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 flex items-start gap-3">
             <Lock className="w-4 h-4 text-[var(--warning-fg)] mt-0.5 shrink-0" />
@@ -617,7 +677,7 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
           </div>
         )}
 
-        {!showForbiddenBanner && !allTargetReposDisabled && filteredDiscussions.length === 0 && (
+        {!showForbiddenBanner && !showUnauthorizedBanner && !allTargetReposDisabled && filteredDiscussions.length === 0 && (
           <div className="m-6 max-w-md mx-auto text-center space-y-3 py-10">
             <div className="w-10 h-10 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] flex items-center justify-center mx-auto">
               <BarChart3 className="w-5 h-5 text-[var(--accent-fg)]" />
@@ -811,7 +871,10 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
               <textarea
                 rows={12}
                 value={newBody}
-                onChange={(e) => setNewBody(e.target.value)}
+                onChange={(e) => {
+                  setNewBody(e.target.value);
+                  setBodyTouched(true);
+                }}
                 className="w-full px-3 py-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none focus:border-[var(--accent)] resize-y"
               />
             </div>

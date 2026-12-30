@@ -11,6 +11,7 @@ import type {
   ProjectIterationOption,
 } from '../types/github';
 import { emptyReactions } from '../types/github';
+import { parseReportMarkdown } from './reports/parser';
 import {
   isPrimaryRateLimitMessage,
   isSecondaryRateLimitMessage,
@@ -181,7 +182,7 @@ export async function graphqlRequest<T>(
 
     if (res.status === 403) {
       throw new GitHubGraphqlError(
-        'Grant Projects access on GitHub to sync GitHub Projects v2.',
+        body?.message ?? 'Insufficient GitHub permissions for this GraphQL request.',
         'FORBIDDEN',
         403
       );
@@ -216,13 +217,13 @@ export async function graphqlRequest<T>(
         const rawMsg = body.errors[0]?.message ?? 'GitHub GraphQL request failed.';
         const message =
           code === 'INSUFFICIENT_SCOPES'
-            ? `${rawMsg} — Grant Projects (Read & write) access on GitHub.`
+            ? `${rawMsg} — Grant the required repository/organization permissions on GitHub.`
             : rawMsg;
         throw new GitHubGraphqlError(message, code, code === 'FORBIDDEN' || code === 'INSUFFICIENT_SCOPES' ? 403 : res.status);
       }
       if (code === 'INSUFFICIENT_SCOPES') {
         throw new GitHubGraphqlError(
-          body.errors[0]?.message ?? 'Grant Projects access on GitHub to sync GitHub Projects v2.',
+          body.errors[0]?.message ?? 'Insufficient GitHub permissions for this GraphQL request.',
           'INSUFFICIENT_SCOPES',
           403
         );
@@ -1269,6 +1270,9 @@ export const githubGraphql = {
     categories: GitHubDiscussionCategory[];
     discussions: GitHubDiscussion[];
     forbidden: boolean;
+    unauthorized?: boolean;
+    partialError?: boolean;
+    repoMissing?: boolean;
   }> {
     const repoFullName = `${owner}/${repo}`;
     const first = Math.min(100, Math.max(10, options.first ?? 50));
@@ -1361,10 +1365,12 @@ export const githubGraphql = {
       if (!repoNode) {
         return {
           repositoryId: null,
-          hasDiscussionsEnabled: false,
+          hasDiscussionsEnabled: true,
           categories: [],
           discussions: [],
           forbidden: sawForbidden,
+          partialError: true,
+          repoMissing: true,
         };
       }
       if (repoNode.hasDiscussionsEnabled === false) {
@@ -1416,11 +1422,22 @@ export const githubGraphql = {
         categories,
         discussions,
         forbidden: false,
+        partialError: sawForbidden,
       };
     } catch (err) {
+      if (err instanceof GitHubGraphqlError && err.code === 'UNAUTHORIZED') {
+        return {
+          repositoryId: null,
+          hasDiscussionsEnabled: true,
+          categories: [],
+          discussions: [],
+          forbidden: false,
+          unauthorized: true,
+        };
+      }
       if (
         err instanceof GitHubGraphqlError &&
-        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES' || err.code === 'UNAUTHORIZED')
+        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES')
       ) {
         return {
           repositoryId: null,
@@ -1445,6 +1462,7 @@ export const githubGraphql = {
     discussion: GitHubDiscussion | null;
     comments: GitHubDiscussionComment[];
     forbidden: boolean;
+    unauthorized?: boolean;
   }> {
     const repoFullName = `${owner}/${repo}`;
     const query = `
@@ -1581,9 +1599,12 @@ export const githubGraphql = {
 
       return { discussion, comments, forbidden: false };
     } catch (err) {
+      if (err instanceof GitHubGraphqlError && err.code === 'UNAUTHORIZED') {
+        return { discussion: null, comments: [], forbidden: false, unauthorized: true };
+      }
       if (
         err instanceof GitHubGraphqlError &&
-        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES' || err.code === 'UNAUTHORIZED')
+        (err.code === 'FORBIDDEN' || err.code === 'INSUFFICIENT_SCOPES')
       ) {
         return { discussion: null, comments: [], forbidden: true };
       }
@@ -1755,12 +1776,10 @@ interface RawDiscussionCommentNode {
   };
 }
 
-/** Detect whether a Discussion body contains Cubic Report declarative blocks or frontmatter sources */
+/** Single authoritative detector delegating to the Cubic Report parser */
 export function detectCubicReportBody(body: string): boolean {
   if (!body) return false;
-  if (/^---\r?\n[\s\S]*?\bsources\s*:/m.test(body)) return true;
-  if (/```(?:sql\s+[a-zA-Z_][a-zA-Z0-9_]*|kpi|chart|table)\b/i.test(body)) return true;
-  return false;
+  return parseReportMarkdown(body).isCubicReport;
 }
 
 function mapDiscussionNode(

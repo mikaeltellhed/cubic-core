@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDownRight, ArrowUpRight, Code2, Minus } from 'lucide-react';
-import type { ReportKpiItem, ReportKpiVariant } from '../../services/reports/parser';
+import type { ReportKpiItem, ReportKpiVariant, ReportValueFormat } from '../../services/reports/parser';
 import { formatReportValue, type SqlQueryResult } from '../../services/reports/sqlEngine';
 
 interface ReportKpiGridProps {
@@ -9,6 +9,14 @@ interface ReportKpiGridProps {
   variant?: ReportKpiVariant;
   queryResults: Record<string, SqlQueryResult>;
   sqlByName?: Record<string, string>;
+}
+
+function isSignedFormat(fmt?: ReportValueFormat): boolean {
+  return (
+    fmt === 'signed_percent' ||
+    fmt === 'signed_percent_points' ||
+    fmt === 'signed_number'
+  );
 }
 
 export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
@@ -48,7 +56,7 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                 <span>
                   {res.error
                     ? 'error'
-                    : `${res.rows.length.toLocaleString()} ${res.rows.length === 1 ? 'row' : 'rows'} · ${res.durationMs}ms`}
+                    : `${res.rows.length.toLocaleString()} ${res.rows.length === 1 ? 'row' : 'rows'}${res.truncated ? '+' : ''} · ${res.durationMs}ms`}
                 </span>
               )}
             </div>
@@ -93,7 +101,7 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
               className={`p-1.5 rounded-md transition-opacity cursor-pointer shrink-0 ${
                 showSql
                   ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'opacity-45 group-hover:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  : 'opacity-45 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
@@ -124,19 +132,26 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
           const isNegative = hasDelta && deltaNum < 0;
           const isGood = item.invertDelta ? isNegative : isPositive;
           const isBad = item.invertDelta ? isPositive : isNegative;
+          const deltaFmt = item.deltaFormat ?? item.format;
 
           const sparkRows = item.sparklineQuery ? queryResults[item.sparklineQuery]?.rows : undefined;
           const sparkPoints =
             sparkRows && item.sparklineY
-              ? sparkRows
-                  .map((r, i) => ({
-                    value: Number(r[item.sparklineY!]),
-                    label:
-                      item.sparklineX && r[item.sparklineX] != null
-                        ? String(r[item.sparklineX])
-                        : `#${i + 1}`,
-                  }))
-                  .filter((p) => Number.isFinite(p.value))
+              ? sparkRows.flatMap((r, i) => {
+                  const raw = r[item.sparklineY!];
+                  if (raw === null || raw === undefined || raw === '') return [];
+                  const n = Number(raw);
+                  if (!Number.isFinite(n)) return [];
+                  return [
+                    {
+                      value: n,
+                      label:
+                        item.sparklineX && r[item.sparklineX] != null
+                          ? String(r[item.sparklineX])
+                          : `#${i + 1}`,
+                    },
+                  ];
+                })
               : [];
 
           const isLastCard = idx === items.length - 1;
@@ -152,7 +167,11 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                 </span>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {sparkPoints.length >= 2 && (
-                    <MiniSparkline points={sparkPoints} format={item.format} />
+                    <MiniSparkline
+                      points={sparkPoints}
+                      format={item.format}
+                      precision={item.precision}
+                    />
                   )}
                   {isLastCard && uniqueQueries.length > 0 && (
                     <button
@@ -163,7 +182,7 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                       className={`p-1 -mr-1 -mt-1 rounded transition-opacity cursor-pointer ${
                         showSql
                           ? 'opacity-100 bg-[var(--bg-active)] text-[var(--text-primary)]'
-                          : 'opacity-0 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          : 'opacity-45 group-hover:opacity-100 focus:opacity-100 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       <Code2 className="w-3.5 h-3.5" />
@@ -203,8 +222,8 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
                       ) : (
                         <Minus className="w-3 h-3" />
                       )}
-                      {isPositive ? '+' : ''}
-                      {formatReportValue(deltaNum, item.deltaFormat ?? item.format)}
+                      {isPositive && !isSignedFormat(deltaFmt) ? '+' : ''}
+                      {formatReportValue(deltaNum, deltaFmt, item.precision)}
                       {item.deltaLabel ? (
                         <span className="ml-1 text-[var(--text-muted)] font-normal">
                           {item.deltaLabel}
@@ -226,10 +245,28 @@ export const ReportKpiGrid: React.FC<ReportKpiGridProps> = ({
 const MiniSparkline: React.FC<{
   points: { value: number; label: string }[];
   format?: ReportKpiItem['format'];
-}> = ({ points, format }) => {
+  precision?: number;
+}> = ({ points, format, precision }) => {
   const svgRef = useRef<SVGSVGElement>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number } | null>(null);
+  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number; below: boolean } | null>(
+    null
+  );
+
+  // Dismiss floating tooltip on scroll or viewport resize so it never detaches from the sparkline
+  useEffect(() => {
+    if (hoverIdx === null) return;
+    const dismiss = () => {
+      setHoverIdx(null);
+      setTooltipPos(null);
+    };
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [hoverIdx]);
 
   const width = 64;
   const height = 22;
@@ -237,10 +274,13 @@ const MiniSparkline: React.FC<{
   const values = points.map((p) => p.value);
   const min = Math.min(...values);
   const max = Math.max(...values);
-  const span = max - min || 1;
+  const rawSpan = max - min;
   const coords = points.map((p, i) => ({
     x: pad + (i / Math.max(1, points.length - 1)) * (width - pad * 2),
-    y: height - pad - ((p.value - min) / span) * (height - pad * 2),
+    y:
+      rawSpan === 0
+        ? height / 2
+        : height - pad - ((p.value - min) / rawSpan) * (height - pad * 2),
   }));
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -252,9 +292,14 @@ const MiniSparkline: React.FC<{
     const idx = Math.round(((clampedX - pad) / (width - pad * 2)) * (points.length - 1));
     const safeIdx = Math.max(0, Math.min(points.length - 1, idx));
     setHoverIdx(safeIdx);
+    const rawLeft = rect.left + (coords[safeIdx].x / width) * rect.width;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const clampedLeft = Math.max(72, Math.min(vw - 72, rawLeft));
+    const below = rect.top < 44;
     setTooltipPos({
-      left: rect.left + (coords[safeIdx].x / width) * rect.width,
-      top: rect.top - 8,
+      left: clampedLeft,
+      top: below ? rect.bottom + 8 : rect.top - 8,
+      below,
     });
   };
 
@@ -305,13 +350,13 @@ const MiniSparkline: React.FC<{
               position: 'fixed',
               left: tooltipPos.left,
               top: tooltipPos.top,
-              transform: 'translate(-50%, -100%)',
+              transform: tooltipPos.below ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
             }}
             className="pointer-events-none z-[120] px-2 py-1 rounded-md border border-[var(--border-popover)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[11px] whitespace-nowrap flex items-center gap-1.5"
           >
             <span className="text-[var(--text-muted)]">{hovered.label}</span>
             <span className="font-semibold tabular-nums text-[var(--text-primary)]">
-              {formatReportValue(hovered.value, format ?? 'number')}
+              {formatReportValue(hovered.value, format ?? 'number', precision)}
             </span>
           </div>,
           document.body

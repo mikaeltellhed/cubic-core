@@ -425,6 +425,20 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
     });
     expect(escaped).toContain('content="Test &quot;quoted&quot; &lt;tag&gt;"');
     expect(escaped).toContain('content="Desc &amp; &lt;more&gt;"');
+
+    // Special replacement tokens ($', $&, $$) must be inserted literally, never expanded
+    const dollarHtml = rewriteOpenGraphHtml(SAMPLE_HTML, {
+      title: "Report $' $& $$",
+      ogTitle: "Report $' $&",
+      ogDescription: "Cost $100 & $'",
+      ogUrl: "https://cubicissues.dev/acme/app/reports/130?q=$'",
+      ogImage: 'https://cubicissues.dev/icon-512.png',
+      ogImageWidth: '512',
+      ogImageHeight: '512',
+      twitterCard: 'summary',
+    });
+    expect(dollarHtml).toContain("<title>Report $' $&amp; $$</title>");
+    expect(dollarHtml).toContain('content="Cost $100 &amp; $\'"');
   });
 
   it('returns non-cached 404 for missing /assets/* files instead of SPA HTML fallback', async () => {

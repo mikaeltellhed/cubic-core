@@ -8,7 +8,7 @@ Cubic Reports turn **GitHub Discussions** into live, browser-executed analytical
 Nightly script / agent  ──pushes JSON/CSV──▶  eval-results repo (GitHub)
                                                       │
                                       Browser fetches via GitHub API
-                                      (cached forever by Git blob SHA)
+                                      (SHA-addressed LRU cache, 50 MB cap)
                                                       ▼
 GitHub Discussion       ──Markdown + SQL──▶  sql.js (SQLite-WASM Worker)
   (Reports category)                                  │
@@ -22,7 +22,7 @@ GitHub Discussion       ──Markdown + SQL──▶  sql.js (SQLite-WASM Worke
 
 1. **Report definitions ("the code")** live in **GitHub Discussions** (for example, in a `Reports` or `Dashboards` category). Discussions stay clean like documents — team comments live in a collapsible right-hand **Comments** sidebar (collapsed by default), and valid `sql` blocks tuck behind a subtle **`</>`** icon on each visualization.
 2. **Report data ("pushed every night")** lives as `.json`, `.jsonl`/`.ndjson`, or `.csv` files (or a directory of per-run files like `runs/2026-12-30.json`) in any GitHub repository (e.g., `your-org/eval-results`).
-3. **Execution happens 100% in your browser:** Cubic loads immutable file blobs directly from `https://api.github.com` (cached permanently in IndexedDB by Git blob SHA), hydrates an in-memory **SQLite (`sql.js`)** database inside a Web Worker, runs your read-only SQL queries, and renders interactive KPI cards, **Observable Plot** SVG charts, and grouped analytical data grids.
+3. **Execution happens 100% in your browser:** Cubic loads immutable file blobs directly from `https://api.github.com` (SHA-addressed in IndexedDB with a 50 MB LRU cap), hydrates an in-memory **SQLite (`sql.js`)** database inside a Web Worker, runs your read-only SQL queries, and renders interactive KPI cards, **Observable Plot** SVG charts, and grouped analytical data grids.
 
 ---
 
@@ -32,7 +32,8 @@ GitHub Discussion       ──Markdown + SQL──▶  sql.js (SQLite-WASM Worke
 - **Private data repositories (least-privilege):** The hosted `cubic-issues` GitHub App intentionally does **not** request repository `Contents` access. When a report references a private data repository (e.g. `your-org/eval-results`), Cubic prompts you inline — or lets you auto-discover repos in **Settings → GitHub → Report Data Source Tokens** — using a **Fine-Grained Personal Access Token** scoped strictly to:
   - Repository access: **Only select repositories → `your-org/eval-results`** *(one token can also cover multiple data repos)*
   - Repository permissions: **`Contents: Read-only`**
-- **Never embed tokens in Discussion Markdown.** Data tokens are stored strictly in your browser's local IndexedDB, sent only to `https://api.github.com`, and wiped automatically when you sign out.
+- **Cross-repository consent:** When a report in `org/app` references a different data repository (such as `org/eval-results`), Cubic asks you once to approve `(org/app → org/eval-results)` before fetching any files, preventing untrusted Discussions from silently probing other repositories you have access to.
+- **Never embed tokens in Discussion Markdown.** Data tokens and cross-repo approvals are stored strictly in your browser's local IndexedDB, sent only to `https://api.github.com`, and wiped automatically when you sign out.
 
 ---
 
@@ -68,7 +69,7 @@ sources:
 - **Single `.json` file:** Array of objects (`[{...}, {...}]`), single object (`{...}`), or nested object using `pathKey: "data.rows"`.
 - **Single `.jsonl` / `.ndjson` file:** One JSON object per line.
 - **Single `.csv` file:** Standard RFC-4180 CSV with headers; numeric and boolean cells are automatically typed.
-- **Directory of files (`path: runs/`):** Cubic lists the directory, sorts descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files, adds a `_source_file` column to each row, and caches every immutable Git blob SHA permanently in IndexedDB.
+- **Directory of files (`path: runs/`):** Cubic lists the directory, sorts descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files, adds a `_source_file` column to each row, and caches immutable Git blobs by SHA in IndexedDB (bounded to 50 MB LRU).
 - **Nested JSON columns:** Nested objects/arrays inside a row are stored as JSON text so you can query them with SQLite's built-in JSON1 functions (`json_extract(metrics, '$.p95_ms')`, `json_each(...)`).
 
 ---
@@ -100,7 +101,7 @@ Even without a `sources:` block, every Cubic Report automatically includes two l
 
 ### 3. Named SQL Blocks (` ```sql <name> `)
 
-Define named, read-only SQLite queries (`SELECT`, `WITH`, `EXPLAIN`, `PRAGMA`). Write statements (`INSERT`, `UPDATE`, `DELETE`, `DROP`) are blocked.
+Define named, single-statement, read-only SQLite queries (`SELECT`, `WITH`, `EXPLAIN`). The worker enforces `PRAGMA query_only = ON`, blocks multi-statements, `PRAGMA`, `ATTACH`, and writes (`INSERT`, `UPDATE`, `DELETE`, `DROP`), caps results at 10,000 rows per query, and enforces a 10-second execution watchdog.
 
 Valid `sql` blocks are hidden from the document flow so reports read cleanly. Every KPI strip, chart, and table has a subtle **`</>`** icon in its top-right corner so readers can expand and inspect the exact SQL query, row count, and runtime on demand:
 
@@ -136,7 +137,7 @@ Display one or more metrics reading row 0 of a named query. Choose between:
 - query: latest
   value: pass_rate
   label: Pass Rate
-  format: percent          # number | integer | percent | signed_percent | signed_number | currency | duration_s | bytes
+  format: percent          # number | integer | percent | percent_points | signed_percent | signed_percent_points | signed_number | currency | duration_s | bytes
   delta: pass_delta        # optional delta column name
   deltaFormat: percent     # optional (defaults to format)
   deltaLabel: vs prev      # optional suffix
@@ -176,7 +177,7 @@ items:
 ```
 ````
 
-> **Percent formatting note:** Ratios in `[-1.5, 1.5]` (e.g. `0.942`, `0.076`, `-0.005`) automatically scale to percentages (`94.2%`, `+7.6%`, `−0.5%`); numbers already in 0–100 (e.g. `94.2`) format directly as `94.2%`.
+> **Percent formatting note:** `percent` and `signed_percent` always treat values as **ratios** (`0.942` → `94.2%`, `2.0` → `200%`, `0.076` → `+7.6%`, `-0.005` → `−0.5%`). If your SQL already returns values on a **0–100 scale** (e.g. `94.2` or `0.8`), use `percent_points` or `signed_percent_points` (`94.2` → `94.2%`, `0.8` → `+0.8%`).
 
 ---
 
@@ -193,7 +194,7 @@ Renders responsive, light/dark-themed **Observable Plot** SVG charts with intera
 | `color` | string | Optional single-series hex accent color |
 | `title`, `subtitle` | string | Card heading and caption |
 | `xLabel`, `yLabel` | string | Axis labels |
-| `yFormat` | string | `number` \| `integer` \| `percent` \| `currency` \| `duration_s` \| `bytes` |
+| `yFormat` | string | `number` \| `integer` \| `percent` \| `percent_points` \| `currency` \| `duration_s` \| `bytes` |
 | `yDomain` | `[min, max]` | Explicit Y-axis bounds (e.g. `[0, 1]` for pass rates) |
 | `height` | number | Pixel height (`140`–`720`, default `260`) |
 | `grid` | boolean | Show horizontal/vertical grid lines (default `true`) |
@@ -272,12 +273,12 @@ Renders either a standard sortable, searchable, paginated table (with automatic 
 |---|---|---|
 | `key`, `label` | string | Column key and header label |
 | `type` | string | `text` \| `sparkline` \| `badge` |
-| `format`, `precision` | string / number | `number`, `integer`, `percent`, `signed_percent`, `signed_number`, `currency`, `duration_s`, `bytes` |
+| `format`, `precision` | string / number | `number`, `integer`, `percent`, `percent_points`, `signed_percent`, `signed_percent_points`, `signed_number`, `currency`, `duration_s`, `bytes` |
 | `align` | string | `left` \| `right` \| `center` (numeric columns auto-right-align) |
 | `bold` | boolean | Emphasize primary cell text |
 | `tagColumn` | string | Column whose value renders as a subtle pill next to the primary text (e.g. `Sample`) |
 | `subtextColumn` | string | Column rendered as a muted second line under the primary value (e.g. `kg CO₂ eq per kg`) |
-| `linkColumn` | string | Column containing an `https://` URL — makes the primary text clickable in a new tab |
+| `linkColumn` | string | Column containing an `https://` URL — `github.com` links open directly in a new tab; non-GitHub hosts show an external-link icon and ask for confirmation before opening |
 | `toneColumn` | string | Colors a `badge` (`green`, `red`, `amber`, `blue`, `neutral`) or a `sparkline` terminal dot (`Moved`/`fail` → red) |
 | `sparklineLabelsColumn` | string | Optional JSON array of X labels (e.g. `["20 Dec", "21 Dec", ...]`) displayed in the sparkline hover tooltip |
 
