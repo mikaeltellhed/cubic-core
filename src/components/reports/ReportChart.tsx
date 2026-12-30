@@ -56,28 +56,6 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
   const [themeTick, setThemeTick] = useState(0);
   const [showSql, setShowSql] = useState(false);
 
-  // Observe container resize so Observable Plot SVGs stay full-width and razor-sharp
-  useEffect(() => {
-    if (!hostEl) return;
-    const update = () => {
-      const w = Math.floor(hostEl.getBoundingClientRect().width);
-      if (w > 120) setContainerWidth(w);
-    };
-    update();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(update);
-    ro.observe(hostEl);
-    return () => ro.disconnect();
-  }, [hostEl]);
-
-  // Re-render Plot SVG when user toggles Light / Dark theme
-  useEffect(() => {
-    const root = document.documentElement;
-    const mo = new MutationObserver(() => setThemeTick((t) => t + 1));
-    mo.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-    return () => mo.disconnect();
-  }, []);
-
   const preparedRows = useMemo(() => {
     if (!result || result.rows.length === 0) return [];
     const isHorizontal = config.type === 'bar_horizontal';
@@ -93,6 +71,32 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
       return copy;
     });
   }, [result, config.x, config.y, config.type]);
+
+  const canRenderPlot = Boolean(
+    result && !result.error && !renderError && preparedRows.length > 0
+  );
+
+  // Observe container resize so Observable Plot SVGs stay full-width and razor-sharp
+  useEffect(() => {
+    if (!hostEl || !canRenderPlot) return;
+    const update = () => {
+      const w = Math.floor(hostEl.getBoundingClientRect().width);
+      if (w > 120) setContainerWidth(w);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(hostEl);
+    return () => ro.disconnect();
+  }, [hostEl, canRenderPlot]);
+
+  // Re-render Plot SVG when user toggles Light / Dark theme
+  useEffect(() => {
+    const root = document.documentElement;
+    const mo = new MutationObserver(() => setThemeTick((t) => t + 1));
+    mo.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    return () => mo.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!hostEl) return;
@@ -342,9 +346,14 @@ export const ReportChart: React.FC<ReportChartProps> = ({ config, result, sqlTex
         <div className="py-8 text-center text-[12.5px] text-[var(--text-muted)]">
           No rows returned by <code className="font-mono-tabular">{config.query}</code>.
         </div>
-      ) : (
-        <div ref={setHostEl} className="w-full overflow-visible" />
-      )}
+      ) : null}
+
+      {/* Keep the imperative Observable Plot host permanently isolated from React-managed children */}
+      <div
+        key="plot-host"
+        ref={setHostEl}
+        className={canRenderPlot ? 'w-full overflow-visible' : 'hidden'}
+      />
     </div>
   );
 };

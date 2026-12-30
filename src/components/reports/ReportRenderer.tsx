@@ -82,6 +82,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   // Keep callback in a ref so inline arrow callbacks never trigger re-fetch loops
   const onEngineStatusRef = useRef(onEngineStatus);
   onEngineStatusRef.current = onEngineStatus;
+  const lastReportKeyRef = useRef<string>('');
 
   const [needsApproval, setNeedsApproval] = useState<CrossRepoApprovalNeeded[]>([]);
   const [missingAccess, setMissingAccess] = useState<MissingSourceAccess[]>([]);
@@ -105,12 +106,18 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
 
   const runPipeline = useCallback(
     async (signal: AbortSignal) => {
-      // Always reset stale state when report markdown or repo context changes
-      setNeedsApproval([]);
-      setMissingAccess([]);
-      setSourceErrors([]);
-      setSourceWarnings([]);
-      setQueryResults({});
+      const reportKey = `${repoFullName ?? ''}::${markdown}`;
+      const isDifferentReport = lastReportKeyRef.current !== reportKey;
+      lastReportKeyRef.current = reportKey;
+
+      // Clear stale results immediately when switching reports, but preserve visible charts on same-report Re-run
+      if (isDifferentReport || !parsed.isCubicReport) {
+        setNeedsApproval([]);
+        setMissingAccess([]);
+        setSourceErrors([]);
+        setSourceWarnings([]);
+        setQueryResults({});
+      }
       setFatalError(null);
 
       if (!parsed.isCubicReport) {
@@ -198,7 +205,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         });
       }
     },
-    [parsed, repoFullName]
+    [parsed, repoFullName, markdown]
   );
 
   useEffect(() => {
