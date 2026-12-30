@@ -661,6 +661,37 @@ columns:
     expect(check.errors.some((e) => e.message.includes('x "run_date" not found'))).toBe(true);
   });
 
+  it('parses Prettier-formatted multi-line bracketed YAML lists with trailing commas (issue #8)', () => {
+    const md = `---
+title: Multi-line Arrays
+sources:
+  results:
+    repo: a/b
+    path: r.json
+    columns:
+      [
+        day,
+        n,
+      ]
+  inline_wrap:
+    repo: a/b
+    path: i.json
+    columns: [
+      'a, b',
+      c,
+    ]
+---
+
+\`\`\`sql q
+SELECT day, n FROM results
+\`\`\`
+`;
+    const parsed = parseReportMarkdown(md);
+    expect(parsed.warnings).toEqual([]);
+    expect(parsed.sources[0].columns?.map((c) => c.name)).toEqual(['day', 'n']);
+    expect(parsed.sources[1].columns?.map((c) => c.name)).toEqual(['a, b', 'c']);
+  });
+
   it('formats KPI and table values accurately with explicit percent scales and edge-case rounding', () => {
     // Ratio scale (percent / signed_percent)
     expect(formatReportValue(0.942, 'percent')).toBe('94.2%');

@@ -792,11 +792,25 @@ export function parseLooseYaml(input: string): unknown {
     text: string;
   }
   const lines: YLine[] = [];
+  let openBrackets = 0;
+
   for (const raw of rawLines) {
     const stripped = stripInlineComment(raw);
-    if (!stripped.trim()) continue;
+    const trimmed = stripped.trim();
+    if (!trimmed) continue;
+
+    if (openBrackets > 0 && lines.length > 0) {
+      lines[lines.length - 1].text += ` ${trimmed}`;
+      openBrackets = Math.max(0, openBrackets + countBracketDelta(trimmed));
+      continue;
+    }
+
     const indent = stripped.length - stripped.trimStart().length;
-    lines.push({ indent, text: stripped.trim() });
+    lines.push({ indent, text: trimmed });
+    openBrackets = Math.max(0, countBracketDelta(trimmed));
+  }
+  if (openBrackets > 0) {
+    throw new Error('Unclosed "[" in YAML bracketed list.');
   }
   if (lines.length === 0) return {};
 
@@ -805,6 +819,10 @@ export function parseLooseYaml(input: string): unknown {
   const parseNode = (minIndent: number): unknown => {
     if (idx >= lines.length) return null;
     const first = lines[idx];
+    if (first.text.startsWith('[') && first.text.endsWith(']')) {
+      idx += 1;
+      return parseScalar(first.text);
+    }
     if (first.text.startsWith('- ') || first.text === '-') {
       return parseSequence(first.indent);
     }
@@ -990,10 +1008,32 @@ function parseScalar(raw: string): unknown {
   return s;
 }
 
+function countBracketDelta(text: string): number {
+  let delta = 0;
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if ((ch === '"' || ch === "'") && (i === 0 || /[\s:[\],{]/.test(text[i - 1]))) {
+      quote = ch;
+    } else if (ch === '[') {
+      delta += 1;
+    } else if (ch === ']') {
+      delta -= 1;
+    }
+  }
+  return delta;
+}
+
 function splitFlowArrayItems(inner: string): string[] {
   const parts: string[] = [];
   let cur = '';
   let quote: '"' | "'" | null = null;
+  let depth = 0;
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (quote) {
@@ -1008,13 +1048,20 @@ function splitFlowArrayItems(inner: string): string[] {
     if (ch === '"' || ch === "'") {
       quote = ch;
       cur += ch;
-    } else if (ch === ',') {
+    } else if (ch === '[') {
+      depth += 1;
+      cur += ch;
+    } else if (ch === ']') {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+    } else if (ch === ',' && depth === 0) {
       parts.push(cur);
       cur = '';
     } else {
       cur += ch;
     }
   }
-  if (cur.trim().length > 0 || parts.length > 0) parts.push(cur);
+  // Ignore Prettier-style trailing commas (`[a, b,]`) instead of pushing an empty/null item
+  if (cur.trim().length > 0) parts.push(cur);
   return parts;
 }

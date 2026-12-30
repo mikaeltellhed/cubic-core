@@ -91,6 +91,42 @@ function resolveChartColor(raw: string | undefined, styles: CSSStyleDeclaration,
   }
 }
 
+/**
+ * Prevent degenerate zero-span domains (`[1, 1]`) when all numeric values are identical
+ * (e.g. a chart with a single day of data), which otherwise causes D3 to label ticks `1.000000`.
+ */
+function computeNumericDomain(
+  rows: Record<string, unknown>[],
+  field: string,
+  explicitDomain?: [number, number],
+  includeZero = false
+): [number, number] | undefined {
+  if (explicitDomain) {
+    if (explicitDomain[0] !== explicitDomain[1]) return explicitDomain;
+    const v = explicitDomain[0];
+    const pad = Math.max(Math.abs(v) * 0.25, 0.5);
+    return [v - pad, v + pad];
+  }
+  let min = Infinity;
+  let max = -Infinity;
+  for (const r of rows) {
+    const v = r[field];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return undefined;
+  if (min !== max) return undefined;
+  if (includeZero) {
+    if (min === 0) return [0, 1];
+    return min > 0 ? [0, min * 1.25] : [min * 1.25, 0];
+  }
+  if (min === 0) return [0, 1];
+  const pad = Math.max(Math.abs(min) * 0.25, 0.5);
+  return min > 0 ? [Math.max(0, min - pad), min + pad] : [min - pad, Math.min(0, min + pad)];
+}
+
 /** Generate clean whole-number ticks so small integer axes (e.g. 0-2) never repeat `0, 1, 1, 2, 2` */
 function computeIntegerTicks(
   rows: Record<string, unknown>[],
@@ -299,6 +335,15 @@ export const ReportChart: React.FC<ReportChartProps> = ({
 
         const seriesField = config.series;
         const isHorizontal = config.type === 'bar_horizontal';
+        const isVerticalBar = config.type === 'bar' || config.type === 'stacked_bar';
+        const includesZero = isVerticalBar || isHorizontal || config.type === 'area';
+        const numericField = isHorizontal ? config.x : config.y;
+        const effectiveNumericDomain = computeNumericDomain(
+          preparedRows,
+          numericField,
+          config.yDomain,
+          includesZero
+        );
         // Omitting `curve` in Observable Plot renders straight segments between points
         const plotCurve: 'monotone-x' | 'step-after' | undefined =
           config.curve === 'straight'
@@ -315,12 +360,9 @@ export const ReportChart: React.FC<ReportChartProps> = ({
           config.yFormat === 'integer'
             ? computeIntegerTicks(
                 preparedRows,
-                isHorizontal ? config.x : config.y,
-                config.yDomain,
-                config.type === 'bar' ||
-                  config.type === 'stacked_bar' ||
-                  config.type === 'bar_horizontal' ||
-                  config.type === 'area'
+                numericField,
+                effectiveNumericDomain,
+                includesZero
               )
             : undefined;
 
@@ -521,9 +563,10 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             tickSize: 0,
             tickPadding: 8,
             grid: isHorizontal ? config.grid !== false : false,
+            ...(isVerticalBar ? { type: 'band' as const } : {}),
             ...(isHorizontal
               ? {
-                  domain: config.yDomain,
+                  domain: effectiveNumericDomain,
                   ticks: integerTicks,
                   tickFormat: formatValue,
                 }
@@ -534,9 +577,10 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             tickSize: 0,
             tickPadding: 8,
             grid: isHorizontal ? false : config.grid !== false,
+            ...(isHorizontal ? { type: 'band' as const } : {}),
             ...(!isHorizontal
               ? {
-                  domain: config.yDomain,
+                  domain: effectiveNumericDomain,
                   ticks: integerTicks,
                   tickFormat: formatValue,
                 }
