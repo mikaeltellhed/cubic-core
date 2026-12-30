@@ -88,6 +88,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   const [missingAccess, setMissingAccess] = useState<MissingSourceAccess[]>([]);
   const [sourceErrors, setSourceErrors] = useState<SourceLoadError[]>([]);
   const [sourceWarnings, setSourceWarnings] = useState<string[]>([]);
+  const [blockedQueries, setBlockedQueries] = useState<Set<string>>(() => new Set());
   const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>({});
   const [fatalError, setFatalError] = useState<string | null>(null);
   const [localReloadTick, setLocalReloadTick] = useState(0);
@@ -116,6 +117,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         setMissingAccess([]);
         setSourceErrors([]);
         setSourceWarnings([]);
+        setBlockedQueries(new Set());
         setQueryResults({});
       }
       setFatalError(null);
@@ -154,8 +156,27 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
 
         const notices = [...loaded.warnings];
 
-        if (parsed.sqlQueries.length > 0) {
-          const execRes = await executeReportQueries(loaded.tables, parsed.sqlQueries, { signal });
+        // Skip executing SQL queries that depend on sources awaiting user approval or a data token
+        // so the report stays clean instead of showing noisy "no such table" errors.
+        const pendingSourceNames = [
+          ...loaded.needsApproval.map((a) => a.sourceName),
+          ...loaded.missingAccess.map((m) => m.sourceName),
+        ];
+        const nextBlocked = new Set<string>();
+        const runnableQueries = parsed.sqlQueries.filter((q) => {
+          const usesPending = pendingSourceNames.some((src) =>
+            new RegExp(`\\b${src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(q.sql)
+          );
+          if (usesPending) {
+            nextBlocked.add(q.name);
+            return false;
+          }
+          return true;
+        });
+        setBlockedQueries(nextBlocked);
+
+        if (runnableQueries.length > 0) {
+          const execRes = await executeReportQueries(loaded.tables, runnableQueries, { signal });
           if (signal.aborted) return;
           if (execRes.tableErrors) {
             for (const [tbl, msg] of Object.entries(execRes.tableErrors)) {
@@ -176,7 +197,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             loading: false,
             totalDurationMs: execRes.totalDurationMs,
             sourcesCount: loaded.loadedMeta.length,
-            queriesCount: parsed.sqlQueries.length,
+            queriesCount: runnableQueries.length,
             loadedMeta: loaded.loadedMeta,
           });
         } else {
@@ -316,6 +337,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
                       {e.path}
                     </code>
                   ))}
+                  · Visualizations using this data will render once approved.
                 </div>
               </div>
             </div>
@@ -373,6 +395,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
                       {e.path}
                     </code>
                   ))}
+                  · Visualizations using this data will render once approved.
                 </div>
               </div>
             </div>
@@ -442,11 +465,24 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
 
       {/* Render blocks in document order, pairing consecutive width: half charts/tables into 2-column rows */}
       {(() => {
+        const isBlockedBlock = (b: ReportBlock): boolean => {
+          if (blockedQueries.size === 0) return false;
+          if (b.kind === 'sql') return blockedQueries.has(b.name);
+          if (b.kind === 'kpi') {
+            return b.items.length > 0 && b.items.every((item) => blockedQueries.has(item.query));
+          }
+          if (b.kind === 'chart' && b.config) return blockedQueries.has(b.config.query);
+          if (b.kind === 'table' && b.config) return blockedQueries.has(b.config.query);
+          return false;
+        };
+
         const isHalfVisual = (b: ReportBlock) =>
-          (b.kind === 'chart' && b.config?.width === 'half') ||
-          (b.kind === 'table' && b.config?.width === 'half');
+          !isBlockedBlock(b) &&
+          ((b.kind === 'chart' && b.config?.width === 'half') ||
+            (b.kind === 'table' && b.config?.width === 'half'));
 
         const renderBlock = (block: ReportBlock, compactMargin = false): React.ReactNode => {
+          if (isBlockedBlock(block)) return null;
           if (block.kind === 'markdown') {
             return (
               <MarkdownRenderer
@@ -576,6 +612,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         };
 
         for (const block of parsed.blocks) {
+          if (isBlockedBlock(block)) continue;
           if (block.kind === 'sql' && !queryResults[block.name]?.error) {
             continue;
           }
