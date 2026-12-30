@@ -153,16 +153,19 @@ export async function loadReportSources(
       }
     }
 
-    const listingCacheKey = `${LISTING_CACHE_PREFIX}${repoFullName.toLowerCase()}:${spec.ref ?? 'HEAD'}:${spec.path}`;
+    const listingCacheKey = `${LISTING_CACHE_PREFIX}${repoFullName.toLowerCase()}:${spec.ref ?? 'HEAD'}:${spec.path}:fmt=${spec.format ?? 'auto'}:lim=${spec.limit ?? 60}`;
 
     // Offline path: hydrate cleanly from cached listing + cached immutable SHA blobs
     if (isOffline) {
+      const budgetRef = { bytes: totalBytesLoaded };
       const offlineLoaded = await loadSourceFromOfflineCache(
         listingCacheKey,
         spec,
         repoFullName,
-        warnings
+        warnings,
+        budgetRef
       );
+      totalBytesLoaded = budgetRef.bytes;
       if (offlineLoaded) {
         tables[spec.name] = offlineLoaded.rows;
         loadedMeta.push(offlineLoaded.meta);
@@ -201,12 +204,15 @@ export async function loadReportSources(
       }
 
       if (metaRes.kind === 'not_modified') {
+        const budgetRef = { bytes: totalBytesLoaded };
         const fallback = await loadSourceFromOfflineCache(
           listingCacheKey,
           spec,
           repoFullName,
-          warnings
+          warnings,
+          budgetRef
         );
+        totalBytesLoaded = budgetRef.bytes;
         tables[spec.name] = fallback?.rows ?? [];
         if (fallback) loadedMeta.push(fallback.meta);
         continue;
@@ -215,6 +221,7 @@ export async function loadReportSources(
       if (metaRes.kind === 'file') {
         const format = inferFormat(metaRes.name, spec.format);
         let text: string | undefined;
+        let fileBytes = 0;
         let cachedBlobs = 0;
         let fetchedBlobs = 0;
 
@@ -223,24 +230,21 @@ export async function loadReportSources(
 
         if (cached) {
           text = cached.content;
+          fileBytes = cached.sizeBytes;
           cachedBlobs = 1;
-          totalBytesLoaded += cached.sizeBytes;
           void db.reportBlobs.update(blobId, { lastAccessedAt: Date.now() }).catch(() => {});
         } else if (metaRes.contentText !== undefined) {
           // Base64 content came directly in the same Contents response matching metaRes.sha
           text = metaRes.contentText;
+          fileBytes = utf8ByteLength(text);
           fetchedBlobs = 1;
-          const byteLen = utf8ByteLength(text);
-          totalBytesLoaded += byteLen;
-          if (metaRes.sha) {
-            await cacheReportBlob(repoFullName, metaRes.sha, metaRes.path, text, byteLen, epoch);
-          }
         } else if (metaRes.sha) {
           // Large file (>1 MB): fetch strictly by immutable SHA via /git/blobs/{sha}
           const raw = await githubApi.getRepoGitBlob(owner, repo, metaRes.sha, effectiveToken, {
             signal: options.signal,
             skipGlobalBudget: usedDedicatedToken,
           });
+          if (options.signal?.aborted) break;
           if (!raw.ok) {
             if (!raw.isRateLimit && (raw.status === 401 || raw.status === 403 || raw.status === 404)) {
               missingAccess.push({
@@ -262,12 +266,13 @@ export async function loadReportSources(
             continue;
           }
           text = raw.text;
+          fileBytes = raw.byteLength;
           fetchedBlobs = 1;
-          totalBytesLoaded += raw.byteLength;
-          await cacheReportBlob(repoFullName, metaRes.sha, metaRes.path, text, raw.byteLength, epoch);
         }
 
-        if (totalBytesLoaded > MAX_TOTAL_REPORT_BYTES) {
+        if (options.signal?.aborted) break;
+
+        if (totalBytesLoaded + fileBytes > MAX_TOTAL_REPORT_BYTES) {
           errors.push({
             sourceName: spec.name,
             repoFullName,
@@ -277,11 +282,25 @@ export async function loadReportSources(
           break;
         }
 
+        totalBytesLoaded += fileBytes;
+        if (fetchedBlobs > 0 && metaRes.sha && text !== undefined) {
+          await cacheReportBlob(
+            repoFullName,
+            metaRes.sha,
+            metaRes.path,
+            text,
+            fileBytes,
+            epoch,
+            options.signal
+          );
+        }
+
         await saveListingCache(
           listingCacheKey,
           repoFullName,
           { kind: 'file', files: [{ name: metaRes.name, path: metaRes.path, sha: metaRes.sha }], updatedAt: Date.now() },
-          epoch
+          epoch,
+          options.signal
         );
 
         const parsed = parseTextToRowsWithWarnings(text ?? '', format, spec.pathKey, metaRes.name);
@@ -315,26 +334,22 @@ export async function loadReportSources(
         let cachedBlobs = 0;
         let fetchedBlobs = 0;
         let sawAccessFailure: { status: number; message: string } | null = null;
+        let firstDownloadError: string | null = null;
         let skippedFiles = 0;
+        let budgetExceeded = false;
         const loadedFileEntries: { name: string; path: string; sha: string }[] = [];
 
         const concurrency = 6;
         for (let i = 0; i < matchingFiles.length; i += concurrency) {
-          if (options.signal?.aborted) break;
-          if (totalBytesLoaded > MAX_TOTAL_REPORT_BYTES) {
-            warnings.push(`Source "${spec.name}" stopped early after reaching the 40 MB report data budget.`);
-            break;
-          }
+          if (options.signal?.aborted || budgetExceeded) break;
           const batch = matchingFiles.slice(i, i + concurrency);
           const settled = await Promise.allSettled(
             batch.map(async (entry) => {
               const blobId = entry.sha ? `${repoFullName.toLowerCase()}@${entry.sha}` : '';
               const cached = blobId ? await db.reportBlobs.get(blobId) : undefined;
               if (cached) {
-                cachedBlobs += 1;
-                totalBytesLoaded += cached.sizeBytes;
                 void db.reportBlobs.update(blobId, { lastAccessedAt: Date.now() }).catch(() => {});
-                return { entry, text: cached.content };
+                return { entry, text: cached.content, byteLength: cached.sizeBytes, fromCache: true };
               }
               // Fetch strictly by immutable SHA via /git/blobs/{sha} (never races with branch pushes!)
               const raw = entry.sha
@@ -353,27 +368,52 @@ export async function loadReportSources(
                 }
                 throw new Error(`${entry.name}: ${raw.message}`);
               }
-              fetchedBlobs += 1;
-              totalBytesLoaded += raw.byteLength;
-              if (entry.sha) {
-                await cacheReportBlob(repoFullName, entry.sha, entry.path, raw.text, raw.byteLength, epoch);
-              }
-              return { entry, text: raw.text };
+              return { entry, text: raw.text, byteLength: raw.byteLength, fromCache: false };
             })
           );
+
+          if (options.signal?.aborted) break;
 
           for (const outcome of settled) {
             if (outcome.status === 'rejected') {
               skippedFiles += 1;
+              if (!firstDownloadError) {
+                firstDownloadError =
+                  outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+              }
               continue;
             }
-            const { entry, text } = outcome.value;
-            loadedFileEntries.push({ name: entry.name, path: entry.path, sha: entry.sha });
+            const { entry, text, byteLength, fromCache } = outcome.value;
+            if (totalBytesLoaded + byteLength > MAX_TOTAL_REPORT_BYTES) {
+              budgetExceeded = true;
+              warnings.push(
+                `Source "${spec.name}" stopped early after reaching the 40 MB report data budget.`
+              );
+              break;
+            }
+            totalBytesLoaded += byteLength;
+            if (fromCache) {
+              cachedBlobs += 1;
+            } else {
+              fetchedBlobs += 1;
+              if (entry.sha) {
+                await cacheReportBlob(
+                  repoFullName,
+                  entry.sha,
+                  entry.path,
+                  text,
+                  byteLength,
+                  epoch,
+                  options.signal
+                );
+              }
+            }
             try {
               const fmt = inferFormat(entry.name, spec.format);
               const parsed = parseTextToRowsWithWarnings(text, fmt, spec.pathKey, entry.name);
               for (const w of parsed.warnings) warnings.push(`${spec.name}/${entry.name}: ${w}`);
               for (const r of parsed.rows) allRows.push(r);
+              loadedFileEntries.push({ name: entry.name, path: entry.path, sha: entry.sha });
             } catch (parseErr) {
               skippedFiles += 1;
               warnings.push(
@@ -382,6 +422,9 @@ export async function loadReportSources(
             }
           }
         }
+
+        // Never commit partial/empty results or overwrite the offline cache on cancellation
+        if (options.signal?.aborted) break;
 
         if (sawAccessFailure && loadedFileEntries.length === 0) {
           const fail = sawAccessFailure as { status: number; message: string };
@@ -396,18 +439,34 @@ export async function loadReportSources(
           continue;
         }
 
+        if (matchingFiles.length > 0 && loadedFileEntries.length === 0) {
+          errors.push({
+            sourceName: spec.name,
+            repoFullName,
+            path: spec.path,
+            message: firstDownloadError
+              ? `Failed to load files in "${spec.path}" (${firstDownloadError}).`
+              : `All ${matchingFiles.length} matching files in "${spec.path}" failed to load.`,
+          });
+          continue;
+        }
+
         if (skippedFiles > 0) {
           warnings.push(
             `Source "${spec.name}" skipped ${skippedFiles} unreadable or malformed ${skippedFiles === 1 ? 'file' : 'files'}.`
           );
         }
 
-        await saveListingCache(
-          listingCacheKey,
-          repoFullName,
-          { kind: 'dir', files: loadedFileEntries, updatedAt: Date.now() },
-          epoch
-        );
+        // Persist offline listing cache only after a complete, uninterrupted directory load
+        if (!budgetExceeded && skippedFiles === 0) {
+          await saveListingCache(
+            listingCacheKey,
+            repoFullName,
+            { kind: 'dir', files: loadedFileEntries, updatedAt: Date.now() },
+            epoch,
+            options.signal
+          );
+        }
 
         tables[spec.name] = allRows;
         loadedMeta.push({
@@ -451,9 +510,10 @@ async function saveListingCache(
   key: string,
   repoFullName: string,
   meta: CachedListingMeta,
-  epoch: number
+  epoch: number,
+  signal?: AbortSignal
 ): Promise<void> {
-  if (getWorkspaceEpoch() !== epoch) return;
+  if (signal?.aborted || getWorkspaceEpoch() !== epoch) return;
   try {
     await db.httpCache.put({
       key,
@@ -472,7 +532,8 @@ async function loadSourceFromOfflineCache(
   listingCacheKey: string,
   spec: ReportSourceSpec,
   repoFullName: string,
-  warnings: string[]
+  warnings: string[],
+  budgetRef: { bytes: number }
 ): Promise<{ rows: Record<string, unknown>[]; meta: LoadedSourceMeta } | null> {
   const rec = await db.httpCache.get(listingCacheKey);
   if (!rec?.etag) return null;
@@ -484,10 +545,21 @@ async function loadSourceFromOfflineCache(
   }
   const allRows: Record<string, unknown>[] = [];
   let cachedBlobs = 0;
+  let missingBlobs = 0;
   for (const f of meta.files) {
     if (!f.sha) continue;
     const blob = await db.reportBlobs.get(`${repoFullName.toLowerCase()}@${f.sha}`);
-    if (!blob) continue;
+    if (!blob) {
+      missingBlobs += 1;
+      continue;
+    }
+    if (budgetRef.bytes + blob.sizeBytes > MAX_TOTAL_REPORT_BYTES) {
+      warnings.push(
+        `Offline source "${spec.name}" stopped early after reaching the 40 MB report data budget.`
+      );
+      break;
+    }
+    budgetRef.bytes += blob.sizeBytes;
     cachedBlobs += 1;
     const fmt = inferFormat(f.name, spec.format);
     const parsed = parseTextToRowsWithWarnings(blob.content, fmt, spec.pathKey, f.name);
@@ -495,6 +567,11 @@ async function loadSourceFromOfflineCache(
     for (const r of parsed.rows) allRows.push(r);
   }
   if (cachedBlobs === 0 && meta.files.length > 0) return null;
+  if (missingBlobs > 0) {
+    warnings.push(
+      `Offline source "${spec.name}" is missing ${missingBlobs} cached ${missingBlobs === 1 ? 'file' : 'files'} that were evicted locally; reconnect to reload complete data.`
+    );
+  }
   return {
     rows: allRows,
     meta: {
@@ -517,9 +594,10 @@ async function cacheReportBlob(
   path: string,
   content: string,
   sizeBytes: number,
-  epoch: number
+  epoch: number,
+  signal?: AbortSignal
 ): Promise<void> {
-  if (!sha || getWorkspaceEpoch() !== epoch) return;
+  if (!sha || signal?.aborted || getWorkspaceEpoch() !== epoch) return;
   const now = Date.now();
   await db.reportBlobs.put({
     id: `${repoFullName.toLowerCase()}@${sha}`,
@@ -713,13 +791,17 @@ export function parseCsv(text: string, sourceFileName?: string): Record<string, 
   }
 
   if (rows.length < 2) return [];
-  const seenHeaders = new Map<string, number>();
+  const usedHeaders = new Set<string>();
   const headers = rows[0].map((h, idx) => {
     const base = h.value.trim() || `col_${idx + 1}`;
-    const lower = base.toLowerCase();
-    const count = seenHeaders.get(lower) ?? 0;
-    seenHeaders.set(lower, count + 1);
-    return count === 0 ? base : `${base}_${count + 1}`;
+    let candidate = base;
+    let suffix = 2;
+    while (usedHeaders.has(candidate.toLowerCase())) {
+      candidate = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    usedHeaders.add(candidate.toLowerCase());
+    return candidate;
   });
 
   const out: Record<string, unknown>[] = [];

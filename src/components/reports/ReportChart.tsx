@@ -31,8 +31,8 @@ function maybeParseDate(val: unknown): unknown {
   const trimmed = val.trim();
   const dateOnly = trimmed.match(ISO_DATE_ONLY_RE);
   if (dateOnly) {
-    // Parse date-only ISO strings at local noon so negative UTC offsets never shift the day back by 1
-    const d = new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 12, 0, 0);
+    // Parse date-only ISO strings as UTC midnight so Observable Plot's UTC formatter shows `YYYY-MM-DD`
+    const d = new Date(`${trimmed}T00:00:00Z`);
     if (!Number.isNaN(d.getTime())) return d;
   }
   if (ISO_DATETIME_RE.test(trimmed)) {
@@ -182,10 +182,10 @@ export const ReportChart: React.FC<ReportChartProps> = ({
               fillOpacity: seriesField ? 0.2 : 1,
               curve: 'monotone-x',
             }),
-            // Match Plot.areaY's automatic vertical stacking when multiple series are present
+            // Match Plot.areaY's upper stack boundary (y2) when multiple series are present
             Plot.lineY(
               preparedRows,
-              seriesField ? Plot.stackY(lineOptions) : lineOptions
+              seriesField ? Plot.stackY2(lineOptions) : lineOptions
             ),
             Plot.tip(
               preparedRows,

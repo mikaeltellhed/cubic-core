@@ -53,7 +53,7 @@ const BUILTIN_TABLE_SCHEMAS: Record<string, string> = {
 };
 
 const FORBIDDEN_SQL_KEYWORDS =
-  /\b(?:INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE)\b/i;
+  /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT)\b/i;
 
 /**
  * Strip SQL comments (`-- ...`, `/* ... *\/`) and quoted string/identifier literals so we can
@@ -265,11 +265,16 @@ function populateTable(db: Database, tableName: string, rows: Record<string, unk
 }
 
 function disambiguateResultColumns(cols: string[]): string[] {
-  const seen = new Map<string, number>();
+  const used = new Set<string>();
   return cols.map((raw) => {
-    const count = seen.get(raw) ?? 0;
-    seen.set(raw, count + 1);
-    return count === 0 ? raw : `${raw}_${count + 1}`;
+    let candidate = raw;
+    let suffix = 2;
+    while (used.has(candidate.toLowerCase())) {
+      candidate = `${raw}_${suffix}`;
+      suffix += 1;
+    }
+    used.add(candidate.toLowerCase());
+    return candidate;
   });
 }
 

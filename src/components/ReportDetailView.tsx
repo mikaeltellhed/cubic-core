@@ -53,9 +53,25 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     [reportId]
   );
   const repo = useLiveQuery(
-    async () => (discussion ? await db.repos.get(discussion.repoFullName) : undefined),
+    async () => (discussion ? ((await db.repos.get(discussion.repoFullName)) ?? null) : null),
     [discussion?.repoFullName]
   );
+
+  // Auto-refresh built-in table queries (cubic_issues / cubic_pull_requests) when a cold
+  // deep-linked repository finishes its initial background sync into IndexedDB.
+  const repoSyncedBaselineRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (repo === undefined) return;
+    const syncedAt = repo?.lastSyncedAt ?? null;
+    if (repoSyncedBaselineRef.current === undefined) {
+      repoSyncedBaselineRef.current = syncedAt;
+      return;
+    }
+    if (syncedAt && syncedAt !== repoSyncedBaselineRef.current) {
+      repoSyncedBaselineRef.current = syncedAt;
+      setRefreshNonce((n) => n + 1);
+    }
+  }, [repo]);
 
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -75,6 +91,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [editTab, setEditTab] = useState<'write' | 'preview'>('write');
   const [editTitle, setEditTitle] = useState('');
   const [editBody, setEditBody] = useState('');
+  const [editBaseUpdatedAt, setEditBaseUpdatedAt] = useState<string | null>(null);
+  const [editConflict, setEditConflict] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -247,23 +265,31 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     if (!discussion) return;
     setEditTitle(discussion.title);
     setEditBody(discussion.body);
+    setEditBaseUpdatedAt(discussion.updatedAt);
+    setEditConflict(false);
     setEditTab('write');
     setEditError(null);
     setEditing(true);
   };
 
-  const handleSaveEdit = async () => {
+  const handleSaveEdit = async (forceOverwrite = false) => {
     if (!discussion) return;
     setSavingEdit(true);
     setEditError(null);
+    setEditConflict(false);
     try {
       await syncEngine.updateDiscussionLocal(discussion.id, {
         title: editTitle.trim() || discussion.title,
         body: editBody,
+        expectedUpdatedAt: forceOverwrite ? undefined : (editBaseUpdatedAt ?? undefined),
       });
       setEditing(false);
+      setEditBaseUpdatedAt(null);
       setRefreshNonce((n) => n + 1);
     } catch (err) {
+      if ((err as Error & { code?: string })?.code === 'EDIT_CONFLICT') {
+        setEditConflict(true);
+      }
       setEditError(
         err instanceof Error
           ? err.message
@@ -272,6 +298,15 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     } finally {
       setSavingEdit(false);
     }
+  };
+
+  const handleReloadLatestIntoEditor = () => {
+    if (!discussion) return;
+    setEditTitle(discussion.title);
+    setEditBody(discussion.body);
+    setEditBaseUpdatedAt(discussion.updatedAt);
+    setEditConflict(false);
+    setEditError(null);
   };
 
   const handlePostComment = async (e: React.FormEvent) => {
@@ -713,14 +748,35 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                   {editError && (
                     <div className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)] flex items-center justify-between gap-2 flex-wrap">
                       <span>{editError}</span>
-                      <a
-                        href={discussion.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="underline font-medium"
-                      >
-                        Edit on GitHub
-                      </a>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {editConflict && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleReloadLatestIntoEditor}
+                              className="px-2 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[var(--text-primary)] font-medium cursor-pointer"
+                            >
+                              Reload latest
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingEdit}
+                              onClick={() => void handleSaveEdit(true)}
+                              className="px-2 py-0.5 rounded bg-[var(--danger)] text-white font-medium cursor-pointer disabled:opacity-40"
+                            >
+                              Overwrite anyway
+                            </button>
+                          </>
+                        )}
+                        <a
+                          href={discussion.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="underline font-medium"
+                        >
+                          Edit on GitHub
+                        </a>
+                      </div>
                     </div>
                   )}
                 </div>

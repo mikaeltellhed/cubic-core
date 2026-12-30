@@ -1324,6 +1324,7 @@ export const githubGraphql = {
     `;
 
     let sawForbidden = false;
+    let sawPartialError = false;
     try {
       const data = await graphqlRequest<{
         repository?: {
@@ -1349,6 +1350,9 @@ export const githubGraphql = {
       }>(query, { owner, repo, first }, token, GITHUB_GRAPHQL_ENDPOINT, {
         signal: options.signal,
         onPartialErrors: (errs) => {
+          if (errs.length > 0) {
+            sawPartialError = true;
+          }
           if (
             errs.some(
               (e) =>
@@ -1422,7 +1426,7 @@ export const githubGraphql = {
         categories,
         discussions,
         forbidden: false,
-        partialError: sawForbidden,
+        partialError: sawForbidden || sawPartialError,
       };
     } catch (err) {
       if (err instanceof GitHubGraphqlError && err.code === 'UNAUTHORIZED') {

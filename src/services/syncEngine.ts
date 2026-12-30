@@ -4976,7 +4976,7 @@ class SyncEngine {
   /** Optional write helper (works if `Discussions: Read & write` is granted) */
   async updateDiscussionLocal(
     discussionKey: string,
-    patch: { title?: string; body?: string }
+    patch: { title?: string; body?: string; expectedUpdatedAt?: string }
   ): Promise<GitHubDiscussion> {
     const existing = await db.discussions.get(discussionKey);
     if (!existing) throw new Error('Report not found in local cache.');
@@ -4987,6 +4987,34 @@ class SyncEngine {
     const token = await ensureFreshToken(settings.githubToken);
     if (!token) throw new Error('Sign in with GitHub to edit this report.');
     const epoch = getWorkspaceEpoch();
+
+    // Optimistic concurrency check: verify remote report was not modified since editing began
+    if (patch.expectedUpdatedAt) {
+      const [owner, repo] = existing.repoFullName.split('/');
+      if (owner && repo) {
+        const latest = await githubGraphql.fetchDiscussionDetail(
+          owner,
+          repo,
+          existing.number,
+          token
+        );
+        if (latest.discussion && latest.discussion.updatedAt !== patch.expectedUpdatedAt) {
+          if (getWorkspaceEpoch() === epoch) {
+            await db.discussions.put({
+              ...latest.discussion,
+              pinned: existing.pinned,
+              commentsLoadedAt: existing.commentsLoadedAt,
+            });
+          }
+          const conflictErr = new Error(
+            'This report was updated on GitHub since you started editing. Reload the latest version or overwrite anyway.'
+          ) as Error & { code?: string };
+          conflictErr.code = 'EDIT_CONFLICT';
+          throw conflictErr;
+        }
+      }
+    }
+
     const updated = await githubGraphql.updateDiscussion(
       {
         discussionId: existing.nodeId,

@@ -381,14 +381,16 @@ describe('Cubic Reports — security & path validation', () => {
     });
   });
 
-  it('rejects stacked statements, mutating CTEs, PRAGMA, and ATTACH in SQL validator', () => {
+  it('rejects stacked statements, mutating CTEs, PRAGMA, and ATTACH while allowing read-only replace() and release columns', () => {
     expect(validateReadOnlySingleStatement('SELECT 1; DROP TABLE runs;')).toBeTruthy();
     expect(validateReadOnlySingleStatement('WITH x AS (SELECT 1) DELETE FROM runs')).toBeTruthy();
     expect(validateReadOnlySingleStatement('PRAGMA query_only = OFF')).toBeTruthy();
     expect(validateReadOnlySingleStatement("ATTACH DATABASE ':memory:' AS aux")).toBeTruthy();
+    expect(validateReadOnlySingleStatement("REPLACE INTO runs VALUES (1)")).toBeTruthy();
+    expect(validateReadOnlySingleStatement('RELEASE SAVEPOINT sp1')).toBeTruthy();
     expect(
       validateReadOnlySingleStatement(
-        "-- leading comment ; drop\nSELECT 'hello; drop' AS s, /* block ; */ 1 AS n;"
+        "-- leading comment ; drop\nSELECT replace(model, '-', ' ') AS m, release, 'hello; drop' AS s, /* block ; */ 1 AS n FROM runs;"
       )
     ).toBeNull();
   });
@@ -396,9 +398,9 @@ describe('Cubic Reports — security & path validation', () => {
 
 describe('Cubic Reports — data parsers (JSON, JSONL, CSV)', () => {
   it('parses CSV with quoted commas, escaped quotes, BOM, preserved quoted strings, leading zeros, big ints, and duplicate headers', () => {
-    const csv = `\uFEFFrun_date,zip,code,big_id,version,pass_rate,passed,score,score,notes
-2026-12-29,"02134",007,12345678901234567890,"1.10",0.95,true,10,20,"core, ""v2"""
-2026-12-30,"00123",008,42,"2.00",0.88,false,15,25,"timeout, retry"`;
+    const csv = `\uFEFFrun_date,zip,code,big_id,version,pass_rate,passed,score,score,score_2,notes
+2026-12-29,"02134",007,12345678901234567890,"1.10",0.95,true,10,20,30,"core, ""v2"""
+2026-12-30,"00123",008,42,"2.00",0.88,false,15,25,35,"timeout, retry"`;
     const rows = parseCsv(csv, 'evals.csv');
     expect(rows).toEqual([
       {
@@ -411,6 +413,7 @@ describe('Cubic Reports — data parsers (JSON, JSONL, CSV)', () => {
         passed: 1,
         score: 10,
         score_2: 20,
+        score_2_2: 30,
         notes: 'core, "v2"',
         _source_file: 'evals.csv',
       },
@@ -424,6 +427,7 @@ describe('Cubic Reports — data parsers (JSON, JSONL, CSV)', () => {
         passed: 0,
         score: 15,
         score_2: 25,
+        score_2_2: 35,
         notes: 'timeout, retry',
         _source_file: 'evals.csv',
       },
@@ -505,30 +509,43 @@ describe('Cubic Reports — sql.js execution engine', () => {
     expect(results.blocked_pragma.error).toContain('read-only');
   });
 
-  it('handles case-insensitive duplicate columns, duplicate JOIN columns, and maxRowsPerQuery truncation', async () => {
+  it('handles case-insensitive duplicate columns, colliding JOIN columns (id, id, id_2), replace(), and maxRowsPerQuery truncation', async () => {
     const { results } = await executeReportQueries(
       {
         items: [
-          { id: 1, ID: 'dup', val: 10 },
-          { id: 2, ID: 'dup2', val: 20 },
-          { id: 3, ID: 'dup3', val: 30 },
+          { id: 1, id_2: 99, model: 'claude-opus', release: 'v1' },
+          { id: 2, id_2: 100, model: 'gpt-astra', release: 'v2' },
+          { id: 3, id_2: 101, model: 'gemini-pro', release: 'v3' },
         ],
+        dups: [{ code: 'a', CODE: 'b' }],
       },
       [
-        { name: 'joined', sql: 'SELECT a.id, b.id FROM items a JOIN items b ON a.id = b.id ORDER BY a.id' },
+        {
+          name: 'joined',
+          sql: "SELECT a.id, b.id, a.id_2, replace(a.model, '-', ' ') AS label, a.release FROM items a JOIN items b ON a.id = b.id ORDER BY a.id",
+        },
         { name: 'capped', sql: 'SELECT id FROM items ORDER BY id' },
+        { name: 'case_dups', sql: 'SELECT * FROM dups' },
       ],
       { maxRowsPerQuery: 2 }
     );
 
     expect(results.joined.error).toBeUndefined();
-    expect(results.joined.columns).toEqual(['id', 'id_2']);
+    expect(results.joined.columns).toEqual(['id', 'id_2', 'id_2_2', 'label', 'release']);
     expect(results.joined.rows).toHaveLength(2);
     expect(results.joined.truncated).toBe(true);
-    expect(results.joined.rows[0]).toEqual({ id: 1, id_2: 1 });
+    expect(results.joined.rows[0]).toEqual({
+      id: 1,
+      id_2: 1,
+      id_2_2: 99,
+      label: 'claude opus',
+      release: 'v1',
+    });
 
     expect(results.capped.rows).toEqual([{ id: 1 }, { id: 2 }]);
     expect(results.capped.truncated).toBe(true);
+    expect(results.case_dups.columns).toEqual(['code', 'CODE_2']);
+    expect(results.case_dups.rows).toEqual([{ code: 'a', CODE_2: 'b' }]);
   });
 
   it('creates empty built-in cubic_issues and cubic_pull_requests tables with full schemas', async () => {

@@ -280,16 +280,40 @@ export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSe
   });
 }
 
-/** Monotonic epoch incremented on logout / account switch to prevent stale in-flight writes from repopulating wiped tables */
+/** Monotonic cross-tab epoch incremented on logout / account switch to prevent stale in-flight writes from repopulating wiped tables */
+const WORKSPACE_EPOCH_STORAGE_KEY = 'cubic_workspace_epoch';
 let workspaceEpoch = 0;
 
 export function getWorkspaceEpoch(): number {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const stored = Number(localStorage.getItem(WORKSPACE_EPOCH_STORAGE_KEY) || '0');
+      if (Number.isFinite(stored) && stored > workspaceEpoch) {
+        workspaceEpoch = stored;
+      }
+    }
+  } catch {
+    // ignore storage restrictions
+  }
   return workspaceEpoch;
+}
+
+function bumpWorkspaceEpoch(): number {
+  const next = getWorkspaceEpoch() + 1;
+  workspaceEpoch = next;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WORKSPACE_EPOCH_STORAGE_KEY, String(next));
+    }
+  } catch {
+    // ignore
+  }
+  return next;
 }
 
 /** Wipes all cached repository, issue, project, validator, budget, lease, comment, draft, and outbox data (used on logout & account switch). */
 export async function clearAllWorkspaceData(): Promise<void> {
-  workspaceEpoch += 1;
+  bumpWorkspaceEpoch();
   await db.transaction(
     'rw',
     [
@@ -351,5 +375,5 @@ export async function clearAllWorkspaceData(): Promise<void> {
       ]);
     }
   );
-  workspaceEpoch += 1;
+  bumpWorkspaceEpoch();
 }

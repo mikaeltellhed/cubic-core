@@ -107,6 +107,7 @@ async function ghRequest<T>(
     apiVersion?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
+    skipGlobalBudget?: boolean;
   } = {}
 ): Promise<RequestResult<T>> {
   const url = pathOrUrl.startsWith('http') ? pathOrUrl : `${API_BASE}${pathOrUrl}`;
@@ -158,10 +159,12 @@ async function ghRequest<T>(
       if (options.signal) options.signal.removeEventListener('abort', onExternalAbort);
     }
 
-    requestGovernor.observeHeaders('core', res.headers, { isMutation });
+    if (!options.skipGlobalBudget) {
+      requestGovernor.observeHeaders('core', res.headers, { isMutation });
+    }
 
     if (res.status === 304) {
-      requestGovernor.recordSuccess('core');
+      if (!options.skipGlobalBudget) requestGovernor.recordSuccess('core');
       return {
         data: null,
         notModified: true,
@@ -175,7 +178,7 @@ async function ghRequest<T>(
     }
 
     if (res.status === 204) {
-      requestGovernor.recordSuccess('core');
+      if (!options.skipGlobalBudget) requestGovernor.recordSuccess('core');
       return { data: null, notModified: false, status: 204, startedAt };
     }
 
@@ -205,6 +208,11 @@ async function ghRequest<T>(
             isSecondaryRateLimitMessage(message)));
 
       if (isRateLimit) {
+        if (options.skipGlobalBudget) {
+          throw new GitHubApiError(message, res.status, docUrl, {
+            isRateLimit: true,
+          });
+        }
         const hit = requestGovernor.recordRateLimitHit({
           resource: 'core',
           status: res.status,
@@ -220,12 +228,12 @@ async function ghRequest<T>(
       throw new GitHubApiError(message, res.status, docUrl);
     }
 
-    requestGovernor.recordSuccess('core');
+    if (!options.skipGlobalBudget) requestGovernor.recordSuccess('core');
     const data = (await res.json()) as T;
     return { data, notModified: false, status: res.status, etag, lastModified, linkNext, linkLast, startedAt };
   };
 
-  return isMutation ? executeFetch() : requestGovernor.runRead(executeFetch);
+  return isMutation || options.skipGlobalBudget ? executeFetch() : requestGovernor.runRead(executeFetch);
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -2119,6 +2127,7 @@ export const githubApi = {
       const res = await ghRequest<Record<string, unknown> | Record<string, unknown>[]>(url, token, {
         etag: options.etag,
         signal: options.signal,
+        skipGlobalBudget: options.skipGlobalBudget,
       });
       if (res.notModified) {
         return { kind: 'not_modified', etag: res.etag };
