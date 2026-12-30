@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   BookOpen,
   Check,
   ChevronDown,
@@ -39,6 +40,7 @@ export type NavSection =
   | { type: 'my_issues' }
   | { type: 'all_issues'; repo?: string | 'all'; tab?: 'all' | 'active' | 'backlog' | 'closed' }
   | { type: 'pull_requests'; repo?: string | 'all'; tab?: 'open' | 'draft' | 'merged' | 'closed' | 'all' }
+  | { type: 'reports'; repo?: string | 'all' }
   | { type: 'projects'; projectId?: string; owner?: string; repo?: string }
   | { type: 'milestones'; repo?: string | 'all'; milestoneId?: string }
   | { type: 'labels'; repo?: string | 'all' }
@@ -431,6 +433,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 type="button"
                 onClick={() => {
                   onSelectRepo('all');
+                  onNavigate({ type: 'reports', repo: 'all' });
+                }}
+                className={navItemClass(
+                  nav.type === 'reports' && (!nav.repo || nav.repo === 'all')
+                )}
+              >
+                <span className="flex items-center gap-2">
+                  <BarChart3 className="w-[14px] h-[14px] text-[var(--text-muted)]" />
+                  <span>Reports</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectRepo('all');
                   onNavigate({ type: 'projects' });
                 }}
                 className={navItemClass(nav.type === 'projects' && !nav.repo)}
@@ -611,6 +628,21 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                           <span className="flex items-center gap-2">
                             <GitPullRequest className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
                             <span>Pull requests</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectRepo(repo.fullName);
+                            onNavigate({ type: 'reports', repo: repo.fullName });
+                          }}
+                          className={navItemClass(
+                            nav.type === 'reports' && nav.repo === repo.fullName
+                          )}
+                        >
+                          <span className="flex items-center gap-2">
+                            <BarChart3 className="w-[13.5px] h-[13.5px] text-[var(--text-muted)]" />
+                            <span>Reports</span>
                           </span>
                         </button>
                         <button

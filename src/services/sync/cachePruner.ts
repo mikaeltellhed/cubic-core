@@ -11,11 +11,13 @@ export interface CachePruneReport {
   prunedHttpCache: number;
   prunedClosedIssues: number;
   prunedClosedPulls: number;
+  prunedReportBlobs: number;
 }
 
 const DEFAULT_MAX_ISSUE_DETAILS = 150;
 const DEFAULT_MAX_PR_DETAILS = 75;
 const HTTP_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const REPORT_BLOB_MAX_BYTES = 50 * 1024 * 1024; // 50 MB cap for immutable report JSON/CSV blobs
 const CLOSED_ISSUES_SOFT_CAP_PER_REPO = 350;
 const CLOSED_PRS_SOFT_CAP_PER_REPO = 250;
 
@@ -53,6 +55,7 @@ export async function pruneWorkspaceCache(options: {
     prunedHttpCache: 0,
     prunedClosedIssues: 0,
     prunedClosedPulls: 0,
+    prunedReportBlobs: 0,
   };
 
   // Build protected entity set (pending/error mutations, drafts, open item, active project items)
@@ -233,6 +236,24 @@ export async function pruneWorkspaceCache(options: {
         }
       );
       report.prunedClosedPulls = prIdsToDelete.length;
+    }
+  }
+
+  // 5. Bound immutable report data blobs to REPORT_BLOB_MAX_BYTES (LRU by lastAccessedAt)
+  const allBlobs = await db.reportBlobs.toArray();
+  let totalBlobBytes = 0;
+  for (const b of allBlobs) totalBlobBytes += b.sizeBytes || b.content.length;
+  if (totalBlobBytes > REPORT_BLOB_MAX_BYTES) {
+    allBlobs.sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
+    const blobsToDelete: string[] = [];
+    for (const b of allBlobs) {
+      if (totalBlobBytes <= REPORT_BLOB_MAX_BYTES * 0.8) break;
+      blobsToDelete.push(b.id);
+      totalBlobBytes -= b.sizeBytes || b.content.length;
+    }
+    if (blobsToDelete.length > 0) {
+      await db.reportBlobs.bulkDelete(blobsToDelete);
+      report.prunedReportBlobs = blobsToDelete.length;
     }
   }
 

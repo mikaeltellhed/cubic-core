@@ -333,6 +333,36 @@ dialog.cubic-dialog::backdrop {
   border: 1px solid var(--border-default);
   padding: 6px 10px;
   text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.cubic-prose th[align="right"],
+.cubic-prose td[align="right"] {
+  text-align: right;
+}
+
+.cubic-prose th[align="center"],
+.cubic-prose td[align="center"] {
+  text-align: center;
+}
+
+.cubic-prose details {
+  margin: 0.75em 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  padding: 8px 12px;
+}
+
+.cubic-prose details > summary {
+  cursor: pointer;
+  font-weight: 500;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.cubic-prose details[open] > summary {
+  margin-bottom: 8px;
 }
 
 .cubic-prose th {

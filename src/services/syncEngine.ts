@@ -2,6 +2,9 @@ import { db, getSettings, updateSettings } from '../db/database';
 import type {
   GitHubAccountOwner,
   GitHubComment,
+  GitHubDiscussion,
+  GitHubDiscussionCategory,
+  GitHubDiscussionComment,
   GitHubIssue,
   GitHubIssueFieldDef,
   GitHubLabel,
@@ -77,6 +80,8 @@ export interface SyncRuntimeState {
   projectsAccessError: 'insufficient_scopes' | 'unauthenticated' | 'error' | null;
   projectsErrorMessage: string | null;
   pullsAccessError: 'forbidden' | null;
+  discussionsSyncing: boolean;
+  discussionsAccessError: 'forbidden' | null;
   mode: SyncMode;
   livePollingEnabled: boolean;
   isLeader: boolean;
@@ -100,6 +105,8 @@ class SyncEngine {
     projectsAccessError: null,
     projectsErrorMessage: null,
     pullsAccessError: null,
+    discussionsSyncing: false,
+    discussionsAccessError: null,
     mode: 'active',
     livePollingEnabled: true,
     isLeader: false,
@@ -118,6 +125,10 @@ class SyncEngine {
   private projectItemsInFlight = new Set<string>();
   private repoPollInFlight = new Set<string>();
   private metadataPollInFlight = new Set<string>();
+  private discussionCategoriesCache = new Map<
+    string,
+    { repositoryId: string | null; hasDiscussionsEnabled: boolean; categories: GitHubDiscussionCategory[] }
+  >();
   private ownerSchemaSyncedAt = new Map<string, number>();
   private repoLinkedPrsSyncedAt = new Map<string, number>();
   private repoLinkedPrsForbiddenUntil = new Map<string, number>();
@@ -2894,6 +2905,8 @@ class SyncEngine {
         db.pullRequests,
         db.pullReviews,
         db.pullReviewComments,
+        db.discussions,
+        db.discussionComments,
         db.collaborators,
         db.mutations,
         db.readState,
@@ -2911,6 +2924,8 @@ class SyncEngine {
         await db.pullRequests.where('repoFullName').equals(fullName).delete();
         await db.pullReviews.where('repoFullName').equals(fullName).delete();
         await db.pullReviewComments.where('repoFullName').equals(fullName).delete();
+        await db.discussions.where('repoFullName').equals(fullName).delete();
+        await db.discussionComments.where('repoFullName').equals(fullName).delete();
         await db.collaborators.where('repoFullName').equals(fullName).delete();
         await db.mutations.where('repoFullName').equals(fullName).delete();
         await db.readState.where('issueKey').startsWith(`${fullName}#`).delete();
@@ -2920,6 +2935,7 @@ class SyncEngine {
       }
     );
     this.repoHeartbeatCache.delete(fullName);
+    this.discussionCategoriesCache.delete(fullName);
     const settings = await getSettings();
     if (settings.activeRepo === fullName) {
       await updateSettings({ activeRepo: 'all' });
@@ -4630,6 +4646,324 @@ class SyncEngine {
         message: err instanceof Error ? err.message : 'Failed to load pull request from GitHub.',
       };
     }
+  }
+
+  /** Return cached Discussion categories + repo node ID for a repository (populated by syncRepoDiscussions) */
+  getRepoDiscussionMeta(repoFullName: string): {
+    repositoryId: string | null;
+    hasDiscussionsEnabled: boolean;
+    categories: GitHubDiscussionCategory[];
+  } | null {
+    return this.discussionCategoriesCache.get(repoFullName) ?? null;
+  }
+
+  /** Sync GitHub Discussions for a single repository (works with `Discussions: Read-only`) */
+  async syncRepoDiscussions(
+    repoFullName: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<{
+    hasDiscussionsEnabled: boolean;
+    categories: GitHubDiscussionCategory[];
+    forbidden: boolean;
+  }> {
+    const repo = await db.repos.get(repoFullName);
+    if (repo?.isDemo) {
+      return { hasDiscussionsEnabled: true, categories: [], forbidden: false };
+    }
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      const cached = this.discussionCategoriesCache.get(repoFullName);
+      return {
+        hasDiscussionsEnabled: cached?.hasDiscussionsEnabled ?? true,
+        categories: cached?.categories ?? [],
+        forbidden: false,
+      };
+    }
+
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) {
+      return { hasDiscussionsEnabled: true, categories: [], forbidden: false };
+    }
+    const [owner, name] = repoFullName.split('/');
+    if (!owner || !name) {
+      return { hasDiscussionsEnabled: false, categories: [], forbidden: false };
+    }
+
+    const res = await githubGraphql.fetchRepoDiscussions(owner, name, token, {
+      first: 50,
+      signal: options.signal,
+    });
+    if (res.forbidden) {
+      this.emit({ discussionsAccessError: 'forbidden' });
+      return { hasDiscussionsEnabled: true, categories: [], forbidden: true };
+    }
+
+    this.emit({ discussionsAccessError: null });
+    this.discussionCategoriesCache.set(repoFullName, {
+      repositoryId: res.repositoryId,
+      hasDiscussionsEnabled: res.hasDiscussionsEnabled,
+      categories: res.categories,
+    });
+
+    await db.transaction('rw', [db.discussions], async () => {
+      const existing = await db.discussions.where('repoFullName').equals(repoFullName).toArray();
+      const existingMap = new Map(existing.map((d) => [d.id, d]));
+      const nextIds = new Set(res.discussions.map((d) => d.id));
+      const merged = res.discussions.map((d) => {
+        const prev = existingMap.get(d.id);
+        return prev?.commentsLoadedAt ? { ...d, commentsLoadedAt: prev.commentsLoadedAt } : d;
+      });
+      if (merged.length > 0) {
+        await db.discussions.bulkPut(merged);
+      }
+      // Remove deleted discussions from cache when the full list fits inside our 50-item page
+      if (res.discussions.length < 50) {
+        const removedIds = existing.filter((d) => !nextIds.has(d.id)).map((d) => d.id);
+        if (removedIds.length > 0) {
+          await db.discussions.bulkDelete(removedIds);
+        }
+      }
+    });
+
+    return {
+      hasDiscussionsEnabled: res.hasDiscussionsEnabled,
+      categories: res.categories,
+      forbidden: false,
+    };
+  }
+
+  /** Sync GitHub Discussions across one repo or all connected non-demo repos */
+  async syncAllDiscussions(repoFullName: string | 'all' = 'all'): Promise<void> {
+    this.emit({ discussionsSyncing: true });
+    try {
+      if (repoFullName !== 'all') {
+        await this.syncRepoDiscussions(repoFullName);
+        return;
+      }
+      const repos = (await db.repos.toArray()).filter((r) => !r.isDemo);
+      for (const r of repos) {
+        await this.syncRepoDiscussions(r.fullName).catch(() => {});
+      }
+    } finally {
+      this.emit({ discussionsSyncing: false });
+    }
+  }
+
+  /** Fetch full body and comments for a single Discussion */
+  async syncDiscussionDetail(
+    discussionKey: string,
+    options: { signal?: AbortSignal } = {}
+  ): Promise<{ discussion: GitHubDiscussion | null; forbidden: boolean }> {
+    const tildeIdx = discussionKey.lastIndexOf('~');
+    if (tildeIdx <= 0) return { discussion: null, forbidden: false };
+    const repoFullName = discussionKey.slice(0, tildeIdx);
+    const num = Number(discussionKey.slice(tildeIdx + 1));
+    const [owner, name] = repoFullName.split('/');
+    if (!owner || !name || !Number.isFinite(num) || num <= 0) {
+      return { discussion: null, forbidden: false };
+    }
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { discussion: (await db.discussions.get(discussionKey)) ?? null, forbidden: false };
+    }
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) {
+      return { discussion: (await db.discussions.get(discussionKey)) ?? null, forbidden: false };
+    }
+    const res = await githubGraphql.fetchDiscussionDetail(owner, name, num, token, {
+      signal: options.signal,
+    });
+    if (res.forbidden) {
+      this.emit({ discussionsAccessError: 'forbidden' });
+      return { discussion: null, forbidden: true };
+    }
+    if (res.discussion) {
+      const existing = await db.discussions.get(res.discussion.id);
+      const merged: GitHubDiscussion = {
+        ...res.discussion,
+        pinned: existing?.pinned ?? res.discussion.pinned,
+      };
+      await db.transaction('rw', [db.discussions, db.discussionComments], async () => {
+        await db.discussions.put(merged);
+        await db.discussionComments.where('discussionKey').equals(merged.id).delete();
+        if (res.comments.length > 0) {
+          await db.discussionComments.bulkPut(res.comments);
+        }
+      });
+      return { discussion: merged, forbidden: false };
+    }
+    return { discussion: null, forbidden: false };
+  }
+
+  /** Hydrate a Report / Discussion deep link (`/:owner/:repo/reports/:number`) if not yet in IndexedDB */
+  async resolveDeepLinkDiscussion(discussionKey: string): Promise<{
+    status: 'found' | 'auth_required' | 'not_found' | 'error';
+    canonicalId?: string;
+    message?: string;
+  }> {
+    const tildeIdx = discussionKey.lastIndexOf('~');
+    if (tildeIdx <= 0) return { status: 'not_found', message: 'Invalid report link.' };
+    const repoFullName = discussionKey.slice(0, tildeIdx);
+    const num = Number(discussionKey.slice(tildeIdx + 1));
+    const [owner, repo] = repoFullName.split('/');
+    if (!owner || !repo || !Number.isFinite(num) || num <= 0) {
+      return { status: 'not_found', message: 'Invalid report link.' };
+    }
+
+    const lowerRepo = repoFullName.toLowerCase();
+    const matchedRepo = (await db.repos.toArray()).find((r) => r.fullName.toLowerCase() === lowerRepo);
+    if (matchedRepo) {
+      const existing = await db.discussions.get(`${matchedRepo.fullName}~${num}`);
+      if (existing) {
+        void this.syncDiscussionDetail(existing.id);
+        return { status: 'found', canonicalId: existing.id };
+      }
+    }
+
+    const settings = await getSettings();
+    if (settings.offlineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      return { status: 'error', message: 'You are offline and this report is not cached locally yet.' };
+    }
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) {
+      return { status: 'auth_required', message: `Sign in with GitHub to view report ${repoFullName}#${num}.` };
+    }
+
+    try {
+      let canonicalRepo = matchedRepo?.fullName ?? repoFullName;
+      if (!matchedRepo) {
+        const repoRecord = await githubApi.getRepo(owner, repo, token);
+        canonicalRepo = repoRecord.fullName;
+        await db.repos.put(repoRecord);
+      }
+      const res = await this.syncDiscussionDetail(`${canonicalRepo}~${num}`);
+      if (res.forbidden) {
+        return {
+          status: 'error',
+          message: 'Grant Discussions (Read-only) access on GitHub to view reports in Cubic.',
+        };
+      }
+      if (!res.discussion) {
+        return { status: 'not_found', message: `Report ${repoFullName}#${num} was not found.` };
+      }
+      return { status: 'found', canonicalId: res.discussion.id };
+    } catch (err) {
+      return {
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Failed to load report from GitHub.',
+      };
+    }
+  }
+
+  /** Optional write helper (works if `Discussions: Read & write` is granted) */
+  async createDiscussionLocal(input: {
+    repoFullName: string;
+    categoryId: string;
+    title: string;
+    body: string;
+  }): Promise<GitHubDiscussion> {
+    const settings = await getSettings();
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) throw new Error('Sign in with GitHub to create a report.');
+    let meta = this.discussionCategoriesCache.get(input.repoFullName);
+    if (!meta?.repositoryId) {
+      await this.syncRepoDiscussions(input.repoFullName);
+      meta = this.discussionCategoriesCache.get(input.repoFullName);
+    }
+    if (!meta?.repositoryId) {
+      throw new Error('Could not resolve repository ID. Ensure Discussions are enabled on this repo.');
+    }
+    const created = await githubGraphql.createDiscussion(
+      {
+        repositoryId: meta.repositoryId,
+        categoryId: input.categoryId,
+        title: input.title,
+        body: input.body,
+      },
+      input.repoFullName,
+      token
+    );
+    await db.discussions.put(created);
+    return created;
+  }
+
+  /** Optional write helper (works if `Discussions: Read & write` is granted) */
+  async updateDiscussionLocal(
+    discussionKey: string,
+    patch: { title?: string; body?: string }
+  ): Promise<GitHubDiscussion> {
+    const existing = await db.discussions.get(discussionKey);
+    if (!existing) throw new Error('Report not found in local cache.');
+    const settings = await getSettings();
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) throw new Error('Sign in with GitHub to edit this report.');
+    const updated = await githubGraphql.updateDiscussion(
+      {
+        discussionId: existing.nodeId,
+        title: patch.title ?? existing.title,
+        body: patch.body ?? existing.body,
+      },
+      existing.repoFullName,
+      token
+    );
+    const merged: GitHubDiscussion = {
+      ...updated,
+      pinned: existing.pinned,
+      commentsLoadedAt: existing.commentsLoadedAt,
+    };
+    await db.discussions.put(merged);
+    return merged;
+  }
+
+  /** Optional write helper (works if `Discussions: Read & write` is granted) */
+  async addDiscussionCommentLocal(
+    discussionKey: string,
+    body: string,
+    replyToId?: string
+  ): Promise<GitHubDiscussionComment> {
+    const existing = await db.discussions.get(discussionKey);
+    if (!existing) throw new Error('Report not found in local cache.');
+    const settings = await getSettings();
+    const token = await ensureFreshToken(settings.githubToken);
+    if (!token) throw new Error('Sign in with GitHub to post a comment.');
+    const comment = await githubGraphql.addDiscussionComment(
+      {
+        discussionId: existing.nodeId,
+        body,
+        replyToId,
+      },
+      existing.id,
+      existing.repoFullName,
+      token
+    );
+    await db.transaction('rw', [db.discussions, db.discussionComments], async () => {
+      await db.discussionComments.put(comment);
+      await db.discussions.update(existing.id, {
+        commentsCount: existing.commentsCount + 1,
+        updatedAt: comment.createdAt,
+      });
+    });
+    return comment;
+  }
+
+  /** Save a local-only Fine-Grained PAT for reading report data from a specific repo (wiped on logout) */
+  async saveReportDataToken(repoFullName: string, token: string, label?: string): Promise<void> {
+    const key = repoFullName.trim().toLowerCase();
+    const cleanToken = token.trim();
+    if (!key || !key.includes('/') || !cleanToken) {
+      throw new Error('Provide a valid owner/repo and GitHub token.');
+    }
+    await db.reportDataTokens.put({
+      repoFullName: key,
+      token: cleanToken,
+      label: label?.trim() || undefined,
+      addedAt: Date.now(),
+    });
+  }
+
+  /** Remove a saved local-only Fine-Grained PAT for a report data repo */
+  async deleteReportDataToken(repoFullName: string): Promise<void> {
+    await db.reportDataTokens.delete(repoFullName.trim().toLowerCase());
   }
 
   /** Trigger a conditional 0-cost ETag metadata refresh (milestones + labels) for one or all repos */

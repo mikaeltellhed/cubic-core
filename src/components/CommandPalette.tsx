@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   BookOpen,
   Database,
   FolderGit2,
@@ -17,14 +18,20 @@ import {
   Tag,
 } from 'lucide-react';
 import { syncEngine } from '../services/syncEngine';
-import type { AppSettings, GitHubIssue, GitHubProject, GitHubPullRequest } from '../types/github';
+import type {
+  AppSettings,
+  GitHubDiscussion,
+  GitHubIssue,
+  GitHubProject,
+  GitHubPullRequest,
+} from '../types/github';
 import { getIssueNativeState, getIssuePriority, NATIVE_STATE_META } from '../utils/priority';
 import { getProjectAccentColor, PriorityIcon, ProjectCubeIcon, PullRequestIcon, StatusIcon } from './Icons';
 import { ModalDialog } from './ModalDialog';
 
 interface CommandItem {
   id: string;
-  group: 'Actions' | 'Navigation' | 'Projects' | 'Pull requests' | 'Issues';
+  group: 'Actions' | 'Navigation' | 'Reports' | 'Projects' | 'Pull requests' | 'Issues';
   title: string;
   subtitle?: string;
   shortcut?: string;
@@ -38,10 +45,12 @@ interface CommandPaletteProps {
   issues: GitHubIssue[];
   pullRequests?: GitHubPullRequest[];
   projects?: GitHubProject[];
+  discussions?: GitHubDiscussion[];
   settings: AppSettings;
   onOpenIssue: (issueId: string) => void;
   onOpenPullRequest?: (prId: string) => void;
   onOpenProject?: (projectId: string) => void;
+  onOpenReport?: (reportId: string) => void;
   onNewIssue: () => void;
   onNavigate: (
     target:
@@ -49,6 +58,7 @@ interface CommandPaletteProps {
       | 'my_issues'
       | 'all_issues'
       | 'pull_requests'
+      | 'reports'
       | 'projects'
       | 'milestones'
       | 'labels'
@@ -67,10 +77,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   issues,
   pullRequests = [],
   projects = [],
+  discussions = [],
   settings,
   onOpenIssue,
   onOpenPullRequest,
   onOpenProject,
+  onOpenReport,
   onNewIssue,
   onNavigate,
   onOpenConnectRepo,
@@ -210,6 +222,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: 'nav-reports',
+        group: 'Navigation',
+        title: 'Go to Reports',
+        shortcut: 'G D',
+        icon: <BarChart3 className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          onClose();
+          onNavigate('reports');
+        },
+      },
+      {
         id: 'nav-projects',
         group: 'Navigation',
         title: 'Go to Projects',
@@ -320,6 +343,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       }));
 
+    const matchedReports: CommandItem[] = discussions
+      .filter((d) => {
+        if (!q) return false;
+        return (
+          d.title.toLowerCase().includes(q) ||
+          d.categoryName.toLowerCase().includes(q) ||
+          d.repoFullName.toLowerCase().includes(q) ||
+          `#${d.number}`.includes(q)
+        );
+      })
+      .slice(0, 6)
+      .map((d) => ({
+        id: `report-${d.id}`,
+        group: 'Reports',
+        title: d.title,
+        subtitle: `${d.repoFullName.split('/')[1]} #${d.number}`,
+        icon: <BarChart3 className="w-3.5 h-3.5 text-[var(--accent-fg)]" />,
+        onSelect: () => {
+          onClose();
+          onOpenReport?.(d.id);
+        },
+      }));
+
     const matchedPrs: CommandItem[] = pullRequests
       .filter((pr) => {
         if (!q) return false;
@@ -405,6 +451,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return q
       ? [
+          ...matchedReports,
           ...matchedProjects,
           ...matchedPrs,
           ...matchedIssues,
@@ -413,7 +460,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           ...filterList(navItems),
         ]
       : [...actions, ...navItems, ...matchedIssues];
-  }, [query, issues, pullRequests, projects, settings.theme, settings.activeRepo, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue, onOpenPullRequest, onOpenProject]);
+  }, [query, issues, pullRequests, projects, discussions, settings.theme, settings.activeRepo, onClose, onNewIssue, onSyncNow, onOpenConnectRepo, onToggleTheme, onOpenShortcuts, onNavigate, onOpenIssue, onOpenPullRequest, onOpenProject, onOpenReport]);
 
   useEffect(() => {
     setActiveIndex(0);

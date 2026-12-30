@@ -1,0 +1,669 @@
+export type ReportSourceFormat = 'json' | 'jsonl' | 'ndjson' | 'csv';
+
+export interface ReportSourceSpec {
+  /** SQLite table name (must be a valid SQL identifier) */
+  name: string;
+  /** GitHub repository `owner/repo` (defaults to the current Discussion's repo if omitted) */
+  repo?: string;
+  /** File or directory path inside the repository (e.g. `runs/latest.json` or `runs/`) */
+  path: string;
+  /** Optional branch, tag, or commit SHA (defaults to repo default branch) */
+  ref?: string;
+  /** File format override (auto-inferred from extension if omitted) */
+  format?: ReportSourceFormat;
+  /** Optional dot-path inside a JSON object pointing to the array of rows (e.g. `results` or `data.cases`) */
+  pathKey?: string;
+  /** Maximum files to load when `path` is a directory (default 60, max 200) */
+  limit?: number;
+}
+
+export type ReportValueFormat =
+  | 'number'
+  | 'integer'
+  | 'percent'
+  | 'currency'
+  | 'duration_s'
+  | 'bytes';
+
+export interface ReportKpiItem {
+  query: string;
+  value: string;
+  label?: string;
+  format?: ReportValueFormat;
+  precision?: number;
+  delta?: string;
+  deltaFormat?: ReportValueFormat;
+  deltaLabel?: string;
+  invertDelta?: boolean;
+  sparklineQuery?: string;
+  sparklineX?: string;
+  sparklineY?: string;
+}
+
+export type ReportChartType =
+  | 'line'
+  | 'area'
+  | 'bar'
+  | 'bar_horizontal'
+  | 'scatter'
+  | 'stacked_bar';
+
+export interface ReportChartConfig {
+  query: string;
+  type: ReportChartType;
+  x: string;
+  y: string;
+  series?: string;
+  color?: string;
+  title?: string;
+  subtitle?: string;
+  xLabel?: string;
+  yLabel?: string;
+  yFormat?: ReportValueFormat;
+  yDomain?: [number, number];
+  height?: number;
+  grid?: boolean;
+}
+
+export interface ReportTableColumnConfig {
+  key: string;
+  label?: string;
+  format?: ReportValueFormat;
+  align?: 'left' | 'right' | 'center';
+}
+
+export interface ReportTableConfig {
+  query: string;
+  title?: string;
+  columns?: (string | ReportTableColumnConfig)[];
+  search?: boolean;
+  pageSize?: number;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+}
+
+export type ReportBlock =
+  | { kind: 'markdown'; id: string; content: string }
+  | { kind: 'sql'; id: string; name: string; sql: string }
+  | { kind: 'kpi'; id: string; items: ReportKpiItem[]; parseError?: string }
+  | { kind: 'chart'; id: string; config: ReportChartConfig | null; parseError?: string }
+  | { kind: 'table'; id: string; config: ReportTableConfig | null; parseError?: string };
+
+export interface ParsedReport {
+  isCubicReport: boolean;
+  title?: string;
+  description?: string;
+  sources: ReportSourceSpec[];
+  blocks: ReportBlock[];
+  sqlQueries: { name: string; sql: string }[];
+  warnings: string[];
+}
+
+const VALID_IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+/**
+ * Parse a Markdown report body (with optional YAML frontmatter and declarative
+ * `sql <name>`, `kpi`, `chart`, `table` fenced code blocks) into a typed AST.
+ */
+export function parseReportMarkdown(rawMarkdown: string, defaultRepo?: string): ParsedReport {
+  const warnings: string[] = [];
+  const sources: ReportSourceSpec[] = [];
+  let title: string | undefined;
+  let description: string | undefined;
+  let body = rawMarkdown ?? '';
+
+  // 1. Extract optional YAML frontmatter at top of document
+  const fmMatch = body.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (fmMatch) {
+    body = body.slice(fmMatch[0].length);
+    try {
+      const fm = parseLooseYaml(fmMatch[1]);
+      if (fm && typeof fm === 'object' && !Array.isArray(fm)) {
+        const obj = fm as Record<string, unknown>;
+        if (typeof obj.title === 'string') title = obj.title;
+        if (typeof obj.description === 'string') description = obj.description;
+        if (obj.sources && typeof obj.sources === 'object' && !Array.isArray(obj.sources)) {
+          for (const [tableName, rawSpec] of Object.entries(obj.sources as Record<string, unknown>)) {
+            if (!VALID_IDENT.test(tableName)) {
+              warnings.push(`Ignored source "${tableName}": table names must be valid SQL identifiers.`);
+              continue;
+            }
+            if (rawSpec && typeof rawSpec === 'object' && !Array.isArray(rawSpec)) {
+              const s = rawSpec as Record<string, unknown>;
+              const path = typeof s.path === 'string' ? s.path.trim() : '';
+              if (!path) {
+                warnings.push(`Source "${tableName}" is missing a "path" field.`);
+                continue;
+              }
+              const repo =
+                typeof s.repo === 'string' && s.repo.trim()
+                  ? s.repo.trim()
+                  : defaultRepo;
+              const rawFmt = typeof s.format === 'string' ? s.format.toLowerCase() : undefined;
+              const format: ReportSourceFormat | undefined =
+                rawFmt === 'json' || rawFmt === 'jsonl' || rawFmt === 'ndjson' || rawFmt === 'csv'
+                  ? rawFmt
+                  : undefined;
+              const limitNum =
+                typeof s.limit === 'number' && Number.isFinite(s.limit)
+                  ? Math.max(1, Math.min(200, Math.floor(s.limit)))
+                  : undefined;
+              sources.push({
+                name: tableName,
+                repo,
+                path,
+                ref: typeof s.ref === 'string' && s.ref.trim() ? s.ref.trim() : undefined,
+                format,
+                pathKey: typeof s.pathKey === 'string' && s.pathKey.trim() ? s.pathKey.trim() : undefined,
+                limit: limitNum,
+              });
+            }
+          }
+        }
+      }
+    } catch (err) {
+      warnings.push(
+        `Could not parse YAML frontmatter: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  // 2. Walk line-by-line to split Markdown prose vs declarative fenced blocks
+  const lines = body.split(/\r?\n/);
+  const blocks: ReportBlock[] = [];
+  const sqlQueries: { name: string; sql: string }[] = [];
+  let mdBuffer: string[] = [];
+  let blockIndex = 0;
+
+  const flushMarkdown = () => {
+    const joined = mdBuffer.join('\n').trim();
+    if (joined) {
+      blocks.push({ kind: 'markdown', id: `md-${blockIndex++}`, content: joined });
+    }
+    mdBuffer = [];
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const fenceMatch = line.match(/^(`{3,}|~{3,})\s*(.*)$/);
+    if (!fenceMatch) {
+      mdBuffer.push(line);
+      i += 1;
+      continue;
+    }
+
+    const fenceToken = fenceMatch[1];
+    const fenceChar = fenceToken[0];
+    const fenceLen = fenceToken.length;
+    const info = fenceMatch[2].trim();
+
+    // Check if this fence is one of Cubic's declarative blocks
+    const sqlMatch = info.match(/^sql\s+([a-zA-Z_][a-zA-Z0-9_]*)$/i);
+    const lowerInfo = info.toLowerCase();
+    const isSpecial =
+      Boolean(sqlMatch) || lowerInfo === 'kpi' || lowerInfo === 'chart' || lowerInfo === 'table';
+
+    // Collect lines until matching closing fence
+    const innerLines: string[] = [];
+    let j = i + 1;
+    let closed = false;
+    while (j < lines.length) {
+      const closeRe = new RegExp(`^${fenceChar === '`' ? '`' : '~'}{${fenceLen},}\\s*$`);
+      if (closeRe.test(lines[j])) {
+        closed = true;
+        break;
+      }
+      innerLines.push(lines[j]);
+      j += 1;
+    }
+
+    if (!isSpecial) {
+      // Regular code fence (e.g. ```ts, ```json, plain ```sql without query name) -> keep as Markdown
+      mdBuffer.push(line);
+      mdBuffer.push(...innerLines);
+      if (closed) mdBuffer.push(lines[j]);
+      i = closed ? j + 1 : j;
+      continue;
+    }
+
+    flushMarkdown();
+    const rawContent = innerLines.join('\n').trim();
+
+    if (sqlMatch) {
+      const queryName = sqlMatch[1];
+      blocks.push({ kind: 'sql', id: `sql-${blockIndex++}`, name: queryName, sql: rawContent });
+      sqlQueries.push({ name: queryName, sql: rawContent });
+    } else if (lowerInfo === 'kpi') {
+      try {
+        const parsed = parseBlockConfig(rawContent);
+        const items = normalizeKpiItems(parsed);
+        blocks.push({ kind: 'kpi', id: `kpi-${blockIndex++}`, items });
+      } catch (err) {
+        blocks.push({
+          kind: 'kpi',
+          id: `kpi-${blockIndex++}`,
+          items: [],
+          parseError: err instanceof Error ? err.message : 'Invalid KPI block configuration.',
+        });
+      }
+    } else if (lowerInfo === 'chart') {
+      try {
+        const parsed = parseBlockConfig(rawContent);
+        const config = normalizeChartConfig(parsed);
+        blocks.push({ kind: 'chart', id: `chart-${blockIndex++}`, config });
+      } catch (err) {
+        blocks.push({
+          kind: 'chart',
+          id: `chart-${blockIndex++}`,
+          config: null,
+          parseError: err instanceof Error ? err.message : 'Invalid chart block configuration.',
+        });
+      }
+    } else if (lowerInfo === 'table') {
+      try {
+        const parsed = parseBlockConfig(rawContent);
+        const config = normalizeTableConfig(parsed);
+        blocks.push({ kind: 'table', id: `table-${blockIndex++}`, config });
+      } catch (err) {
+        blocks.push({
+          kind: 'table',
+          id: `table-${blockIndex++}`,
+          config: null,
+          parseError: err instanceof Error ? err.message : 'Invalid table block configuration.',
+        });
+      }
+    }
+
+    i = closed ? j + 1 : j;
+  }
+
+  flushMarkdown();
+
+  const hasInteractiveBlocks = blocks.some((b) => b.kind !== 'markdown');
+  const isCubicReport = sources.length > 0 || hasInteractiveBlocks;
+
+  return {
+    isCubicReport,
+    title,
+    description,
+    sources,
+    blocks,
+    sqlQueries,
+    warnings,
+  };
+}
+
+function parseBlockConfig(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error('Empty block configuration.');
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return JSON.parse(trimmed);
+  }
+  return parseLooseYaml(trimmed);
+}
+
+function normalizeKpiItems(raw: unknown): ReportKpiItem[] {
+  let list: unknown[];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).items)) {
+    list = (raw as Record<string, unknown>).items as unknown[];
+  } else if (raw && typeof raw === 'object') {
+    list = [raw];
+  } else {
+    throw new Error('KPI block must be an object or a list of KPI items.');
+  }
+
+  const items: ReportKpiItem[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const o = entry as Record<string, unknown>;
+    const query = typeof o.query === 'string' ? o.query.trim() : '';
+    const value = typeof o.value === 'string' ? o.value.trim() : '';
+    if (!query || !value) {
+      throw new Error('Each KPI item requires "query" and "value" column names.');
+    }
+    items.push({
+      query,
+      value,
+      label: typeof o.label === 'string' ? o.label : undefined,
+      format: normalizeValueFormat(o.format),
+      precision: typeof o.precision === 'number' ? o.precision : undefined,
+      delta: typeof o.delta === 'string' ? o.delta.trim() : undefined,
+      deltaFormat: normalizeValueFormat(o.deltaFormat),
+      deltaLabel: typeof o.deltaLabel === 'string' ? o.deltaLabel : undefined,
+      invertDelta: Boolean(o.invertDelta),
+      sparklineQuery: typeof o.sparklineQuery === 'string' ? o.sparklineQuery.trim() : undefined,
+      sparklineX: typeof o.sparklineX === 'string' ? o.sparklineX.trim() : undefined,
+      sparklineY: typeof o.sparklineY === 'string' ? o.sparklineY.trim() : undefined,
+    });
+  }
+  if (items.length === 0) {
+    throw new Error('KPI block contained no valid items.');
+  }
+  return items;
+}
+
+function normalizeChartConfig(raw: unknown): ReportChartConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Chart block must be a YAML or JSON object.');
+  }
+  const o = raw as Record<string, unknown>;
+  const query = typeof o.query === 'string' ? o.query.trim() : '';
+  const x = typeof o.x === 'string' ? o.x.trim() : '';
+  const y = typeof o.y === 'string' ? o.y.trim() : '';
+  if (!query || !x || !y) {
+    throw new Error('Chart block requires "query", "x", and "y" fields.');
+  }
+  const rawType = typeof o.type === 'string' ? o.type.trim().toLowerCase() : 'line';
+  const validTypes: ReportChartType[] = [
+    'line',
+    'area',
+    'bar',
+    'bar_horizontal',
+    'scatter',
+    'stacked_bar',
+  ];
+  const type: ReportChartType = validTypes.includes(rawType as ReportChartType)
+    ? (rawType as ReportChartType)
+    : 'line';
+
+  let yDomain: [number, number] | undefined;
+  if (
+    Array.isArray(o.yDomain) &&
+    o.yDomain.length === 2 &&
+    typeof o.yDomain[0] === 'number' &&
+    typeof o.yDomain[1] === 'number'
+  ) {
+    yDomain = [o.yDomain[0], o.yDomain[1]];
+  }
+
+  return {
+    query,
+    type,
+    x,
+    y,
+    series: typeof o.series === 'string' ? o.series.trim() : undefined,
+    color: typeof o.color === 'string' ? o.color.trim() : undefined,
+    title: typeof o.title === 'string' ? o.title : undefined,
+    subtitle: typeof o.subtitle === 'string' ? o.subtitle : undefined,
+    xLabel: typeof o.xLabel === 'string' ? o.xLabel : undefined,
+    yLabel: typeof o.yLabel === 'string' ? o.yLabel : undefined,
+    yFormat: normalizeValueFormat(o.yFormat),
+    yDomain,
+    height:
+      typeof o.height === 'number' && Number.isFinite(o.height)
+        ? Math.max(140, Math.min(720, Math.round(o.height)))
+        : undefined,
+    grid: o.grid !== false,
+  };
+}
+
+function normalizeTableConfig(raw: unknown): ReportTableConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Table block must be a YAML or JSON object.');
+  }
+  const o = raw as Record<string, unknown>;
+  const query = typeof o.query === 'string' ? o.query.trim() : '';
+  if (!query) {
+    throw new Error('Table block requires a "query" field.');
+  }
+
+  let columns: (string | ReportTableColumnConfig)[] | undefined;
+  if (Array.isArray(o.columns)) {
+    columns = [];
+    for (const c of o.columns) {
+      if (typeof c === 'string') {
+        columns.push(c);
+      } else if (c && typeof c === 'object' && !Array.isArray(c)) {
+        const co = c as Record<string, unknown>;
+        if (typeof co.key === 'string' && co.key.trim()) {
+          columns.push({
+            key: co.key.trim(),
+            label: typeof co.label === 'string' ? co.label : undefined,
+            format: normalizeValueFormat(co.format),
+            align:
+              co.align === 'left' || co.align === 'right' || co.align === 'center'
+                ? co.align
+                : undefined,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    query,
+    title: typeof o.title === 'string' ? o.title : undefined,
+    columns,
+    search: o.search !== false,
+    pageSize:
+      typeof o.pageSize === 'number' && Number.isFinite(o.pageSize)
+        ? Math.max(5, Math.min(200, Math.floor(o.pageSize)))
+        : 20,
+    sortBy: typeof o.sortBy === 'string' ? o.sortBy.trim() : undefined,
+    sortDir: o.sortDir === 'asc' || o.sortDir === 'desc' ? o.sortDir : undefined,
+  };
+}
+
+function normalizeValueFormat(raw: unknown): ReportValueFormat | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const f = raw.trim().toLowerCase();
+  if (
+    f === 'number' ||
+    f === 'integer' ||
+    f === 'percent' ||
+    f === 'currency' ||
+    f === 'duration_s' ||
+    f === 'bytes'
+  ) {
+    return f;
+  }
+  return undefined;
+}
+
+/**
+ * Lightweight, zero-dependency YAML subset parser tailored for Cubic Report frontmatter
+ * and declarative config blocks (`kpi`, `chart`, `table`).
+ * Supports nested maps, sequence items (`- scalar` and `- key: value`), inline arrays `[...]`,
+ * quoted strings, booleans, numbers, nulls, and `#` comments.
+ */
+export function parseLooseYaml(input: string): unknown {
+  const rawLines = input.split(/\r?\n/);
+  interface YLine {
+    indent: number;
+    text: string;
+  }
+  const lines: YLine[] = [];
+  for (const raw of rawLines) {
+    const stripped = stripInlineComment(raw);
+    if (!stripped.trim()) continue;
+    const indent = stripped.length - stripped.trimStart().length;
+    lines.push({ indent, text: stripped.trim() });
+  }
+  if (lines.length === 0) return {};
+
+  let idx = 0;
+
+  const parseNode = (minIndent: number): unknown => {
+    if (idx >= lines.length) return null;
+    const first = lines[idx];
+    if (first.text.startsWith('- ') || first.text === '-') {
+      return parseSequence(first.indent);
+    }
+    return parseMapping(Math.max(minIndent, first.indent));
+  };
+
+  const parseSequence = (seqIndent: number): unknown[] => {
+    const arr: unknown[] = [];
+    while (idx < lines.length) {
+      const cur = lines[idx];
+      if (cur.indent < seqIndent) break;
+      if (cur.indent > seqIndent) break;
+      if (!(cur.text.startsWith('- ') || cur.text === '-')) break;
+
+      const rest = cur.text === '-' ? '' : cur.text.slice(2).trim();
+      idx += 1;
+
+      if (!rest) {
+        if (idx < lines.length && lines[idx].indent > seqIndent) {
+          arr.push(parseNode(lines[idx].indent));
+        } else {
+          arr.push(null);
+        }
+        continue;
+      }
+
+      const kv = splitKeyValue(rest);
+      if (kv) {
+        // Inline object starting on the `- key: val` line
+        const obj: Record<string, unknown> = {};
+        if (kv.value === '') {
+          if (idx < lines.length && lines[idx].indent > seqIndent) {
+            obj[kv.key] = parseNode(lines[idx].indent);
+          } else {
+            obj[kv.key] = null;
+          }
+        } else {
+          obj[kv.key] = parseScalar(kv.value);
+        }
+        // Absorb subsequent indented sibling keys belonging to this list item
+        while (idx < lines.length && lines[idx].indent > seqIndent) {
+          const sub = lines[idx];
+          const subKv = splitKeyValue(sub.text);
+          if (!subKv) break;
+          idx += 1;
+          if (subKv.value === '') {
+            if (idx < lines.length && lines[idx].indent > sub.indent) {
+              obj[subKv.key] = parseNode(lines[idx].indent);
+            } else {
+              obj[subKv.key] = null;
+            }
+          } else {
+            obj[subKv.key] = parseScalar(subKv.value);
+          }
+        }
+        arr.push(obj);
+      } else {
+        arr.push(parseScalar(rest));
+      }
+    }
+    return arr;
+  };
+
+  const parseMapping = (mapIndent: number): Record<string, unknown> => {
+    const obj: Record<string, unknown> = {};
+    while (idx < lines.length) {
+      const cur = lines[idx];
+      if (cur.indent < mapIndent) break;
+      if (cur.indent > mapIndent) break;
+      if (cur.text.startsWith('- ') || cur.text === '-') break;
+      const kv = splitKeyValue(cur.text);
+      if (!kv) {
+        idx += 1;
+        continue;
+      }
+      idx += 1;
+      if (kv.value === '') {
+        if (idx < lines.length && lines[idx].indent > cur.indent) {
+          obj[kv.key] = parseNode(lines[idx].indent);
+        } else {
+          obj[kv.key] = null;
+        }
+      } else {
+        obj[kv.key] = parseScalar(kv.value);
+      }
+    }
+    return obj;
+  };
+
+  return parseNode(lines[0].indent);
+}
+
+function stripInlineComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function splitKeyValue(text: string): { key: string; value: string } | null {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === '\\' && quote === '"') i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ':' && (i === text.length - 1 || /\s/.test(text[i + 1]))) {
+      const rawKey = text.slice(0, i).trim();
+      const key = unquoteString(rawKey);
+      const value = text.slice(i + 1).trim();
+      return { key, value };
+    }
+  }
+  return null;
+}
+
+function unquoteString(s: string): string {
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      return JSON.parse(s) as string;
+    } catch {
+      return s.slice(1, -1);
+    }
+  }
+  if (s.length >= 2 && s.startsWith("'") && s.endsWith("'")) {
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+  return s;
+}
+
+function parseScalar(raw: string): unknown {
+  const s = raw.trim();
+  if (!s || s === 'null' || s === '~') return null;
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    return unquoteString(s);
+  }
+  if (s.startsWith('[') && s.endsWith(']')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      const inner = s.slice(1, -1).trim();
+      if (!inner) return [];
+      return inner.split(',').map((part) => parseScalar(part));
+    }
+  }
+  if (s.startsWith('{') && s.endsWith('}')) {
+    try {
+      return JSON.parse(s);
+    } catch {
+      return s;
+    }
+  }
+  if (/^-?\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n)) return n;
+  }
+  return s;
+}

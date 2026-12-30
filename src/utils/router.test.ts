@@ -212,4 +212,46 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
       })
     ).toBe('/pulls?org=aftermatter');
   });
+
+  it('parses and builds workspace and repo-scoped Reports routes and deep links', () => {
+    expect(parseAppUrl('/reports')).toMatchObject({
+      nav: { type: 'reports', repo: 'all' },
+      openReportId: null,
+    });
+
+    expect(parseAppUrl('/madetrail/madetrail-core/reports')).toMatchObject({
+      nav: { type: 'reports', repo: 'madetrail/madetrail-core' },
+      openReportId: null,
+      repoParam: 'madetrail/madetrail-core',
+    });
+
+    const detail = parseAppUrl('/madetrail/madetrail-core/reports/12');
+    expect(detail).toMatchObject({
+      nav: { type: 'reports', repo: 'madetrail/madetrail-core' },
+      openReportId: 'madetrail/madetrail-core~12',
+      repoParam: 'madetrail/madetrail-core',
+    });
+
+    expect(
+      buildAppUrl({
+        nav: detail.nav,
+        activeTab: 'active',
+        openIssueId: null,
+        openReportId: detail.openReportId,
+        activeOrg: 'all',
+        activeRepo: 'madetrail/madetrail-core',
+      })
+    ).toBe('/madetrail/madetrail-core/reports/12');
+
+    expect(
+      buildAppUrl({
+        nav: { type: 'reports', repo: 'all' },
+        activeTab: 'active',
+        openIssueId: null,
+        openReportId: null,
+        activeOrg: 'madetrail',
+        activeRepo: 'all',
+      })
+    ).toBe('/reports?org=madetrail');
+  });
 });

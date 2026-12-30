@@ -2075,4 +2075,166 @@ export const githubApi = {
     );
     return data ?? [];
   },
+
+  /**
+   * Fetch GitHub repository Contents metadata (single file or directory listing) with ETag support.
+   * Never redirects to untrusted origins; returns `{ kind: 'forbidden' }` on 401/403/404
+   * so Cubic can prompt for a repo-scoped Fine-Grained PAT when needed.
+   */
+  async getRepoContentMeta(
+    owner: string,
+    repo: string,
+    filePath: string,
+    token: string,
+    options: { ref?: string; etag?: string; signal?: AbortSignal } = {}
+  ): Promise<
+    | { kind: 'not_modified'; etag?: string }
+    | { kind: 'forbidden'; status: number; message: string }
+    | {
+        kind: 'file';
+        name: string;
+        path: string;
+        sha: string;
+        size: number;
+        contentText?: string;
+        etag?: string;
+      }
+    | {
+        kind: 'dir';
+        path: string;
+        entries: { name: string; path: string; sha: string; size: number; type: string }[];
+        etag?: string;
+      }
+  > {
+    const cleanPath = filePath.replace(/^\/+|\/+$/g, '');
+    const encodedPath = cleanPath
+      ? cleanPath.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+      : '';
+    const refQuery = options.ref ? `?ref=${encodeURIComponent(options.ref)}` : '';
+    const url = `${API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents${encodedPath ? `/${encodedPath}` : ''}${refQuery}`;
+
+    try {
+      const res = await ghRequest<Record<string, unknown> | Record<string, unknown>[]>(url, token, {
+        etag: options.etag,
+        signal: options.signal,
+      });
+      if (res.notModified) {
+        return { kind: 'not_modified', etag: res.etag };
+      }
+      if (Array.isArray(res.data)) {
+        return {
+          kind: 'dir',
+          path: cleanPath,
+          entries: res.data.map((item) => ({
+            name: String(item.name ?? ''),
+            path: String(item.path ?? ''),
+            sha: String(item.sha ?? ''),
+            size: Number(item.size ?? 0),
+            type: String(item.type ?? 'file'),
+          })),
+          etag: res.etag,
+        };
+      }
+      const obj = res.data ?? {};
+      let contentText: string | undefined;
+      if (obj.encoding === 'base64' && typeof obj.content === 'string') {
+        contentText = decodeBase64Utf8(obj.content);
+      }
+      return {
+        kind: 'file',
+        name: String(obj.name ?? cleanPath.split('/').pop() ?? ''),
+        path: String(obj.path ?? cleanPath),
+        sha: String(obj.sha ?? ''),
+        size: Number(obj.size ?? 0),
+        contentText,
+        etag: res.etag,
+      };
+    } catch (err) {
+      if (err instanceof GitHubApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+        return { kind: 'forbidden', status: err.status, message: err.message };
+      }
+      throw err;
+    }
+  },
+
+  /**
+   * Fetch raw UTF-8 text of a file from GitHub Contents API (`Accept: application/vnd.github.raw+json`).
+   * Supports files up to 100 MB with direct CORS on `api.github.com`.
+   */
+  async getRepoRawBlob(
+    owner: string,
+    repo: string,
+    filePath: string,
+    token: string,
+    options: { ref?: string; signal?: AbortSignal; timeoutMs?: number } = {}
+  ): Promise<{ ok: true; text: string } | { ok: false; status: number; message: string }> {
+    const cleanPath = filePath.replace(/^\/+|\/+$/g, '');
+    const encodedPath = cleanPath.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+    const refQuery = options.ref ? `?ref=${encodeURIComponent(options.ref)}` : '';
+    const url = `${API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodedPath}${refQuery}`;
+    if (!isTrustedGitHubApiUrl(url)) {
+      return { ok: false, status: 400, message: 'Untrusted GitHub URL.' };
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'application/vnd.github.raw+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    return requestGovernor.runRead(async () => {
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      if (options.signal) {
+        if (options.signal.aborted) controller.abort();
+        else options.signal.addEventListener('abort', onAbort, { once: true });
+      }
+      const timeoutHandle = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000);
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          cache: 'no-store',
+          headers,
+          signal: controller.signal,
+        });
+        requestGovernor.observeHeaders('core', res.headers, { isMutation: false });
+        if (!res.ok) {
+          let message = `GitHub API error (${res.status})`;
+          try {
+            const errJson = (await res.json()) as { message?: string };
+            if (errJson.message) message = errJson.message;
+          } catch {
+            // ignore
+          }
+          if (res.status === 429 || (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0')) {
+            requestGovernor.recordRateLimitHit({
+              resource: 'core',
+              status: res.status,
+              headers: res.headers,
+              message,
+            });
+          }
+          return { ok: false as const, status: res.status, message };
+        }
+        requestGovernor.recordSuccess('core');
+        const text = await res.text();
+        return { ok: true as const, text };
+      } finally {
+        clearTimeout(timeoutHandle);
+        if (options.signal) options.signal.removeEventListener('abort', onAbort);
+      }
+    });
+  },
 };
+
+function decodeBase64Utf8(b64: string): string {
+  const cleaned = b64.replace(/\s+/g, '');
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}

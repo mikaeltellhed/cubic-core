@@ -348,6 +348,19 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
       twitterCard: 'summary',
     });
 
+    const report = buildOpenGraphMeta(new URL('https://cubicissues.dev/madetrail/madetrail-core/reports/7'));
+    expect(report).toMatchObject({
+      ogTitle: 'Report #7 · madetrail/madetrail-core',
+      ogDescription: 'Open live report #7 in madetrail/madetrail-core on Cubic.',
+      twitterCard: 'summary',
+    });
+
+    const reports = buildOpenGraphMeta(new URL('https://cubicissues.dev/reports'));
+    expect(reports).toMatchObject({
+      ogTitle: 'Reports',
+      twitterCard: 'summary',
+    });
+
     const proj = buildOpenGraphMeta(new URL('https://cubicissues.dev/projects/madetrail/4'));
     expect(proj).toMatchObject({
       ogTitle: 'Project #4 · madetrail',

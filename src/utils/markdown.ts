@@ -34,9 +34,16 @@ export function renderMarkdownToHtml(
   let taskIdx = 0;
   const renderer = new marked.Renderer();
 
-  // Disable raw HTML passthrough in untrusted issue/comment Markdown to prevent UI spoofing
+  // Allow safe <details>/<summary> collapsibles while escaping all other raw HTML
   renderer.html = function ({ text }) {
-    return escapeHtml(text);
+    const escaped = escapeHtml(text);
+    return escaped
+      .replace(/&lt;details(\s+open)?\s*&gt;/gi, (_, openAttr) =>
+        openAttr ? '<details open>' : '<details>'
+      )
+      .replace(/&lt;\/details\s*&gt;/gi, '</details>')
+      .replace(/&lt;summary\s*&gt;/gi, '<summary>')
+      .replace(/&lt;\/summary\s*&gt;/gi, '</summary>');
   };
 
   renderer.listitem = function (item) {
@@ -83,13 +90,40 @@ export function renderMarkdownToHtml(
     renderer,
   }) as string;
 
-  // Turn standalone #123 issue/PR references (outside tags/code) into clickable links
-  if (repoFullName) {
-    const safeRepo = escapeHtml(repoFullName);
-    return rawHtml.replace(
-      /(^|[\s(])#(\d+)\b/g,
-      `$1<a href="https://github.com/${safeRepo}/issues/$2" target="_blank" rel="noopener noreferrer" class="md-issue-ref" data-issue-ref="$2">#$2</a>`
-    );
+  // Turn standalone #123 issue/PR references into clickable links while strictly skipping
+  // inside HTML tags, <pre>, <code>, and existing <a> elements.
+  return linkifyIssueRefsSafe(rawHtml, repoFullName);
+}
+
+function linkifyIssueRefsSafe(html: string, repoFullName: string | null): string {
+  const safeRepo = repoFullName ? escapeHtml(repoFullName) : null;
+  const parts = html.split(/(<[^>]+>)/g);
+  let skipDepth = 0;
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    if (part.startsWith('<')) {
+      const openMatch = part.match(/^<(code|pre|a)\b/i);
+      if (openMatch && !/\/>$/.test(part)) {
+        skipDepth += 1;
+      } else if (/^<\/(code|pre|a)\s*>/i.test(part)) {
+        skipDepth = Math.max(0, skipDepth - 1);
+      }
+      continue;
+    }
+    if (skipDepth > 0) continue;
+
+    parts[i] = safeRepo
+      ? part.replace(
+          /(^|[\s(])#(\d+)\b/g,
+          `$1<a href="https://github.com/${safeRepo}/issues/$2" target="_blank" rel="noopener noreferrer" class="md-issue-ref" data-issue-ref="$2">#$2</a>`
+        )
+      : part.replace(
+          /(^|[\s(])#(\d+)\b/g,
+          '$1<a href="#issue-$2" class="md-issue-ref" data-issue-ref="$2">#$2</a>'
+        );
   }
-  return rawHtml.replace(/(^|[\s(])#(\d+)\b/g, '$1<a href="#issue-$2" class="md-issue-ref" data-issue-ref="$2">#$2</a>');
+
+  return parts.join('');
 }

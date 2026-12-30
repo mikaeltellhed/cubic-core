@@ -98,6 +98,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [compactReport, setCompactReport] = useState<string | null>(null);
   const [storageUsageMb, setStorageUsageMb] = useState<string | null>(null);
 
+  // Per-repo Fine-Grained PATs for private Report data repositories
+  const reportDataTokens = useLiveQuery(() => db.reportDataTokens.toArray(), []) ?? [];
+  const [dataRepoInput, setDataRepoInput] = useState('');
+  const [dataTokenInput, setDataTokenInput] = useState('');
+  const [dataTokenError, setDataTokenError] = useState<string | null>(null);
+  const [savingDataToken, setSavingDataToken] = useState(false);
+
   useEffect(() => {
     if (tab !== 'sync' || typeof navigator === 'undefined' || !navigator.storage?.estimate) return;
     void navigator.storage
@@ -640,6 +647,115 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                     ))}
                   </div>
+                </div>
+
+                {/* Report Data Source Tokens (per-repo Fine-Grained PATs, local IndexedDB only) */}
+                <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
+                  <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-3 flex-wrap">
+                    <div className="space-y-0.5">
+                      <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                        <KeyRound className="w-3.5 h-3.5 text-[var(--accent-fg)]" />
+                        <span>Report Data Source Tokens ({reportDataTokens.length})</span>
+                      </h3>
+                      <p className="text-[11.5px] text-[var(--text-muted)]">
+                        Optional single-repo Fine-Grained PATs (<strong>Contents: Read-only</strong>) so Cubic Reports can read private JSON/CSV data repos without granting source-code access to Cubic&apos;s main GitHub App.
+                      </p>
+                    </div>
+                    <a
+                      href="https://github.com/settings/personal-access-tokens/new"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11.5px] text-[var(--accent-fg)] hover:underline inline-flex items-center gap-1 shrink-0"
+                    >
+                      <span>Create Fine-Grained PAT</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+
+                  {reportDataTokens.length > 0 && (
+                    <div className="divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)]">
+                      {reportDataTokens.map((t) => (
+                        <div key={t.repoFullName} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[12.5px] font-mono-tabular font-medium text-[var(--text-primary)] truncate">
+                                {t.repoFullName}
+                              </span>
+                              <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)] font-mono-tabular">
+                                ••••••••
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)]">
+                              Added {formatRelativeDate(new Date(t.addedAt).toISOString())} · stored in browser only
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void syncEngine.deleteReportDataToken(t.repoFullName)}
+                            title="Remove data source token"
+                            className="w-[26px] h-[26px] flex items-center justify-center rounded-[5px] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!dataRepoInput.trim() || !dataTokenInput.trim()) return;
+                      setSavingDataToken(true);
+                      setDataTokenError(null);
+                      void syncEngine
+                        .saveReportDataToken(dataRepoInput, dataTokenInput)
+                        .then(() => {
+                          setDataRepoInput('');
+                          setDataTokenInput('');
+                        })
+                        .catch((err) => {
+                          setDataTokenError(
+                            err instanceof Error ? err.message : 'Could not save data source token.'
+                          );
+                        })
+                        .finally(() => setSavingDataToken(false));
+                    }}
+                    className="p-4 space-y-2.5"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={dataRepoInput}
+                        onChange={(e) => setDataRepoInput(e.target.value)}
+                        placeholder="owner/eval-results"
+                        className="h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none"
+                      />
+                      <input
+                        type="password"
+                        autoComplete="off"
+                        value={dataTokenInput}
+                        onChange={(e) => setDataTokenInput(e.target.value)}
+                        placeholder="github_pat_..."
+                        className="h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        Sent only to <code>api.github.com</code> for that repo. Wiped automatically on sign-out.
+                      </span>
+                      <button
+                        type="submit"
+                        disabled={savingDataToken || !dataRepoInput.trim() || !dataTokenInput.trim()}
+                        className="h-[28px] px-3 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium disabled:opacity-45 cursor-pointer"
+                      >
+                        {savingDataToken ? 'Saving…' : 'Save token'}
+                      </button>
+                    </div>
+                    {dataTokenError && (
+                      <div className="text-[11.5px] text-[var(--danger)]">{dataTokenError}</div>
+                    )}
+                  </form>
                 </div>
               </>
             )}

@@ -45,6 +45,7 @@ export default defineConfig({
           { text: 'Getting Started', link: '/getting-started' },
           { text: 'Workflow Statuses & Agents', link: '/workflow-conventions' },
           { text: 'Projects, Milestones & Sub-issues', link: '/organization' },
+          { text: 'Reports & Dashboards', link: '/reports' },
         ],
       },
       {
