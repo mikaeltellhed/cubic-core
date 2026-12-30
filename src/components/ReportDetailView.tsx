@@ -389,7 +389,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
 
       {/* Scrollable Report Canvas */}
       <div className="flex-1 overflow-y-auto">
-        <div className="max-w-4xl mx-auto px-6 py-6 space-y-6">
+        <div className="max-w-5xl mx-auto px-6 py-6 space-y-6">
           {/* Header block */}
           <div className="space-y-2 border-b border-[var(--border-subtle)] pb-4">
             <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)] leading-snug">

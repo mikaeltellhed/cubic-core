@@ -441,7 +441,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         return (
           <td
             key={col.key}
-            className={`px-3.5 py-2.5 align-middle text-[var(--text-primary)] ${
+            className={`px-3 py-2.5 align-middle text-[var(--text-primary)] ${
               isNumeric
                 ? 'text-right tabular-nums'
                 : col.align === 'center'
@@ -568,7 +568,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
                   return (
                     <th
                       key={col.key}
-                      className={`px-3.5 py-2 font-medium text-[var(--text-secondary)] whitespace-nowrap select-none ${
+                      className={`group/th px-3 py-2 font-medium text-[var(--text-secondary)] whitespace-nowrap select-none ${
                         isNumeric ? 'text-right' : col.align === 'center' ? 'text-center' : 'text-left'
                       }`}
                     >
@@ -588,7 +588,7 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
                               <ArrowDown className="w-3 h-3 text-[var(--accent-fg)]" />
                             )
                           ) : (
-                            <ArrowUpDown className="w-3 h-3 opacity-30" />
+                            <ArrowUpDown className="w-3 h-3 opacity-0 group-hover/th:opacity-45 transition-opacity" />
                           )}
                         </button>
                       ) : (
