@@ -1186,6 +1186,7 @@ export function App() {
                 reportId={openReportId}
                 onBack={() => setOpenReportId(null)}
                 onOpenIssue={handleOpenIssue}
+                onOpenGitHubSettings={() => handleNavigate({ type: 'settings', tab: 'github' })}
               />
             ) : openPrId ? (
               <PullRequestDetailView

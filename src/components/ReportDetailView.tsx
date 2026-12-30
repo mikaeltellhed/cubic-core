@@ -28,6 +28,7 @@ interface ReportDetailViewProps {
   reportId: string;
   onBack: () => void;
   onOpenIssue: (issueId: string) => void;
+  onOpenGitHubSettings?: () => void;
 }
 
 const AGENT_SPEC_SNIPPET = `# Cubic Report Format (for coding agents)
@@ -78,6 +79,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   reportId,
   onBack,
   onOpenIssue,
+  onOpenGitHubSettings,
 }) => {
   const discussion = useLiveQuery(() => db.discussions.get(reportId), [reportId]);
   const comments = useLiveQuery(
@@ -109,9 +111,38 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [commentText, setCommentText] = useState('');
   const [postingComment, setPostingComment] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
+  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'forbidden' | 'not_found' | 'error'>('loading');
+  const [loadErrorMsg, setLoadErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    void syncEngine.syncDiscussionDetail(reportId);
+    let cancelled = false;
+    setLoadState('loading');
+    setLoadErrorMsg(null);
+    void syncEngine
+      .resolveDeepLinkDiscussion(reportId)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.status === 'found') {
+          setLoadState('loaded');
+        } else if (res.status === 'auth_required') {
+          setLoadState('forbidden');
+          setLoadErrorMsg(res.message ?? 'Sign in with GitHub to view this report.');
+        } else if (res.status === 'not_found') {
+          setLoadState('not_found');
+          setLoadErrorMsg(res.message ?? 'Report not found.');
+        } else {
+          setLoadState('error');
+          setLoadErrorMsg(res.message ?? 'Could not load report from GitHub.');
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadState('error');
+        setLoadErrorMsg(err instanceof Error ? err.message : 'Could not load report from GitHub.');
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [reportId]);
 
   const handleRefresh = useCallback(async () => {
@@ -216,8 +247,38 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <span className="text-[13px] text-[var(--text-muted)]">Loading report…</span>
+          <span className="text-[13px] text-[var(--text-muted)]">
+            {loadState === 'loading' ? 'Loading report…' : 'Report unavailable'}
+          </span>
         </header>
+        {loadState !== 'loading' && (
+          <div className="p-8 max-w-md mx-auto text-center space-y-3">
+            <h2 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+              {loadState === 'forbidden' ? 'GitHub sign-in or permissions required' : 'Could not load report'}
+            </h2>
+            <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+              {loadErrorMsg || 'Sign in with GitHub and ensure Discussions (Read-only) access is granted.'}
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              {onOpenGitHubSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenGitHubSettings}
+                  className="px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12.5px] font-medium cursor-pointer"
+                >
+                  Open GitHub Settings
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onBack}
+                className="px-3 py-1.5 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12.5px] text-[var(--text-secondary)] cursor-pointer"
+              >
+                Back to Reports
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
