@@ -97,7 +97,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     if (!scroller || !article) return;
 
     const updateActive = () => {
-      const headingEls = Array.from(article.querySelectorAll('h2[id], h3[id]'));
+      // Query rendered prose headings directly (DOMPurify intentionally strips raw id attrs)
+      const headingEls = Array.from(article.querySelectorAll('.cubic-prose h2, .cubic-prose h3'));
       if (headingEls.length === 0) return;
       const scrollerTop = scroller.getBoundingClientRect().top;
       let active = 0;
@@ -117,12 +118,12 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     return () => scroller.removeEventListener('scroll', updateActive);
   }, [showOutline, discussion?.body, refreshNonce]);
 
-  const handleJumpToHeading = (idx: number, id: string) => {
+  const handleJumpToHeading = (idx: number) => {
     setActiveHeadingIdx(idx);
     const article = articleRef.current;
     if (!article) return;
-    const headingEls = Array.from(article.querySelectorAll('h2[id], h3[id]'));
-    const target = headingEls[idx] ?? article.querySelector(`#${CSS.escape(id)}`);
+    const headingEls = Array.from(article.querySelectorAll('.cubic-prose h2, .cubic-prose h3'));
+    const target = headingEls[idx];
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -580,7 +581,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
           <div
             className={
               showOutline
-                ? 'max-w-6xl mx-auto px-7 py-6 flex items-start gap-12'
+                ? 'max-w-6xl mx-auto px-7 py-6 flex items-start gap-8 xl:gap-12'
                 : isDashboardLayout
                   ? 'max-w-6xl mx-auto px-7 py-6'
                   : 'max-w-5xl mx-auto px-7 py-6'
@@ -739,7 +740,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
             {showOutline && (
               <aside
                 aria-label="On this page"
-                className="hidden xl:block w-48 shrink-0 sticky top-6 pt-1 space-y-2.5"
+                className="hidden lg:block w-44 xl:w-48 shrink-0 sticky top-6 pt-1 space-y-2.5"
               >
                 <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-primary)]">
                   <AlignLeft className="w-3.5 h-3.5 text-[var(--text-muted)]" />
@@ -752,7 +753,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                       <button
                         key={`${h.id}-${idx}`}
                         type="button"
-                        onClick={() => handleJumpToHeading(idx, h.id)}
+                        onClick={() => handleJumpToHeading(idx)}
                         className={`block w-full text-left text-[12.5px] leading-snug py-0.5 truncate transition-colors cursor-pointer ${
                           h.level === 3 ? 'pl-3.5' : 'pl-0'
                         } ${
