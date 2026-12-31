@@ -75,15 +75,34 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
   const [showLabelPicker, setShowLabelPicker] = useState(false);
   const labelBtnRef = useRef<HTMLButtonElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
+  const userEditedRef = useRef(false);
+  const draftHydratedRef = useRef(false);
 
+  // Initialize form state, hydrate saved draft, and focus title ONCE per modal open.
+  // Never re-run when background sync updates `repos` or other live-query props while open.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      userEditedRef.current = false;
+      draftHydratedRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    userEditedRef.current = false;
+    draftHydratedRef.current = false;
+
+    let cancelled = false;
     setRepoFullName(defaultRepo || repos[0]?.fullName || '');
     setNativeState(defaultState);
     setMilestoneNumber(defaultMilestoneNumber);
     setProjectId(defaultProjectId);
+
     void db.drafts.get('new-issue').then((draft) => {
-      if (draft) {
+      if (cancelled) return;
+      draftHydratedRef.current = true;
+      if (draft && !userEditedRef.current) {
         setTitle(draft.title ?? '');
         setBody(draft.body ?? '');
         if (draft.labels) setSelectedLabels(draft.labels);
@@ -92,8 +111,25 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
         if (!defaultProjectId && draft.projectId) setProjectId(draft.projectId);
       }
     });
-    setTimeout(() => titleRef.current?.focus(), 20);
-  }, [open, defaultRepo, defaultState, defaultMilestoneNumber, defaultProjectId, repos]);
+
+    const focusTimer = setTimeout(() => {
+      if (!cancelled) titleRef.current?.focus();
+    }, 20);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(focusTimer);
+    };
+    // Intentionally keyed only to `open` so background sync ticks never reset fields or steal focus
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Fallback: if modal opened before repos finished loading, pick the first repo without touching other fields
+  useEffect(() => {
+    if (!open || repoFullName) return;
+    const fallback = defaultRepo || repos[0]?.fullName || '';
+    if (fallback) setRepoFullName(fallback);
+  }, [open, repoFullName, defaultRepo, repos]);
 
   // Persist draft in IndexedDB as user types
   useEffect(() => {
@@ -111,6 +147,8 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
           nativeState,
           updatedAt: new Date().toISOString(),
         });
+      } else if (draftHydratedRef.current && userEditedRef.current) {
+        void db.drafts.delete('new-issue');
       }
     }, 300);
     return () => clearTimeout(t);
@@ -244,14 +282,20 @@ export const CreateIssueModal: React.FC<CreateIssueModalProps> = ({
             ref={titleRef}
             type="text"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => {
+              userEditedRef.current = true;
+              setTitle(e.target.value);
+            }}
             placeholder="Issue title"
             required
             className="w-full bg-transparent border-none outline-none focus-visible:outline-none text-[18px] font-semibold tracking-[-0.02em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
           />
           <textarea
             value={body}
-            onChange={(e) => setBody(e.target.value)}
+            onChange={(e) => {
+              userEditedRef.current = true;
+              setBody(e.target.value);
+            }}
             placeholder="Add description…"
             rows={4}
             className="w-full bg-transparent border-none outline-none focus-visible:outline-none resize-none text-[14px] leading-relaxed text-[var(--text-secondary)] placeholder:text-[var(--text-faint)]"
