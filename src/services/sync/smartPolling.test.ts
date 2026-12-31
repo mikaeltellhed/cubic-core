@@ -1268,4 +1268,89 @@ describe('Polling Audit Regression Suite (Waves 1–3)', () => {
     await syncEngine.discardMutation(mut!.id);
     expect(await db.projects.get(created.id)).toBeUndefined();
   });
+
+  it('does not prune freshly-acked project items when an eventually-consistent GraphQL scan omits them', async () => {
+    await seedRealRepo();
+    const nowIso = new Date().toISOString();
+
+    await db.projects.put({
+      id: 'PVT_1',
+      number: 1,
+      ownerLogin: 'acme',
+      ownerType: 'Organization',
+      ownerId: 'O_acme',
+      title: 'Release Board',
+      shortDescription: '',
+      readme: '',
+      closed: false,
+      url: 'https://github.com/orgs/acme/projects/1',
+      fields: [],
+      totalItemsCount: 2,
+      updatedAt: nowIso,
+      syncStatus: 'synced',
+    });
+
+    // Item just added via addProjectV2ItemById (acked 200ms ago) + an older item genuinely removed remotely
+    await db.projectItems.bulkPut([
+      {
+        id: 'PVTI_just_added',
+        projectId: 'PVT_1',
+        issueKey: 'acme/app#153',
+        repoFullName: 'acme/app',
+        issueNumber: 153,
+        statusValue: 'Todo',
+        statusOptionId: 'opt-todo',
+        fieldValues: { Status: 'Todo' },
+        updatedAt: nowIso,
+        ackedAt: Date.now() - 200,
+        syncStatus: 'synced',
+      },
+      {
+        id: 'PVTI_old_removed',
+        projectId: 'PVT_1',
+        issueKey: 'acme/app#99',
+        repoFullName: 'acme/app',
+        issueNumber: 99,
+        statusValue: 'Todo',
+        statusOptionId: 'opt-todo',
+        fieldValues: { Status: 'Todo' },
+        updatedAt: '2026-01-01T00:00:00Z',
+        ackedAt: Date.now() - 60_000,
+        syncStatus: 'synced',
+      },
+    ]);
+
+    // Simulate a GraphQL scan that does not yet return PVTI_just_added (replica lag) and omits PVTI_old_removed
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          data: {
+            node: {
+              id: 'PVT_1',
+              title: 'Release Board',
+              shortDescription: '',
+              readme: '',
+              closed: false,
+              updatedAt: nowIso,
+              fields: { nodes: [] },
+              items: {
+                totalCount: 0,
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [],
+              },
+            },
+            rateLimit: { limit: 5000, remaining: 4999, resetAt: new Date(Date.now() + 3600_000).toISOString(), cost: 1 },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    await syncEngine.syncProjectItems('PVT_1');
+
+    // Freshly-acked item must remain in the list (no vanish-and-reappear flicker)
+    expect(await db.projectItems.get('PVTI_just_added')).toBeDefined();
+    // Genuinely removed older item is still pruned cleanly
+    expect(await db.projectItems.get('PVTI_old_removed')).toBeUndefined();
+  });
 });

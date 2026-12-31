@@ -427,6 +427,7 @@ export interface GitHubProjectItem {
   iterationId?: string | null;
   fieldValues: Record<string, string>;
   updatedAt: string;
+  ackedAt?: number;
   syncStatus: SyncStatus;
 }
 

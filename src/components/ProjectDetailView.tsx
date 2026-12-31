@@ -195,11 +195,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
     [project.fields]
   );
 
-  // Resolve project items joined with db.issues
+  // Resolve project items joined with db.issues (with temp <-> canonical remap fallback so rows never flicker)
   const resolvedEntries = useMemo(() => {
     const entries: { item: GitHubProjectItem; issue: GitHubIssue }[] = [];
     for (const item of projectItems) {
-      const issue = allIssuesMap.get(item.issueKey);
+      let issue = allIssuesMap.get(item.issueKey);
+      if (!issue) {
+        const alt = syncEngine.resolveAlternateIssueId(item.issueKey);
+        if (alt) issue = allIssuesMap.get(alt);
+      }
       if (issue) entries.push({ item, issue });
     }
     return entries;

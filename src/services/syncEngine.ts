@@ -93,6 +93,9 @@ export interface SyncRuntimeState {
   lastActivityAt: number;
 }
 
+/** Grace window protecting freshly-acked Project v2 items from GitHub GraphQL eventual-consistency lag */
+const PROJECT_ITEM_ACK_GRACE_MS = 15_000;
+
 class SyncEngine {
   private listeners = new Set<SyncListener>();
   private remapListeners = new Set<RemapListener>();
@@ -145,6 +148,9 @@ class SyncEngine {
   private lastTimelinePageFull = new Map<string, boolean>();
   private jobNextDue = new Map<string, number>();
   private repoHeartbeatCache = new Map<string, { totalCount: number; latestUpdatedAt: string | null }>();
+  /** Short-lived temp <-> canonical issue ID map so separate useLiveQuery hooks never drop a row mid-remap */
+  private remappedTempToCanonical = new Map<string, string>();
+  private remappedCanonicalToTemp = new Map<string, string>();
   private burstCap = new BurstCapTracker();
   private coordinator: SyncCoordinator | null = null;
   private localInterest: Omit<TabInterest, 'tabId' | 'updatedAt'> = {
@@ -511,6 +517,8 @@ class SyncEngine {
     this.lastTimelinePageFull.clear();
     this.jobNextDue.clear();
     this.repoHeartbeatCache.clear();
+    this.remappedTempToCanonical.clear();
+    this.remappedCanonicalToTemp.clear();
     this.localInterest = {
       visible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
       activeRepo: 'all',
@@ -556,6 +564,11 @@ class SyncEngine {
     );
   }
 
+  /** Resolve the counterpart ID during/after an optimistic temp-issue -> canonical-issue remap */
+  resolveAlternateIssueId(issueId: string): string | undefined {
+    return this.remappedTempToCanonical.get(issueId) ?? this.remappedCanonicalToTemp.get(issueId);
+  }
+
   /** Enqueue a persistent mutation in IndexedDB and schedule immediate background flush */
   private async enqueueMutation(params: {
     repoFullName: string;
@@ -569,6 +582,7 @@ class SyncEngine {
     assigneeDelta?: { add: GitHubUser[]; remove: string[] };
     description: string;
     coalesce?: boolean;
+    deferFlush?: boolean;
   }): Promise<void> {
     const settings = await getSettings();
     const actorId = settings.viewer?.id;
@@ -655,8 +669,10 @@ class SyncEngine {
       createdAt: this.nextMutationCreatedAt(),
     };
     await db.mutations.put(record);
-    this.scheduleFlush(120);
-    this.coordinator?.post({ t: 'poke', target: 'outbox' });
+    if (!params.deferFlush) {
+      this.scheduleFlush(120);
+      this.coordinator?.post({ t: 'poke', target: 'outbox' });
+    }
   }
 
   scheduleFlush(delayMs = 150) {
@@ -773,6 +789,9 @@ class SyncEngine {
       });
     }
 
+    const hasFollowUpProjectAdd = Boolean(input.projectId);
+    const hasFollowUpFields = Boolean(input.issueFieldValues && input.issueFieldValues.length > 0);
+
     await this.enqueueMutation({
       repoFullName: input.repoFullName,
       entityType: 'issue',
@@ -794,9 +813,10 @@ class SyncEngine {
       description: input.parentIssueKey
         ? `Create sub-issue "${issue.title.slice(0, 38)}"`
         : `Create issue "${issue.title.slice(0, 42)}"`,
+      deferFlush: hasFollowUpProjectAdd || hasFollowUpFields,
     });
 
-    if (input.issueFieldValues && input.issueFieldValues.length > 0) {
+    if (hasFollowUpFields && input.issueFieldValues) {
       await this.enqueueMutation({
         repoFullName: input.repoFullName,
         entityType: 'issue',
@@ -809,6 +829,7 @@ class SyncEngine {
         },
         affectedKeys: [issue.id],
         description: `Set issue fields on "${issue.title.slice(0, 36)}"`,
+        deferFlush: hasFollowUpProjectAdd,
       });
     }
 
@@ -2114,6 +2135,18 @@ class SyncEngine {
     canonical: GitHubIssue,
     currentMutationId: string
   ): Promise<void> {
+    // Record mapping BEFORE committing so independent useLiveQuery hooks never drop rows mid-remap
+    this.remappedTempToCanonical.set(tempId, canonical.id);
+    this.remappedCanonicalToTemp.set(canonical.id, tempId);
+    if (this.remappedTempToCanonical.size > 200) {
+      const oldest = this.remappedTempToCanonical.keys().next().value;
+      if (oldest) {
+        const mapped = this.remappedTempToCanonical.get(oldest);
+        this.remappedTempToCanonical.delete(oldest);
+        if (mapped) this.remappedCanonicalToTemp.delete(mapped);
+      }
+    }
+
     await db.transaction(
       'rw',
       [db.issues, db.comments, db.mutations, db.drafts, db.timeline, db.projectItems],
@@ -2387,10 +2420,16 @@ class SyncEngine {
           );
         }
         const existingItem = await db.projectItems.get(tempItemId);
+        const ackedAt = Date.now();
         await db.transaction('rw', [db.projectItems, db.mutations], async () => {
           if (existingItem) {
             await db.projectItems.delete(tempItemId);
-            await db.projectItems.put({ ...existingItem, id: itemId, syncStatus: 'synced' });
+            await db.projectItems.put({
+              ...existingItem,
+              id: itemId,
+              ackedAt,
+              syncStatus: 'synced',
+            });
           }
           const related = await db.mutations
             .filter((m) => m.id !== mut.id && m.payload.itemId === tempItemId)
@@ -2430,7 +2469,7 @@ class SyncEngine {
           },
           token
         );
-        await db.projectItems.update(itemId, { syncStatus: 'synced' });
+        await db.projectItems.update(itemId, { ackedAt: Date.now(), syncStatus: 'synced' });
         return;
       }
     }
@@ -3386,7 +3425,8 @@ class SyncEngine {
         (issueChangedCount > 0 || options.force || periodicProjectCheckDue) &&
         requestGovernor.canRunBackgroundPoll('graphql', true)
       ) {
-        this.lastIssueProjectCheckAt.set(issueId, Date.now());
+        const projStartedAt = Date.now();
+        this.lastIssueProjectCheckAt.set(issueId, projStartedAt);
         const projRes = await githubGraphql
           .fetchIssueProjectItems(
             updatedIssue.nodeId,
@@ -3409,6 +3449,7 @@ class SyncEngine {
                 .toArray()
             ).map((m) => m.entityKey)
           );
+          const nowMs = Date.now();
           await db.transaction('rw', [db.projectItems, db.settings], async () => {
             const cur = await db.settings.get('singleton');
             if (actorId !== null && (cur?.viewer?.id ?? null) !== actorId) return;
@@ -3418,7 +3459,15 @@ class SyncEngine {
               .equals(issueId)
               .toArray();
             for (const old of existingForIssue) {
-              if (!freshIds.has(old.id) && !old.id.startsWith('temp-pvti') && !activeProjItemIds.has(old.id)) {
+              const recentlyAcked =
+                typeof old.ackedAt === 'number' &&
+                (projStartedAt < old.ackedAt || nowMs - old.ackedAt < PROJECT_ITEM_ACK_GRACE_MS);
+              if (
+                !freshIds.has(old.id) &&
+                !old.id.startsWith('temp-pvti') &&
+                !activeProjItemIds.has(old.id) &&
+                !recentlyAcked
+              ) {
                 await db.projectItems.delete(old.id);
               }
             }
@@ -3427,6 +3476,7 @@ class SyncEngine {
               if (activeProjItemIds.has(pi.id)) return false;
               const prev = existingById.get(pi.id);
               if (!prev) return true;
+              if (typeof prev.ackedAt === 'number' && projStartedAt < prev.ackedAt) return false;
               return (
                 prev.statusOptionId !== pi.statusOptionId ||
                 prev.statusValue !== pi.statusValue ||
@@ -5325,6 +5375,7 @@ class SyncEngine {
     this.projectItemsInFlight.add(projectId);
     try {
       const actorId = settings.viewer?.id ?? null;
+      const syncStartedAt = Date.now();
       const { items, issueStubs, projectMeta, totalCount, complete, partialErrors } =
         await githubGraphql.fetchProjectItems(projectId, token);
       const activeMuts = (await db.mutations.toArray()).filter(
@@ -5342,17 +5393,27 @@ class SyncEngine {
 
       let anyChanged = false;
       const changedIssueIds: string[] = [];
+      const nowMs = Date.now();
 
       await db.transaction('rw', [db.projectItems, db.issues, db.projects, db.settings], async () => {
         const curSettings = await db.settings.get('singleton');
         if (actorId !== null && (curSettings?.viewer?.id ?? null) !== actorId) return;
 
-        // Only prune absent project memberships on a COMPLETE, error-free scan
+        // Only prune absent project memberships on a COMPLETE, error-free scan, and never prune
+        // items just added/updated locally (guards against stale in-flight polls & GraphQL replica lag).
         if (complete && !partialErrors) {
           const existingItems = await db.projectItems.where('projectId').equals(projectId).toArray();
           const freshIds = new Set(items.map((i) => i.id));
           for (const old of existingItems) {
-            if (!freshIds.has(old.id) && !old.id.startsWith('temp-pvti') && !pendingItemIds.has(old.id)) {
+            const recentlyAcked =
+              typeof old.ackedAt === 'number' &&
+              (syncStartedAt < old.ackedAt || nowMs - old.ackedAt < PROJECT_ITEM_ACK_GRACE_MS);
+            if (
+              !freshIds.has(old.id) &&
+              !old.id.startsWith('temp-pvti') &&
+              !pendingItemIds.has(old.id) &&
+              !recentlyAcked
+            ) {
               await db.projectItems.delete(old.id);
               anyChanged = true;
             }
@@ -5362,6 +5423,7 @@ class SyncEngine {
         for (const item of items) {
           if (pendingItemIds.has(item.id)) continue;
           const prev = await db.projectItems.get(item.id);
+          if (typeof prev?.ackedAt === 'number' && syncStartedAt < prev.ackedAt) continue;
           if (
             !prev ||
             prev.updatedAt !== item.updatedAt ||
