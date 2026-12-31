@@ -152,10 +152,13 @@ export const IssueListView: React.FC<IssueListViewProps> = React.memo(({
   const scrollParentRef = useRef<HTMLDivElement>(null);
 
   const filterOpen = controlledFilterOpen ?? internalFilterOpen;
-  const setFilterOpen = (next: boolean) => {
-    setInternalFilterOpen(next);
-    onFilterMenuOpenChange?.(next);
-  };
+  const setFilterOpen = useCallback(
+    (next: boolean) => {
+      setInternalFilterOpen(next);
+      onFilterMenuOpenChange?.(next);
+    },
+    [onFilterMenuOpenChange]
+  );
 
   const nonDemoRepos = useMemo(() => repos.filter((r) => !r.isDemo), [repos]);
   const incompleteRepo = useMemo(

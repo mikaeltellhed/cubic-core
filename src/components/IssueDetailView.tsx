@@ -183,6 +183,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
   const [projectSearch, setProjectSearch] = useState('');
 
   const [commentBody, setCommentBody] = useState('');
+  const commentTouchedRef = useRef(false);
   const [commentTab, setCommentTab] = useState<'write' | 'preview'>('write');
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState('');
@@ -318,11 +319,17 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
     setLinkSubQuery('');
     setNewUpdatesCount(0);
     setHighlightedCommentIds(new Set());
+    commentTouchedRef.current = false;
 
-    // Load saved comment draft from IndexedDB
+    // Load saved comment draft from IndexedDB (cancelled if issueId changes or user starts typing first)
+    let cancelled = false;
     void db.drafts.get(`comment::${issueId}`).then((d) => {
+      if (cancelled || commentTouchedRef.current) return;
       setCommentBody(d?.body ?? '');
     });
+    return () => {
+      cancelled = true;
+    };
   }, [issueId]);
 
   // Keep readState up to date while viewing an issue so live remote comments don't flip an open Inbox item back to unread
@@ -1183,6 +1190,7 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                                 .split('\n')
                                 .map((line) => `> ${line}`)
                                 .join('\n');
+                              commentTouchedRef.current = true;
                               setCommentBody((prev) => (prev ? `${prev}\n\n${quoted}\n\n` : `${quoted}\n\n`));
                             }}
                             className="w-6 h-6 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
@@ -1328,7 +1336,10 @@ export const IssueDetailView: React.FC<IssueDetailViewProps> = ({
                   {commentTab === 'write' ? (
                     <textarea
                       value={commentBody}
-                      onChange={(e) => setCommentBody(e.target.value)}
+                      onChange={(e) => {
+                        commentTouchedRef.current = true;
+                        setCommentBody(e.target.value);
+                      }}
                       onKeyDown={(e) => {
                         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentBody.trim()) {
                           e.preventDefault();

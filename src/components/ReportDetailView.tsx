@@ -57,8 +57,9 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     [discussion?.repoFullName]
   );
 
-  // Auto-refresh built-in table queries (cubic_issues / cubic_pull_requests) when a cold
-  // deep-linked repository finishes its initial background sync into IndexedDB.
+  // Auto-refresh built-in table queries (cubic_issues / cubic_pull_requests) ONLY when a cold
+  // deep-linked repository finishes its initial background sync (null -> timestamp), never on
+  // routine 30s background polls while reading or editing a report.
   const repoSyncedBaselineRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (repo === undefined) return;
@@ -67,9 +68,11 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
       repoSyncedBaselineRef.current = syncedAt;
       return;
     }
-    if (syncedAt && syncedAt !== repoSyncedBaselineRef.current) {
+    if (repoSyncedBaselineRef.current === null && syncedAt !== null) {
       repoSyncedBaselineRef.current = syncedAt;
       setRefreshNonce((n) => n + 1);
+    } else if (syncedAt) {
+      repoSyncedBaselineRef.current = syncedAt;
     }
   }, [repo]);
 

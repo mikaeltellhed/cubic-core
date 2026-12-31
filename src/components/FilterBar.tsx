@@ -74,19 +74,26 @@ export const FilterMenuButton: React.FC<{
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
   useEffect(() => {
     if (!open) return;
     setCategory('menu');
     setMenuSearch('');
-    setTimeout(() => inputRef.current?.focus(), 10);
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    setTimeout(() => inputRef.current?.focus(), 10);
+    const t = setTimeout(() => inputRef.current?.focus(), 10);
+    return () => clearTimeout(t);
+  }, [open, category]);
+
+  useEffect(() => {
+    if (!open) return;
     const onDocClick = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onOpenChange(false);
+        onOpenChangeRef.current(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
@@ -96,7 +103,7 @@ export const FilterMenuButton: React.FC<{
           setCategory('menu');
           setMenuSearch('');
         } else {
-          onOpenChange(false);
+          onOpenChangeRef.current(false);
         }
       }
     };
@@ -106,7 +113,7 @@ export const FilterMenuButton: React.FC<{
       document.removeEventListener('mousedown', onDocClick);
       document.removeEventListener('keydown', onKey);
     };
-  }, [open, category, onOpenChange]);
+  }, [open, category]);
 
   const toggleInArray = <T,>(arr: T[], val: T): T[] =>
     arr.includes(val) ? arr.filter((x) => x !== val) : [...arr, val];

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   ArrowLeft,
@@ -96,6 +96,7 @@ export const PullRequestDetailView: React.FC<PullRequestDetailViewProps> = ({
   );
 
   const [commentBody, setCommentBody] = useState('');
+  const commentTouchedRef = useRef(false);
   const [commentTab, setCommentTab] = useState<'write' | 'preview'>('write');
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentBody, setEditingCommentBody] = useState('');
@@ -116,9 +117,15 @@ export const PullRequestDetailView: React.FC<PullRequestDetailViewProps> = ({
     void syncEngine.syncPullRequestDetails(prId, { force: true });
     setEditingCommentId(null);
     setConfirmDeleteCommentId(null);
+    commentTouchedRef.current = false;
+    let cancelled = false;
     void db.drafts.get(`comment::${prId}`).then((d) => {
+      if (cancelled || commentTouchedRef.current) return;
       setCommentBody(d?.body ?? '');
     });
+    return () => {
+      cancelled = true;
+    };
   }, [prId]);
 
   // Persist PR comment draft locally
@@ -676,6 +683,7 @@ export const PullRequestDetailView: React.FC<PullRequestDetailViewProps> = ({
                                 .split('\n')
                                 .map((line) => `> ${line}`)
                                 .join('\n');
+                              commentTouchedRef.current = true;
                               setCommentBody((prev) =>
                                 prev ? `${prev}\n\n${quoted}\n\n` : `${quoted}\n\n`
                               );
@@ -813,7 +821,10 @@ export const PullRequestDetailView: React.FC<PullRequestDetailViewProps> = ({
                   {commentTab === 'write' ? (
                     <textarea
                       value={commentBody}
-                      onChange={(e) => setCommentBody(e.target.value)}
+                      onChange={(e) => {
+                        commentTouchedRef.current = true;
+                        setCommentBody(e.target.value);
+                      }}
                       onKeyDown={(e) => {
                         if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && commentBody.trim()) {
                           e.preventDefault();

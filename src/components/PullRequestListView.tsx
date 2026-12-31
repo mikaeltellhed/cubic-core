@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   ChevronDown,
@@ -131,10 +131,13 @@ export const PullRequestListView: React.FC<PullRequestListViewProps> = React.mem
   const scrollParentRef = useRef<HTMLDivElement>(null);
 
   const filterOpen = controlledFilterOpen ?? internalFilterOpen;
-  const setFilterOpen = (next: boolean) => {
-    setInternalFilterOpen(next);
-    onFilterMenuOpenChange?.(next);
-  };
+  const setFilterOpen = useCallback(
+    (next: boolean) => {
+      setInternalFilterOpen(next);
+      onFilterMenuOpenChange?.(next);
+    },
+    [onFilterMenuOpenChange]
+  );
 
   // Sync PRs quietly on entering the Pull Requests view
   useEffect(() => {

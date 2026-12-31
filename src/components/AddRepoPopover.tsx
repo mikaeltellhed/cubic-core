@@ -106,7 +106,12 @@ export const AddRepoPopover: React.FC<AddRepoPopoverProps> = ({
     setQuery('');
     setError(null);
     setHighlightIdx(0);
-    setTimeout(() => searchRef.current?.focus(), 15);
+    const t = setTimeout(() => searchRef.current?.focus(), 15);
+    return () => clearTimeout(t);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     void loadRepos(false);
   }, [open, effectiveToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
