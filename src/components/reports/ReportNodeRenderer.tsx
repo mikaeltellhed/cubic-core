@@ -45,8 +45,10 @@ import {
   normalizeSemanticTone,
   parseSafeReportHref,
   ReportBadge,
+  ReportIcon,
   ReportInlineSparkline,
   ReportProgressBar,
+  ReportTooltip,
   SafeInterpolatedMarkdown,
   TONE_TEXT_CLASS,
 } from './ReportPrimitives';
@@ -496,7 +498,7 @@ const ReportRepeatBlock: React.FC<{
                     }
                   : undefined
               }
-              className={`transition-colors ${
+              className={`group/item transition-colors ${
                 node.layout === 'grid'
                   ? `rounded-[10px] border p-3.5 ${
                       isActive
@@ -508,7 +510,7 @@ const ReportRepeatBlock: React.FC<{
                         ? 'bg-[var(--bg-selected-row)]'
                         : clickable
                           ? 'hover:bg-[var(--bg-hover)]/70'
-                          : ''
+                          : 'hover:bg-[var(--bg-hover)]/45'
                     }`
               } ${clickable ? 'cursor-pointer' : ''}`}
             >
@@ -560,6 +562,19 @@ const ReportRepeatBlock: React.FC<{
 
 // ==================== RECURSIVE NODE RENDERER ====================
 
+function hasActiveDescendant(node: ReportNode, evalCtx: ExprEvalContext, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (node.when && !isTruthyValue(evaluateAst(node.when.ast, evalCtx))) return false;
+  if (node.active && isTruthyValue(evaluateAst(node.active.ast, evalCtx))) return true;
+  if (node.kind === 'row' || node.kind === 'stack' || node.kind === 'grid' || node.kind === 'details') {
+    return node.children.some((c) => hasActiveDescendant(c, evalCtx, depth + 1));
+  }
+  return false;
+}
+
+const HOVER_REVEAL_CLASS =
+  'opacity-0 group-hover/item:opacity-100 group-focus-within/item:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity duration-150';
+
 export const ReportNodeRenderer: React.FC<{
   node: ReportNode;
   runtime: ReportNodeRuntime;
@@ -571,6 +586,9 @@ export const ReportNodeRenderer: React.FC<{
   if (node.when && !isTruthyValue(evaluateAst(node.when.ast, evalCtx))) {
     return null;
   }
+
+  const revealCls =
+    node.reveal === 'hover' && !hasActiveDescendant(node, evalCtx) ? HOVER_REVEAL_CLASS : '';
 
   const widthStyle: React.CSSProperties | undefined =
     typeof node.width === 'number'
@@ -600,7 +618,7 @@ export const ReportNodeRenderer: React.FC<{
           style={widthStyle}
           className={`flex flex-row ${GAP_CLASS[node.gap ?? 'sm']} ${
             JUSTIFY_CLASS[node.justify ?? 'start']
-          } ${ALIGN_CLASS[node.align ?? 'center']} ${node.wrap ? 'flex-wrap' : ''}`}
+          } ${ALIGN_CLASS[node.align ?? 'center']} ${node.wrap ? 'flex-wrap' : ''} ${revealCls}`}
         >
           {node.children.map((c) => (
             <ReportNodeRenderer
@@ -635,7 +653,7 @@ export const ReportNodeRenderer: React.FC<{
               : GAP_CLASS[node.gap ?? 'sm']
           } ${ALIGN_CLASS[node.align ?? 'stretch']} ${
             node.framed || node.tone ? `rounded-[10px] border p-4 ${toneClass}` : ''
-          } ${clickable ? 'cursor-pointer hover:border-[var(--border-default)] transition-colors' : ''}`}
+          } ${clickable ? 'cursor-pointer hover:border-[var(--border-default)] transition-colors' : ''} ${revealCls}`}
         >
           {node.children.map((c) => (
             <ReportNodeRenderer
@@ -801,6 +819,9 @@ export const ReportNodeRenderer: React.FC<{
       const isActive = node.active ? isTruthyValue(evaluateAst(node.active.ast, evalCtx)) : false;
       const hrefStr = node.href ? evaluateTemplateString(node.href, evalCtx) : '';
       const safeHref = hrefStr ? parseSafeReportHref(hrefStr) : null;
+      const customTooltip = node.tooltip ? evaluateTemplateString(node.tooltip, evalCtx).trim() : '';
+      const renderIconOnly = Boolean(node.iconOnly && node.icon);
+      const tooltipText = customTooltip || (renderIconOnly ? label : '');
 
       const variantCls = isActive
         ? 'bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent-fg)] font-medium'
@@ -810,23 +831,61 @@ export const ReportNodeRenderer: React.FC<{
             ? 'bg-transparent hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
             : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-default)]';
 
-      return (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (node.onClick) {
-              runtime.onRunActions(node.onClick, evalCtx.rows, e.currentTarget);
-            } else if (safeHref) {
-              openSafeExternalHref(safeHref.href);
-            }
-          }}
-          className={`inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-[7px] text-[12px] transition-colors cursor-pointer shrink-0 whitespace-nowrap ${variantCls}`}
-        >
-          <span>{label}</span>
-          {safeHref && !node.onClick && <ExternalLink className="w-3 h-3 opacity-70" />}
-        </button>
+      const sizeCls = renderIconOnly
+        ? 'w-[28px] h-[28px] justify-center px-0'
+        : 'h-[28px] px-2.5 gap-1.5';
+
+      const baseCls = `inline-flex items-center rounded-[7px] text-[12px] transition-colors cursor-pointer shrink-0 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] ${sizeCls} ${variantCls} ${revealCls}`;
+
+      const inner = (
+        <>
+          {node.icon && <ReportIcon name={node.icon} className="w-3.5 h-3.5 shrink-0" />}
+          {!renderIconOnly && <span>{label}</span>}
+          {!renderIconOnly && !node.icon && safeHref && !node.onClick && (
+            <ExternalLink className="w-3 h-3 opacity-70" />
+          )}
+        </>
       );
+
+      // Pure link buttons render as native `<a>` elements for right-click / Cmd-click support
+      const control =
+        safeHref && !node.onClick ? (
+          <a
+            href={safeHref.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={renderIconOnly ? label : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!safeHref.isGitHub) {
+                e.preventDefault();
+                openSafeExternalHref(safeHref.href);
+              }
+            }}
+            className={baseCls}
+          >
+            {inner}
+          </a>
+        ) : (
+          <button
+            type="button"
+            aria-label={renderIconOnly ? label : undefined}
+            aria-pressed={node.active ? isActive : undefined}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (node.onClick) {
+                runtime.onRunActions(node.onClick, evalCtx.rows, e.currentTarget);
+              } else if (safeHref) {
+                openSafeExternalHref(safeHref.href);
+              }
+            }}
+            className={baseCls}
+          >
+            {inner}
+          </button>
+        );
+
+      return tooltipText ? <ReportTooltip text={tooltipText}>{control}</ReportTooltip> : control;
     }
 
     case 'text': {
@@ -1018,40 +1077,42 @@ export const ReportNodeRenderer: React.FC<{
     }
 
     case 'kpi': {
-      if (node.items.length > 0) {
-        const allBlocked = node.items.every((it) => runtime.blockedQueries.has(it.query));
-        if (allBlocked) return null;
-        return (
-          <ReportKpiGrid
-            items={node.items}
-            variant={node.variant}
-            queryResults={runtime.queryResults}
-            sqlByName={runtime.sqlByName}
-          />
-        );
-      }
-      // Literal KPI items (e.g. inside repeaters or overlays)
+      const queryItems = node.items.filter((it) => !runtime.blockedQueries.has(it.query));
       const litItems = node.literalItems ?? [];
-      if (litItems.length === 0) return null;
+      if (queryItems.length === 0 && litItems.length === 0) return null;
       return (
-        <div className="flex flex-wrap gap-6 my-2">
-          {litItems.map((lit, i) => {
-            const rawVal = evaluateTemplate(lit.value, evalCtx);
-            const displayVal = lit.format
-              ? formatReportValue(rawVal, lit.format, lit.precision)
-              : rawVal === null || rawVal === undefined || rawVal === ''
-                ? '—'
-                : String(rawVal);
-            const label = lit.label ? evaluateTemplateString(lit.label, evalCtx) : undefined;
-            return (
-              <div key={i} className="min-w-[110px]">
-                {label && <div className="text-[12px] text-[var(--text-muted)] mb-0.5">{label}</div>}
-                <div className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] tabular-nums leading-tight">
-                  {displayVal}
-                </div>
-              </div>
-            );
-          })}
+        <div className="space-y-3">
+          {queryItems.length > 0 && (
+            <ReportKpiGrid
+              items={queryItems}
+              variant={node.variant}
+              queryResults={runtime.queryResults}
+              sqlByName={runtime.sqlByName}
+            />
+          )}
+          {litItems.length > 0 && (
+            <div className="flex flex-wrap gap-6 my-2">
+              {litItems.map((lit, i) => {
+                const rawVal = evaluateTemplate(lit.value, evalCtx);
+                const displayVal = lit.format
+                  ? formatReportValue(rawVal, lit.format, lit.precision)
+                  : rawVal === null || rawVal === undefined || rawVal === ''
+                    ? '—'
+                    : String(rawVal);
+                const label = lit.label ? evaluateTemplateString(lit.label, evalCtx) : undefined;
+                return (
+                  <div key={i} className="min-w-[110px]">
+                    {label && (
+                      <div className="text-[12px] text-[var(--text-muted)] mb-0.5">{label}</div>
+                    )}
+                    <div className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] tabular-nums leading-tight">
+                      {displayVal}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       );
     }

@@ -464,4 +464,148 @@ children:
     expect(resModal.render?.overlays[0]?.subtitle).toBe('Run metrics over the last 7 days');
     expect(resModal.queries.find((q) => q.name === 'case_runs_history')?.rowCount).toBe(2);
   });
+
+  it('catches silent validation gaps, validates icons/hover-reveal, and supports --click and --rows', async () => {
+    const brokenMd = `---
+reportVersion: 2
+sources:
+  results:
+    path: r.json
+    columns: { case_id: text, score: real }
+state:
+  outcome: { type: "string?", default: null, enum: [null, Accepted, Failed] }
+  days:    { default: 30, enum: [7, 30, 90] }
+  show_ov: { type: boolean, default: false }
+  unused:  { default: "" }
+---
+
+\`\`\`sql q
+SELECT case_id, score FROM results
+\`\`\`
+
+\`\`\`controls
+- search:
+    bind: days
+- toggle:
+    bind: days
+    label: Bad toggle
+- button:
+    icon: close
+    iconOnly: true
+    label: Dismiss
+    variant: loud
+    onClick:
+      set: { outcome: Failed }
+\`\`\`
+
+\`\`\`view
+stack:
+  children:
+    - text: "{{queries.q.first.scroe}}"
+    - grid:
+        columns: 6
+        children:
+          - text: hi
+\`\`\`
+
+\`\`\`table
+query: q
+columns:
+  - { key: case_id, widht: 120, width: 140 }
+\`\`\`
+
+\`\`\`overlay
+bind: show_ov
+presentation: modal
+size: huge
+children:
+  - text: modal body
+\`\`\`
+`;
+    const bad = await validateReportDocument(brokenMd, { results: [{ case_id: '007', score: 0.9 }] }, { render: true });
+    expect(bad.ok).toBe(false);
+    // Enum / icon / type / column checks all caught
+    expect(bad.errors.some((e) => e.code === 'INVALID_BIND_TYPE' && e.message.includes('Search'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_BIND_TYPE' && e.message.includes('Toggle'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_ICON' && e.suggestion === 'x')).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_ENUM_VALUE' && e.block.endsWith('.variant'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_SCOPE_ROOT' && e.suggestion === `"'Failed'"`)).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('scroe'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_ENUM_VALUE' && e.block.endsWith('.columns'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_PROPERTY' && e.block.includes('widht'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_ENUM_VALUE' && e.block.endsWith('.size'))).toBe(true);
+    expect(bad.warnings.some((w) => w.code === 'UNUSED_STATE_VAR' && w.block.endsWith('.unused'))).toBe(true);
+    // Boolean overlay is closed when state is false
+    expect(bad.render?.overlays[0]?.open).toBe(false);
+
+    // Test icon-only hover-reveal button + --click + --rows on a valid interactive report
+    const cleanMd = `---
+reportVersion: 2
+state:
+  selected: { type: "string?", default: null, url: case }
+  cmp:      { type: "string[]", default: [], url: cmp }
+---
+
+\`\`\`sql items
+SELECT '007' AS case_id, 'Concrete' AS name, 0.92 AS score
+UNION ALL
+SELECT '042' AS case_id, 'Packaging' AS name, 0.48 AS score
+\`\`\`
+
+\`\`\`repeat
+id: list
+query: items
+rowKey: case_id
+item:
+  row:
+    justify: between
+    children:
+      - text: "{{row.name}}"
+      - row:
+          reveal: hover
+          children:
+            - button:
+                id: cmp_btn
+                icon: git-compare
+                iconOnly: true
+                label: "Compare {{row.name}}"
+                active: "row.case_id in state.cmp"
+                onClick:
+                  toggle: { cmp: row.case_id }
+            - button:
+                id: open_btn
+                icon: chart-line
+                iconOnly: true
+                label: "Inspect {{row.name}}"
+                variant: primary
+                onClick:
+                  set: { selected: row.case_id }
+\`\`\`
+
+\`\`\`overlay
+bind: selected
+presentation: modal
+title: "{{state.selected}}"
+children:
+  - text: "Inspecting {{state.selected}}"
+\`\`\`
+`;
+    const ok = await validateReportDocument(
+      cleanMd,
+      {},
+      {
+        clicks: ['list@007.cmp_btn', 'list@007.open_btn'],
+        sampleRows: [{ query: 'items', limit: 2 }],
+        render: true,
+      }
+    );
+    expect(ok.ok).toBe(true);
+    expect(ok.clickTrace).toHaveLength(2);
+    expect(ok.clickTrace?.[0].stateDiff.cmp?.after).toEqual(['007']);
+    expect(ok.clickTrace?.[1].stateDiff.selected?.after).toBe('007');
+    expect(ok.render?.shareUrlQuery).toBe('?r.case=007&r.cmp=007');
+    expect(ok.render?.overlays[0]?.open).toBe(true);
+    expect(ok.sampleRows?.items?.totalRows).toBe(2);
+    expect(ok.sampleRows?.items?.rows[0]?.case_id).toBe('007');
+  });
 });

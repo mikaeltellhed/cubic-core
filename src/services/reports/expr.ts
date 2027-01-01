@@ -70,15 +70,24 @@ export interface ExprEvalContext {
 export interface ExprDependencies {
   stateVars: Set<string>;
   queryRefs: Set<string>;
+  queryColRefs: { query: string; column: string }[];
+  invalidQueryProps: { query: string; prop: string }[];
   rowRefs: { alias: string; column: string }[];
   unknownRoots: Set<string>;
 }
 
-/** Shared emptiness predicate used uniformly by `toggle`, `overlay`, truthiness, and URL sync */
+/** Shared emptiness predicate used uniformly by `toggle`, truthiness, and URL sync */
 export function isEmptyValue(val: unknown): boolean {
   if (val === null || val === undefined || val === '') return true;
   if (Array.isArray(val)) return val.length === 0;
   return false;
+}
+
+/** Overlay open predicate: `false`, `null`, `undefined`, `""`, and `[]` are closed */
+export function isOverlayOpenValue(val: unknown): boolean {
+  if (isEmptyValue(val)) return false;
+  if (val === false) return false;
+  return true;
 }
 
 /** Truthiness rule: false, 0, and empty (null, undefined, '', []) are falsy */
@@ -751,6 +760,8 @@ export function evaluateTemplateString(
 
 // ==================== STATIC DEPENDENCY EXTRACTOR ====================
 
+const VALID_QUERY_SNAPSHOT_PROPS = new Set(['first', 'count', 'loading', 'truncated', 'error', 'rows']);
+
 export function extractAstDependencies(
   ast: ExprAst,
   knownRowAliases: ReadonlySet<string> = new Set(['row'])
@@ -758,6 +769,8 @@ export function extractAstDependencies(
   const deps: ExprDependencies = {
     stateVars: new Set(),
     queryRefs: new Set(),
+    queryColRefs: [],
+    invalidQueryProps: [],
     rowRefs: [],
     unknownRoots: new Set(),
   };
@@ -785,12 +798,19 @@ export function extractAstDependencies(
         visit(node.right);
         return;
       case 'path': {
-        const [root, second] = node.segments;
+        const [root, second, third, fourth] = node.segments;
         if (!root) return;
         if (root === 'state') {
           if (second) deps.stateVars.add(second);
         } else if (root === 'queries') {
-          if (second) deps.queryRefs.add(second);
+          if (second) {
+            deps.queryRefs.add(second);
+            if (third && !VALID_QUERY_SNAPSHOT_PROPS.has(third)) {
+              deps.invalidQueryProps.push({ query: second, prop: third });
+            } else if (third === 'first' && fourth) {
+              deps.queryColRefs.push({ query: second, column: fourth });
+            }
+          }
         } else if (knownRowAliases.has(root)) {
           if (second) deps.rowRefs.push({ alias: root, column: second });
         } else {
@@ -811,12 +831,16 @@ export function extractTemplateDependencies(
   const merged: ExprDependencies = {
     stateVars: new Set(),
     queryRefs: new Set(),
+    queryColRefs: [],
+    invalidQueryProps: [],
     rowRefs: [],
     unknownRoots: new Set(),
   };
   const absorb = (d: ExprDependencies) => {
     for (const s of d.stateVars) merged.stateVars.add(s);
     for (const q of d.queryRefs) merged.queryRefs.add(q);
+    for (const qc of d.queryColRefs) merged.queryColRefs.push(qc);
+    for (const iq of d.invalidQueryProps) merged.invalidQueryProps.push(iq);
     for (const r of d.rowRefs) merged.rowRefs.push(r);
     for (const u of d.unknownRoots) merged.unknownRoots.add(u);
   };

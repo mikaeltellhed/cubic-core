@@ -16,7 +16,7 @@ import {
 } from '../../services/reports/dataLoader';
 import {
   evaluateTemplateString,
-  isEmptyValue,
+  isOverlayOpenValue,
   type ExprEvalContext,
   type QueryEvalSnapshot,
 } from '../../services/reports/expr';
@@ -319,7 +319,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       if (blockedQueries.has(q.name)) continue;
       const dep = compiled.queryDeps[q.name];
       if (dep?.lazy) {
-        const anyOverlayOpen = dep.overlayBinds.some((b) => !isEmptyValue(pageState[b]));
+        const anyOverlayOpen = dep.overlayBinds.some((b) => isOverlayOpenValue(pageState[b]));
         if (!anyOverlayOpen) continue;
       }
       const bound = buildSqlBindParams(q.params, compiled.state, pageState);
@@ -437,7 +437,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
         const rect = anchorEl.getBoundingClientRect();
         if (rect.width > 0 || rect.height > 0) {
           for (const k of changedKeys) {
-            if (overlayBindSet.has(k) && !isEmptyValue(nextState[k])) {
+            if (overlayBindSet.has(k) && isOverlayOpenValue(nextState[k])) {
               overlayAnchorRectRef.current[k] = rect;
             }
           }
@@ -902,7 +902,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
 
       {/* Unified Overlays (`modal` | `drawer` | `popover`) */}
       {compiled.overlays.map((ov) => {
-        const isOpen = !isEmptyValue(pageState[ov.bind]);
+        const isOpen = isOverlayOpenValue(pageState[ov.bind]);
         const title = ov.title ? evaluateTemplateString(ov.title, rootEvalCtx) : undefined;
         const subtitle = ov.subtitle ? evaluateTemplateString(ov.subtitle, rootEvalCtx) : undefined;
         return (

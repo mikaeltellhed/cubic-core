@@ -1,5 +1,44 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  ArrowUpRight,
+  BarChart3,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Code2,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  Filter,
+  GitCompare,
+  Info,
+  Layers,
+  LineChart,
+  Link2,
+  Minus,
+  Pin,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Table2,
+  TrendingDown,
+  TrendingUp,
+  X,
+  XCircle,
+  type LucideIcon,
+} from 'lucide-react';
 import { renderMarkdownToHtml } from '../../utils/markdown';
 import { safeSetHTML } from '../../utils/sanitize';
 import {
@@ -8,8 +47,140 @@ import {
   type ExprEvalContext,
 } from '../../services/reports/expr';
 import type { ReportValueFormat } from '../../services/reports/parser';
-import type { SemanticTone } from '../../services/reports/schema';
+import type { ReportIconName, SemanticTone } from '../../services/reports/schema';
 import { formatReportValue } from '../../services/reports/sqlEngine';
+
+const REPORT_ICON_MAP: Record<ReportIconName, LucideIcon> = {
+  'chart-line': LineChart,
+  'bar-chart': BarChart3,
+  'trending-up': TrendingUp,
+  'trending-down': TrendingDown,
+  activity: Activity,
+  'git-compare': GitCompare,
+  layers: Layers,
+  sparkles: Sparkles,
+  table: Table2,
+  eye: Eye,
+  'external-link': ExternalLink,
+  'arrow-up-right': ArrowUpRight,
+  'chevron-right': ChevronRight,
+  'chevron-down': ChevronDown,
+  filter: Filter,
+  sliders: SlidersHorizontal,
+  search: Search,
+  refresh: RefreshCw,
+  'rotate-ccw': RotateCcw,
+  copy: Copy,
+  download: Download,
+  plus: Plus,
+  minus: Minus,
+  check: Check,
+  x: X,
+  info: Info,
+  'alert-triangle': AlertTriangle,
+  'alert-circle': AlertCircle,
+  'check-circle': CheckCircle2,
+  'x-circle': XCircle,
+  clock: Clock,
+  calendar: Calendar,
+  code: Code2,
+  link: Link2,
+  star: Star,
+  pin: Pin,
+};
+
+export const ReportIcon: React.FC<{
+  name: ReportIconName | string;
+  className?: string;
+}> = ({ name, className = 'w-3.5 h-3.5 shrink-0' }) => {
+  const Icon = REPORT_ICON_MAP[name as ReportIconName];
+  if (!Icon) return null;
+  return <Icon className={className} aria-hidden="true" />;
+};
+
+/**
+ * Lightweight, dialog-aware tooltip rendered into the nearest `<dialog>` or `document.body`
+ * so button tooltips never clip inside modals, drawers, or overflow-hidden cards.
+ */
+export const ReportTooltip: React.FC<{
+  text?: string | null;
+  children: React.ReactNode;
+}> = ({ text, children }) => {
+  const wrapRef = useRef<HTMLSpanElement>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [coords, setCoords] = useState<{ left: number; top: number; flipBelow: boolean } | null>(
+    null
+  );
+
+  const hide = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setCoords(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  if (!text) return <>{children}</>;
+
+  const show = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      const el = wrapRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return;
+      const flipBelow = rect.top < 42;
+      setCoords({
+        left: Math.max(12, Math.min(window.innerWidth - 12, rect.left + rect.width / 2)),
+        top: flipBelow ? rect.bottom + 6 : rect.top - 6,
+        flipBelow,
+      });
+    }, 90);
+  };
+
+  const portalTarget =
+    typeof document !== 'undefined'
+      ? ((wrapRef.current?.closest('dialog') as HTMLElement | null) ?? document.body)
+      : null;
+
+  return (
+    <span
+      ref={wrapRef}
+      className="inline-flex"
+      onMouseEnter={show}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
+      onMouseDown={hide}
+    >
+      {children}
+      {coords &&
+        portalTarget &&
+        createPortal(
+          <span
+            role="tooltip"
+            style={{
+              position: 'fixed',
+              left: coords.left,
+              top: coords.top,
+              transform: coords.flipBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+              pointerEvents: 'none',
+            }}
+            className="z-[200] px-2 py-1 rounded-[6px] text-[11px] font-medium leading-tight whitespace-nowrap bg-[#18181b] text-[#fafafa] dark:bg-[#f4f4f5] dark:text-[#09090b] shadow-md border border-black/10 dark:border-white/15"
+          >
+            {text}
+          </span>,
+          portalTarget
+        )}
+    </span>
+  );
+};
 
 export function parseSafeReportHref(
   raw: unknown

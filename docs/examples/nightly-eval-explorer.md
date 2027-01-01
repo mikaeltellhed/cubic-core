@@ -66,6 +66,7 @@ window_stats AS (
     AVG(CASE WHEN outcome = 'Accepted' THEN 1.0 ELSE 0.0 END) AS pass_rate_30d,
     json_group_array(ROUND(score, 3) ORDER BY run_date ASC) AS score_history
   FROM filtered
+  WHERE run_date >= DATE((SELECT MAX(run_date) FROM results), '-29 days')
   GROUP BY case_id
 )
 SELECT
@@ -100,7 +101,7 @@ SELECT
 FROM results
 WHERE case_id IN (SELECT value FROM json_each($compare_cases))
   AND ($model IS NULL OR model = $model)
-  AND run_date >= DATE((SELECT MAX(run_date) FROM results), '-' || $trend_days || ' days')
+  AND run_date >= DATE((SELECT MAX(run_date) FROM results), '-' || ($trend_days - 1) || ' days')
 ORDER BY run_date ASC
 ```
 
@@ -132,7 +133,7 @@ SELECT
 FROM results
 WHERE case_id = $selected_case
   AND ($model IS NULL OR model = $model)
-  AND run_date >= DATE((SELECT MAX(run_date) FROM results), '-' || $trend_days || ' days')
+  AND run_date >= DATE((SELECT MAX(run_date) FROM results), '-' || ($trend_days - 1) || ' days')
 ORDER BY run_date ASC
 ```
 
@@ -156,7 +157,10 @@ ORDER BY run_date ASC
     bind: search
     placeholder: "Filter cases..."
 - button:
+    id: reset_filters
+    icon: rotate-ccw
     label: Reset
+    tooltip: "Clear all filters and comparison"
     variant: ghost
     when: "state.model != null || state.outcome != null || state.search != '' || state.compare_cases.length > 0"
     onClick:
@@ -189,6 +193,8 @@ stack:
               size: lg
               weight: semibold
           - button:
+              id: clear_compare
+              icon: x
               label: "Clear comparison"
               variant: ghost
               onClick:
@@ -271,17 +277,28 @@ item:
                 format: percent
                 tone: "{{eval_case.outcome_tone}}"
                 width: 120
-            - button:
-                label: "{{eval_case.case_id in state.compare_cases ? 'Comparing' : 'Compare'}}"
-                variant: subtle
-                active: "eval_case.case_id in state.compare_cases"
-                onClick:
-                  toggle: { compare_cases: eval_case.case_id }
-            - button:
-                label: Trends
-                variant: primary
-                onClick:
-                  set: { selected_case: eval_case.case_id }
+            - row:
+                gap: xs
+                align: center
+                reveal: hover
+                children:
+                  - button:
+                      id: compare
+                      icon: git-compare
+                      label: "{{eval_case.case_id in state.compare_cases ? 'Remove from comparison' : 'Compare case'}}"
+                      iconOnly: true
+                      variant: subtle
+                      active: "eval_case.case_id in state.compare_cases"
+                      onClick:
+                        toggle: { compare_cases: eval_case.case_id }
+                  - button:
+                      id: trends
+                      icon: chart-line
+                      label: "Inspect {{state.trend_days}}d trends"
+                      iconOnly: true
+                      variant: primary
+                      onClick:
+                        set: { selected_case: eval_case.case_id }
 ```
 
 ```overlay
@@ -313,7 +330,10 @@ children:
                   value: "{{queries.selected_case_meta.first.outcome ?? 'Unknown'}}"
                   tone: "{{queries.selected_case_meta.first.outcome_tone ?? 'muted'}}"
               - button:
+                  id: modal_compare
+                  icon: git-compare
                   label: "{{state.selected_case in state.compare_cases ? 'In comparison' : 'Add to comparison'}}"
+                  tooltip: "Toggle this case in the multi-case comparison chart"
                   variant: subtle
                   active: "state.selected_case in state.compare_cases"
                   onClick:

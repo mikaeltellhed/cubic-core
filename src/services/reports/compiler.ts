@@ -30,6 +30,8 @@ import {
 } from './parser';
 import {
   NODE_KINDS,
+  REPORT_ICON_ALIASES,
+  REPORT_ICON_NAMES,
   VALID_STATE_TYPES,
   type CompiledReport,
   type CompiledSqlQuery,
@@ -37,11 +39,13 @@ import {
   type DateRangeValue,
   type KpiLiteralItem,
   type LayoutGap,
+  type NodeRevealMode,
   type OverlayNode,
   type OverlayPresentation,
   type OverlaySize,
   type QueryDependencyInfo,
   type RepeatNode,
+  type ReportIconName,
   type ReportNode,
   type ReportNodeBase,
   type SelectOptionSpec,
@@ -57,8 +61,36 @@ const VALID_IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const VALID_VALUE_FORMAT_SET = new Set<string>(VALID_VALUE_FORMATS);
 const VALID_STATE_TYPE_SET = new Set<string>(VALID_STATE_TYPES);
 const VALID_NODE_KIND_SET = new Set<string>(NODE_KINDS);
+const VALID_ICON_SET = new Set<string>(REPORT_ICON_NAMES);
 const VALID_TONES = new Set<string>(['default', 'muted', 'info', 'success', 'warning', 'danger']);
 const VALID_GAPS = new Set<string>(['none', 'xs', 'sm', 'md', 'lg']);
+const VALID_JUSTIFY = new Set<string>(['start', 'between', 'end', 'center']);
+const VALID_ALIGN = new Set<string>(['start', 'center', 'end', 'stretch']);
+const VALID_REVEAL = new Set<string>(['always', 'hover']);
+const VALID_BUTTON_VARIANTS = new Set<string>(['primary', 'subtle', 'ghost']);
+const VALID_TEXT_SIZES = new Set<string>(['xs', 'sm', 'md', 'lg']);
+const VALID_TEXT_WEIGHTS = new Set<string>(['normal', 'medium', 'semibold']);
+const VALID_SELECT_AS = new Set<string>(['dropdown', 'segmented']);
+const VALID_REPEAT_LAYOUTS = new Set<string>(['list', 'grid']);
+const VALID_TABLE_COL_TYPES = new Set<string>(['text', 'sparkline', 'badge']);
+const VALID_TABLE_COL_ALIGN = new Set<string>(['left', 'right', 'center']);
+const VALID_TABLE_COL_KEYS = [
+  'key',
+  'label',
+  'type',
+  'format',
+  'precision',
+  'align',
+  'bold',
+  'nowrap',
+  'width',
+  'subtextColumn',
+  'tagColumn',
+  'toneColumn',
+  'sparklineLabelsColumn',
+  'nullLabel',
+  'linkColumn',
+] as const;
 const VALID_CHART_TYPES = new Set<string>([
   'line',
   'area',
@@ -349,6 +381,7 @@ interface CompileContext {
   nodeCount: number;
   idCounter: number;
   overlays: OverlayNode[];
+  usedStateVars: Set<string>;
   /** Query usage tracker populated during recursive node compilation */
   queryUsage: Map<
     string,
@@ -460,6 +493,8 @@ function compileExprField(
         suggestion: findClosestMatch(s, available),
         available,
       });
+    } else {
+      ctx.usedStateVars.add(s);
     }
   }
   for (const q of deps.queryRefs) {
@@ -481,15 +516,29 @@ function compileExprField(
       else usage.usedInTopLevel = true;
     }
   }
+  for (const iq of deps.invalidQueryProps) {
+    addDiag(ctx, {
+      severity: 'error',
+      code: 'INVALID_QUERY_PROP',
+      line: options.line,
+      path,
+      message: `Invalid property "${iq.prop}" on queries.${iq.query}. Valid properties: first, count, loading, truncated, error, rows.`,
+      suggestion: findClosestMatch(iq.prop, ['first', 'count', 'loading', 'truncated', 'error', 'rows']),
+      available: ['first', 'count', 'loading', 'truncated', 'error', 'rows'],
+    });
+  }
   for (const u of deps.unknownRoots) {
     const validRoots = ['state', 'queries', ...Array.from(rowAliases)];
+    const isBareLiteralMistake = Boolean(options.allowBareLiteral && src === u);
     addDiag(ctx, {
       severity: 'error',
       code: 'UNKNOWN_SCOPE_ROOT',
       line: options.line,
       path,
-      message: `Unknown scope root "${u}" in expression "${src}". Valid scopes here: [${validRoots.join(', ')}].`,
-      suggestion: findClosestMatch(u, validRoots),
+      message: isBareLiteralMistake
+        ? `Unknown scope root "${u}" in expression "${src}". If you meant the string literal "${u}", wrap it in quotes: "'${u}'".`
+        : `Unknown scope root "${u}" in expression "${src}". Valid scopes here: [${validRoots.join(', ')}].`,
+      suggestion: isBareLiteralMistake ? `"'${u}'"` : findClosestMatch(u, validRoots),
       available: validRoots,
     });
   }
@@ -547,6 +596,8 @@ function compileTemplateField(
         suggestion: findClosestMatch(s, available),
         available,
       });
+    } else {
+      ctx.usedStateVars.add(s);
     }
   }
   for (const q of deps.queryRefs) {
@@ -566,6 +617,17 @@ function compileTemplateField(
       if (activeOverlayBind) usage.overlayBinds.add(activeOverlayBind);
       else usage.usedInTopLevel = true;
     }
+  }
+  for (const iq of deps.invalidQueryProps) {
+    addDiag(ctx, {
+      severity: 'error',
+      code: 'INVALID_QUERY_PROP',
+      line,
+      path,
+      message: `Invalid property "${iq.prop}" on queries.${iq.query}. Valid properties: first, count, loading, truncated, error, rows.`,
+      suggestion: findClosestMatch(iq.prop, ['first', 'count', 'loading', 'truncated', 'error', 'rows']),
+      available: ['first', 'count', 'loading', 'truncated', 'error', 'rows'],
+    });
   }
   for (const u of deps.unknownRoots) {
     const validRoots = ['state', 'queries', ...Array.from(rowAliases)];
@@ -636,11 +698,40 @@ function compileActions(
             });
             continue;
           }
+          ctx.usedStateVars.add(varName);
           const compiled = compileExprField(ctx, rawExpr, `${p}.set.${varName}`, rowAliases, activeOverlayBind, {
             allowBareLiteral: true,
             line,
           });
-          if (compiled) values[varName] = compiled;
+          if (compiled) {
+            // Statically validate pure literals against target state type & enum constraints
+            const spec = ctx.state[varName];
+            if (compiled.ast.kind === 'literal') {
+              const check = validateValueForStateSpec(spec, compiled.ast.value);
+              if (!check.valid) {
+                addDiag(ctx, {
+                  severity: 'error',
+                  code: 'INVALID_ACTION_VALUE',
+                  line,
+                  path: `${p}.set.${varName}`,
+                  message: `Invalid literal value for set.${varName}: ${check.error}`,
+                });
+              }
+            } else if (compiled.ast.kind === 'array' && compiled.ast.elements.every((el) => el.kind === 'literal')) {
+              const arrVal = compiled.ast.elements.map((el) => (el.kind === 'literal' ? el.value : null));
+              const check = validateValueForStateSpec(spec, arrVal);
+              if (!check.valid) {
+                addDiag(ctx, {
+                  severity: 'error',
+                  code: 'INVALID_ACTION_VALUE',
+                  line,
+                  path: `${p}.set.${varName}`,
+                  message: `Invalid array literal for set.${varName}: ${check.error}`,
+                });
+              }
+            }
+            values[varName] = compiled;
+          }
         }
         actions.push({ kind: 'set', values });
       }
@@ -671,11 +762,46 @@ function compileActions(
             });
             continue;
           }
+          ctx.usedStateVars.add(varName);
           const compiled = compileExprField(ctx, rawExpr, `${p}.toggle.${varName}`, rowAliases, activeOverlayBind, {
             allowBareLiteral: true,
             line,
           });
-          if (compiled) values[varName] = compiled;
+          if (compiled) {
+            const spec = ctx.state[varName];
+            if (compiled.ast.kind === 'literal') {
+              const val = compiled.ast.value;
+              if (spec.type === 'string[]' && typeof val !== 'string') {
+                addDiag(ctx, {
+                  severity: 'error',
+                  code: 'INVALID_ACTION_VALUE',
+                  line,
+                  path: `${p}.toggle.${varName}`,
+                  message: `Cannot toggle non-string literal (${typeof val}) in string[] state "${varName}".`,
+                });
+              } else if (spec.type === 'number[]' && typeof val !== 'number') {
+                addDiag(ctx, {
+                  severity: 'error',
+                  code: 'INVALID_ACTION_VALUE',
+                  line,
+                  path: `${p}.toggle.${varName}`,
+                  message: `Cannot toggle non-number literal (${typeof val}) in number[] state "${varName}".`,
+                });
+              } else if (spec.type !== 'string[]' && spec.type !== 'number[]') {
+                const check = validateValueForStateSpec(spec, val);
+                if (!check.valid) {
+                  addDiag(ctx, {
+                    severity: 'error',
+                    code: 'INVALID_ACTION_VALUE',
+                    line,
+                    path: `${p}.toggle.${varName}`,
+                    message: `Invalid literal value for toggle.${varName}: ${check.error}`,
+                  });
+                }
+              }
+            }
+            values[varName] = compiled;
+          }
         }
         actions.push({ kind: 'toggle', values });
       }
@@ -923,7 +1049,7 @@ function compileChartConfig(
     dateGaps: typeof obj.dateGaps === 'boolean' ? obj.dateGaps : undefined,
     referenceLines,
     referenceBands,
-    height: typeof obj.height === 'number' ? Math.max(140, Math.min(640, obj.height)) : undefined,
+    height: typeof obj.height === 'number' ? Math.max(120, Math.min(720, obj.height)) : undefined,
     grid: obj.grid === false ? false : true,
     width: parseWidth(obj.width) === 'half' ? 'half' : 'full',
     framed: obj.framed === true ? true : undefined,
@@ -971,29 +1097,72 @@ function compileTableConfig(
   let columns: (string | ReportTableColumnConfig)[] | undefined;
   if (Array.isArray(obj.columns)) {
     columns = [];
-    for (const c of obj.columns) {
+    for (let ci = 0; ci < obj.columns.length; ci++) {
+      const c = obj.columns[ci];
       if (typeof c === 'string') {
         columns.push(c);
       } else if (c && typeof c === 'object' && !Array.isArray(c)) {
         const co = c as Record<string, unknown>;
-        const key = typeof co.key === 'string' ? co.key : '';
-        if (!key) continue;
+        const colPath = `${path}.columns[${ci}]`;
+        checkUnknownKeys(ctx, co, VALID_TABLE_COL_KEYS, colPath, line);
+        const key = typeof co.key === 'string' ? co.key.trim() : '';
+        if (!key) {
+          addDiag(ctx, {
+            severity: ctx.strict ? 'error' : 'warning',
+            code: 'MISSING_REQUIRED_FIELD',
+            line,
+            path: `${colPath}.key`,
+            message: `Table column object requires a non-empty "key" naming a SQL result column.`,
+          });
+          continue;
+        }
+        let colType: 'text' | 'sparkline' | 'badge' | undefined;
+        if (co.type !== undefined) {
+          if (typeof co.type === 'string' && VALID_TABLE_COL_TYPES.has(co.type)) {
+            colType = co.type as 'text' | 'sparkline' | 'badge';
+          } else {
+            addDiag(ctx, {
+              severity: ctx.strict ? 'error' : 'warning',
+              code: 'INVALID_ENUM_VALUE',
+              line,
+              path: `${colPath}.type`,
+              message: `Invalid table column type "${String(co.type)}".`,
+              suggestion: findClosestMatch(String(co.type), Array.from(VALID_TABLE_COL_TYPES)),
+              available: Array.from(VALID_TABLE_COL_TYPES),
+            });
+          }
+        }
+        let colAlign: 'left' | 'right' | 'center' | undefined;
+        if (co.align !== undefined) {
+          if (typeof co.align === 'string' && VALID_TABLE_COL_ALIGN.has(co.align)) {
+            colAlign = co.align as 'left' | 'right' | 'center';
+          } else {
+            addDiag(ctx, {
+              severity: ctx.strict ? 'error' : 'warning',
+              code: 'INVALID_ENUM_VALUE',
+              line,
+              path: `${colPath}.align`,
+              message: `Invalid table column align "${String(co.align)}".`,
+              available: Array.from(VALID_TABLE_COL_ALIGN),
+            });
+          }
+        }
+        const widthStr =
+          typeof co.width === 'number' && Number.isFinite(co.width) && co.width > 0
+            ? `${Math.round(co.width)}px`
+            : typeof co.width === 'string' && co.width.trim()
+              ? co.width.trim()
+              : undefined;
         columns.push({
           key,
           label: typeof co.label === 'string' ? co.label : undefined,
-          type:
-            co.type === 'text' || co.type === 'sparkline' || co.type === 'badge'
-              ? co.type
-              : undefined,
+          type: colType,
           format: parseFormat(ctx, co.format, `${path}.columns.${key}.format`, line),
           precision: typeof co.precision === 'number' ? co.precision : undefined,
-          align:
-            co.align === 'left' || co.align === 'right' || co.align === 'center'
-              ? co.align
-              : undefined,
+          align: colAlign,
           bold: co.bold === true ? true : undefined,
           nowrap: co.nowrap === true ? true : undefined,
-          width: typeof co.width === 'string' ? co.width : undefined,
+          width: widthStr,
           subtextColumn: typeof co.subtextColumn === 'string' ? co.subtextColumn : undefined,
           tagColumn: typeof co.tagColumn === 'string' ? co.tagColumn : undefined,
           toneColumn: typeof co.toneColumn === 'string' ? co.toneColumn : undefined,
@@ -1174,35 +1343,43 @@ function compileNode(
     return out;
   };
 
-  const parseGap = (val: unknown, p: string): LayoutGap | undefined => {
+  const parseEnum = <T extends string>(
+    val: unknown,
+    valid: ReadonlySet<string>,
+    propPath: string,
+    code = 'INVALID_ENUM_VALUE'
+  ): T | undefined => {
     if (val === undefined) return undefined;
-    if (typeof val === 'string' && VALID_GAPS.has(val)) return val as LayoutGap;
+    const s = String(val);
+    if (typeof val === 'string' && valid.has(val)) return val as T;
     addDiag(ctx, {
       severity: ctx.strict ? 'error' : 'warning',
-      code: 'INVALID_GAP',
+      code,
       line,
-      path: p,
-      message: `Invalid gap "${String(val)}".`,
-      available: Array.from(VALID_GAPS),
+      path: propPath,
+      message: `Invalid value "${s}" at ${propPath}.`,
+      suggestion: findClosestMatch(s, Array.from(valid)),
+      available: Array.from(valid),
     });
     return undefined;
   };
 
+  const parseGap = (val: unknown, p: string): LayoutGap | undefined =>
+    parseEnum<LayoutGap>(val, VALID_GAPS, p, 'INVALID_GAP');
+
+  const parseReveal = (val: unknown, p: string): NodeRevealMode | undefined =>
+    parseEnum<NodeRevealMode>(val, VALID_REVEAL, p, 'INVALID_ENUM_VALUE');
+
   switch (kind) {
     case 'row': {
-      checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'gap', 'justify', 'align', 'wrap', 'children'], nodePath, line);
+      checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'reveal', 'gap', 'justify', 'align', 'wrap', 'children'], nodePath, line);
       return {
         ...base,
+        reveal: parseReveal(obj.reveal, `${nodePath}.reveal`),
         kind: 'row',
         gap: parseGap(obj.gap, `${nodePath}.gap`),
-        justify:
-          obj.justify === 'start' || obj.justify === 'between' || obj.justify === 'end' || obj.justify === 'center'
-            ? obj.justify
-            : undefined,
-        align:
-          obj.align === 'start' || obj.align === 'center' || obj.align === 'end' || obj.align === 'stretch'
-            ? obj.align
-            : undefined,
+        justify: parseEnum<'start' | 'between' | 'end' | 'center'>(obj.justify, VALID_JUSTIFY, `${nodePath}.justify`),
+        align: parseEnum<'start' | 'center' | 'end' | 'stretch'>(obj.align, VALID_ALIGN, `${nodePath}.align`),
         wrap: typeof obj.wrap === 'boolean' ? obj.wrap : undefined,
         children: compileChildren(obj.children, `${nodePath}.children`),
       };
@@ -1212,25 +1389,19 @@ function compileNode(
       checkUnknownKeys(
         ctx,
         obj,
-        ['id', 'when', 'active', 'width', 'grow', 'gap', 'align', 'framed', 'divided', 'tone', 'onClick', 'children'],
+        ['id', 'when', 'active', 'width', 'grow', 'reveal', 'gap', 'align', 'framed', 'divided', 'tone', 'onClick', 'children'],
         nodePath,
         line
       );
-      const tone =
-        typeof obj.tone === 'string' && VALID_TONES.has(obj.tone)
-          ? (obj.tone as SemanticTone)
-          : undefined;
       return {
         ...base,
+        reveal: parseReveal(obj.reveal, `${nodePath}.reveal`),
         kind: 'stack',
         gap: parseGap(obj.gap, `${nodePath}.gap`),
-        align:
-          obj.align === 'start' || obj.align === 'center' || obj.align === 'end' || obj.align === 'stretch'
-            ? obj.align
-            : undefined,
+        align: parseEnum<'start' | 'center' | 'end' | 'stretch'>(obj.align, VALID_ALIGN, `${nodePath}.align`),
         framed: obj.framed === true ? true : undefined,
         divided: obj.divided === true ? true : undefined,
-        tone,
+        tone: parseEnum<SemanticTone>(obj.tone, VALID_TONES, `${nodePath}.tone`),
         onClick: compileActions(ctx, obj.onClick, `${nodePath}.onClick`, rowAliases, activeOverlayBind, line),
         children: compileChildren(obj.children, `${nodePath}.children`),
       };
@@ -1238,8 +1409,20 @@ function compileNode(
 
     case 'grid': {
       checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'columns', 'gap', 'children'], nodePath, line);
-      const cols = Number(obj.columns ?? 2);
-      const safeCols: 1 | 2 | 3 | 4 = cols === 1 || cols === 2 || cols === 3 || cols === 4 ? cols : 2;
+      const rawCols = obj.columns === undefined ? 2 : obj.columns;
+      const cols = Number(rawCols);
+      const validCols = Number.isInteger(cols) && (cols === 1 || cols === 2 || cols === 3 || cols === 4);
+      if (!validCols) {
+        addDiag(ctx, {
+          severity: ctx.strict ? 'error' : 'warning',
+          code: 'INVALID_ENUM_VALUE',
+          line,
+          path: `${nodePath}.columns`,
+          message: `Invalid grid columns "${String(rawCols)}". Must be an integer from 1 to 4.`,
+          available: ['1', '2', '3', '4'],
+        });
+      }
+      const safeCols: 1 | 2 | 3 | 4 = validCols ? (cols as 1 | 2 | 3 | 4) : 2;
       return {
         ...base,
         kind: 'grid',
@@ -1352,9 +1535,24 @@ function compileNode(
         }
       }
 
-      const layout = obj.layout === 'grid' ? 'grid' : 'list';
-      const cols = Number(obj.columns ?? 2);
-      const safeCols: 2 | 3 | 4 = cols === 2 || cols === 3 || cols === 4 ? cols : 2;
+      const layout =
+        obj.layout === undefined
+          ? 'list'
+          : (parseEnum<'list' | 'grid'>(obj.layout, VALID_REPEAT_LAYOUTS, `${nodePath}.layout`) ?? 'list');
+      const rawCols = obj.columns === undefined ? 2 : obj.columns;
+      const cols = Number(rawCols);
+      const validCols = Number.isInteger(cols) && (cols === 2 || cols === 3 || cols === 4);
+      if (obj.columns !== undefined && !validCols) {
+        addDiag(ctx, {
+          severity: ctx.strict ? 'error' : 'warning',
+          code: 'INVALID_ENUM_VALUE',
+          line,
+          path: `${nodePath}.columns`,
+          message: `Invalid repeat grid columns "${String(rawCols)}". Must be 2, 3, or 4.`,
+          available: ['2', '3', '4'],
+        });
+      }
+      const safeCols: 2 | 3 | 4 = validCols ? (cols as 2 | 3 | 4) : 2;
 
       return {
         ...base,
@@ -1425,10 +1623,14 @@ function compileNode(
           suggestion: findClosestMatch(bind, available),
           available,
         });
+      } else {
+        ctx.usedStateVars.add(bind);
       }
 
-      const rawSize = typeof obj.size === 'string' ? obj.size.trim().toLowerCase() : 'lg';
-      const size: OverlaySize = VALID_OVERLAY_SIZES.has(rawSize) ? (rawSize as OverlaySize) : 'lg';
+      const size: OverlaySize =
+        obj.size === undefined
+          ? 'lg'
+          : (parseEnum<OverlaySize>(obj.size, VALID_OVERLAY_SIZES, `${nodePath}.size`) ?? 'lg');
 
       const node: OverlayNode = {
         ...base,
@@ -1453,7 +1655,8 @@ function compileNode(
         line
       );
       const bind = typeof obj.bind === 'string' ? obj.bind.trim() : '';
-      if (!bind || !Object.prototype.hasOwnProperty.call(ctx.state, bind)) {
+      const bindSpec = bind ? ctx.state[bind] : undefined;
+      if (!bind || !bindSpec) {
         const available = Object.keys(ctx.state);
         addDiag(ctx, {
           severity: 'error',
@@ -1465,6 +1668,30 @@ function compileNode(
             : `Select requires "bind" pointing to a declared state variable.`,
           suggestion: bind ? findClosestMatch(bind, available) : undefined,
           available,
+        });
+      } else {
+        ctx.usedStateVars.add(bind);
+        if (bindSpec.type === 'date_range') {
+          addDiag(ctx, {
+            severity: 'error',
+            code: 'INVALID_BIND_TYPE',
+            line,
+            path: `${nodePath}.bind`,
+            message: `Select cannot bind to date_range state "${bind}". Use date_range control instead.`,
+          });
+        }
+      }
+      const selectAs =
+        obj.as === undefined
+          ? 'dropdown'
+          : (parseEnum<'dropdown' | 'segmented'>(obj.as, VALID_SELECT_AS, `${nodePath}.as`) ?? 'dropdown');
+      if (selectAs === 'segmented' && bindSpec && (bindSpec.type === 'string[]' || bindSpec.type === 'number[]')) {
+        addDiag(ctx, {
+          severity: 'error',
+          code: 'INVALID_BIND_TYPE',
+          line,
+          path: `${nodePath}.as`,
+          message: `Segmented select cannot bind to array state "${bind}" (${bindSpec.type}). Use dropdown (default) for multi-select.`,
         });
       }
       const optionsQuery =
@@ -1505,11 +1732,20 @@ function compileNode(
           }
         }
       }
+      if (!optionsQuery && (!options || options.length === 0)) {
+        addDiag(ctx, {
+          severity: 'warning',
+          code: 'EMPTY_SELECT_OPTIONS',
+          line,
+          path: nodePath,
+          message: `Select "${bind || nodePath}" has neither "options" nor "optionsQuery".`,
+        });
+      }
       return {
         ...base,
         kind: 'select',
         bind,
-        as: obj.as === 'segmented' ? 'segmented' : 'dropdown',
+        as: selectAs,
         label: typeof obj.label === 'string' ? obj.label : undefined,
         placeholder: typeof obj.placeholder === 'string' ? obj.placeholder : undefined,
         options,
@@ -1523,7 +1759,8 @@ function compileNode(
     case 'search': {
       checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'bind', 'label', 'placeholder', 'debounce'], nodePath, line);
       const bind = typeof obj.bind === 'string' ? obj.bind.trim() : '';
-      if (!bind || !Object.prototype.hasOwnProperty.call(ctx.state, bind)) {
+      const bindSpec = bind ? ctx.state[bind] : undefined;
+      if (!bind || !bindSpec) {
         const available = Object.keys(ctx.state);
         addDiag(ctx, {
           severity: 'error',
@@ -1536,6 +1773,17 @@ function compileNode(
           suggestion: bind ? findClosestMatch(bind, available) : undefined,
           available,
         });
+      } else {
+        ctx.usedStateVars.add(bind);
+        if (bindSpec.type !== 'string' && bindSpec.type !== 'string?') {
+          addDiag(ctx, {
+            severity: 'error',
+            code: 'INVALID_BIND_TYPE',
+            line,
+            path: `${nodePath}.bind`,
+            message: `Search control must bind to a string/string? state variable ("${bind}" is ${bindSpec.type}).`,
+          });
+        }
       }
       return {
         ...base,
@@ -1550,7 +1798,8 @@ function compileNode(
     case 'toggle': {
       checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'bind', 'label'], nodePath, line);
       const bind = typeof obj.bind === 'string' ? obj.bind.trim() : '';
-      if (!bind || !Object.prototype.hasOwnProperty.call(ctx.state, bind)) {
+      const bindSpec = bind ? ctx.state[bind] : undefined;
+      if (!bind || !bindSpec) {
         const available = Object.keys(ctx.state);
         addDiag(ctx, {
           severity: 'error',
@@ -1563,6 +1812,17 @@ function compileNode(
           suggestion: bind ? findClosestMatch(bind, available) : undefined,
           available,
         });
+      } else {
+        ctx.usedStateVars.add(bind);
+        if (bindSpec.type !== 'boolean' && bindSpec.type !== 'boolean?') {
+          addDiag(ctx, {
+            severity: 'error',
+            code: 'INVALID_BIND_TYPE',
+            line,
+            path: `${nodePath}.bind`,
+            message: `Toggle control must bind to a boolean/boolean? state variable ("${bind}" is ${bindSpec.type}).`,
+          });
+        }
       }
       return {
         ...base,
@@ -1577,7 +1837,8 @@ function compileNode(
       let bind: string | [string, string] = '';
       if (typeof obj.bind === 'string') {
         bind = obj.bind.trim();
-        if (!Object.prototype.hasOwnProperty.call(ctx.state, bind)) {
+        const bindSpec = ctx.state[bind];
+        if (!bindSpec) {
           const available = Object.keys(ctx.state);
           addDiag(ctx, {
             severity: 'error',
@@ -1588,12 +1849,24 @@ function compileNode(
             suggestion: findClosestMatch(bind, available),
             available,
           });
+        } else {
+          ctx.usedStateVars.add(bind);
+          if (bindSpec.type !== 'date_range') {
+            addDiag(ctx, {
+              severity: 'error',
+              code: 'INVALID_BIND_TYPE',
+              line,
+              path: `${nodePath}.bind`,
+              message: `Single date_range bind "${bind}" must have type "date_range" (got ${bindSpec.type}). Use [fromVar, toVar] for scalar strings.`,
+            });
+          }
         }
       } else if (Array.isArray(obj.bind) && obj.bind.length === 2 && obj.bind.every((x) => typeof x === 'string')) {
         const pair: [string, string] = [obj.bind[0].trim(), obj.bind[1].trim()];
         bind = pair;
         for (const v of pair) {
-          if (!Object.prototype.hasOwnProperty.call(ctx.state, v)) {
+          const bindSpec = ctx.state[v];
+          if (!bindSpec) {
             const available = Object.keys(ctx.state);
             addDiag(ctx, {
               severity: 'error',
@@ -1604,6 +1877,17 @@ function compileNode(
               suggestion: findClosestMatch(v, available),
               available,
             });
+          } else {
+            ctx.usedStateVars.add(v);
+            if (bindSpec.type !== 'string' && bindSpec.type !== 'string?') {
+              addDiag(ctx, {
+                severity: 'error',
+                code: 'INVALID_BIND_TYPE',
+                line,
+                path: `${nodePath}.bind`,
+                message: `date_range pair bind "${v}" must be string or string? (got ${bindSpec.type}).`,
+              });
+            }
           }
         }
       } else {
@@ -1624,36 +1908,108 @@ function compileNode(
     }
 
     case 'button': {
-      checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'label', 'variant', 'onClick', 'href'], nodePath, line);
-      const label = compileTemplateField(ctx, obj.label ?? 'Action', `${nodePath}.label`, rowAliases, activeOverlayBind, line);
+      checkUnknownKeys(
+        ctx,
+        obj,
+        ['id', 'when', 'active', 'width', 'grow', 'reveal', 'label', 'variant', 'icon', 'iconOnly', 'tooltip', 'onClick', 'href'],
+        nodePath,
+        line
+      );
+      const rawLabel = typeof obj.label === 'string' ? obj.label.trim() : obj.label !== undefined && obj.label !== null ? String(obj.label).trim() : '';
+      if (!rawLabel) {
+        addDiag(ctx, {
+          severity: 'error',
+          code: 'MISSING_REQUIRED_FIELD',
+          line,
+          path: `${nodePath}.label`,
+          message: `Button requires a non-empty "label" (used as visible text, or as aria-label and tooltip when iconOnly: true).`,
+        });
+      }
+      const label = compileTemplateField(ctx, rawLabel || 'Button', `${nodePath}.label`, rowAliases, activeOverlayBind, line);
       const variant =
-        obj.variant === 'primary' || obj.variant === 'subtle' || obj.variant === 'ghost'
-          ? obj.variant
-          : 'subtle';
+        obj.variant === undefined
+          ? 'subtle'
+          : (parseEnum<'primary' | 'subtle' | 'ghost'>(obj.variant, VALID_BUTTON_VARIANTS, `${nodePath}.variant`) ?? 'subtle');
+
+      let icon: ReportIconName | undefined;
+      if (obj.icon !== undefined && obj.icon !== null && obj.icon !== '') {
+        if (typeof obj.icon !== 'string' || obj.icon.includes('{{')) {
+          addDiag(ctx, {
+            severity: 'error',
+            code: 'INVALID_ICON',
+            line,
+            path: `${nodePath}.icon`,
+            message: `Button "icon" must be a literal icon name from the curated registry (dynamic templates are not supported).`,
+            available: [...REPORT_ICON_NAMES],
+          });
+        } else {
+          const candidate = obj.icon.trim().toLowerCase();
+          if (VALID_ICON_SET.has(candidate)) {
+            icon = candidate as ReportIconName;
+          } else {
+            const aliasHit = REPORT_ICON_ALIASES[candidate];
+            addDiag(ctx, {
+              severity: 'error',
+              code: 'UNKNOWN_ICON',
+              line,
+              path: `${nodePath}.icon`,
+              message: `Unknown icon "${obj.icon}".`,
+              suggestion: aliasHit ?? findClosestMatch(candidate, REPORT_ICON_NAMES),
+              available: [...REPORT_ICON_NAMES],
+            });
+          }
+        }
+      }
+
+      const iconOnly = obj.iconOnly === true ? true : undefined;
+      if (iconOnly && !icon) {
+        addDiag(ctx, {
+          severity: 'error',
+          code: 'MISSING_REQUIRED_FIELD',
+          line,
+          path: `${nodePath}.icon`,
+          message: `Button with "iconOnly: true" requires a valid "icon".`,
+          available: [...REPORT_ICON_NAMES],
+        });
+      }
+
+      const tooltip = compileTemplateField(ctx, obj.tooltip, `${nodePath}.tooltip`, rowAliases, activeOverlayBind, line);
+      const onClick = compileActions(ctx, obj.onClick, `${nodePath}.onClick`, rowAliases, activeOverlayBind, line);
+      const href = compileTemplateField(ctx, obj.href, `${nodePath}.href`, rowAliases, activeOverlayBind, line);
+      if (!onClick && !href) {
+        addDiag(ctx, {
+          severity: 'warning',
+          code: 'DEAD_BUTTON',
+          line,
+          path: nodePath,
+          message: `Button "${rawLabel || id}" has neither "onClick" nor "href" and does nothing when clicked.`,
+        });
+      }
+
       return {
         ...base,
+        reveal: parseReveal(obj.reveal, `${nodePath}.reveal`),
         kind: 'button',
-        label: label ?? { kind: 'literal', raw: 'Action' },
+        label: label ?? { kind: 'literal', raw: rawLabel || 'Button' },
         variant,
-        onClick: compileActions(ctx, obj.onClick, `${nodePath}.onClick`, rowAliases, activeOverlayBind, line),
-        href: compileTemplateField(ctx, obj.href, `${nodePath}.href`, rowAliases, activeOverlayBind, line),
+        icon,
+        iconOnly,
+        tooltip,
+        onClick,
+        href,
       };
     }
 
     case 'text': {
       checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'value', 'size', 'weight', 'tone', 'mono', 'block', 'maxHeight', 'href'], nodePath, line);
       const value = compileTemplateField(ctx, obj.value ?? '', `${nodePath}.value`, rowAliases, activeOverlayBind, line);
-      const tone =
-        typeof obj.tone === 'string' && VALID_TONES.has(obj.tone)
-          ? (obj.tone as SemanticTone)
-          : undefined;
       return {
         ...base,
         kind: 'text',
         value: value ?? { kind: 'literal', raw: '' },
-        size: obj.size === 'xs' || obj.size === 'sm' || obj.size === 'md' || obj.size === 'lg' ? obj.size : undefined,
-        weight: obj.weight === 'normal' || obj.weight === 'medium' || obj.weight === 'semibold' ? obj.weight : undefined,
-        tone,
+        size: parseEnum<'xs' | 'sm' | 'md' | 'lg'>(obj.size, VALID_TEXT_SIZES, `${nodePath}.size`),
+        weight: parseEnum<'normal' | 'medium' | 'semibold'>(obj.weight, VALID_TEXT_WEIGHTS, `${nodePath}.weight`),
+        tone: parseEnum<SemanticTone>(obj.tone, VALID_TONES, `${nodePath}.tone`),
         mono: obj.mono === true ? true : undefined,
         block: obj.block === true ? true : undefined,
         maxHeight: typeof obj.maxHeight === 'number' ? obj.maxHeight : undefined,
@@ -2111,6 +2467,22 @@ export function compileReport(rawMarkdown: string, defaultRepo?: string): Compil
               if (colName) columns.push({ name: colName, type: colType });
             }
           }
+        } else if (s.columns && typeof s.columns === 'object') {
+          columns = [];
+          for (const [colName, rawType] of Object.entries(s.columns as Record<string, unknown>)) {
+            const trimmed = colName.trim();
+            if (!trimmed) continue;
+            const upper = typeof rawType === 'string' ? rawType.trim().toUpperCase() : undefined;
+            const colType =
+              upper === 'INTEGER' || upper === 'INT'
+                ? 'INTEGER'
+                : upper === 'REAL' || upper === 'FLOAT' || upper === 'NUMBER'
+                  ? 'REAL'
+                  : upper === 'TEXT' || upper === 'STRING'
+                    ? 'TEXT'
+                    : undefined;
+            columns.push({ name: trimmed, type: colType });
+          }
         }
         sources.push({
           name: tableName,
@@ -2317,6 +2689,7 @@ export function compileReport(rawMarkdown: string, defaultRepo?: string): Compil
     nodeCount: 0,
     idCounter: 0,
     overlays: [],
+    usedStateVars: new Set(sqlQueries.flatMap((q) => q.params)),
     queryUsage: new Map(),
   };
 
@@ -2457,6 +2830,29 @@ export function compileReport(rawMarkdown: string, defaultRepo?: string): Compil
       usedWithMatch,
       lazy,
     };
+    if (isV2 && !usedInTopLevel && !usedInGuards && overlayBinds.length === 0) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'UNUSED_QUERY',
+        line: q.line,
+        path: `sql.${q.name}`,
+        message: `SQL query "${q.name}" is declared but never referenced by any component or expression.`,
+      });
+    }
+  }
+
+  if (isV2) {
+    for (const [varName, spec] of Object.entries(state)) {
+      if (!ctx.usedStateVars.has(varName)) {
+        diagnostics.push({
+          severity: 'warning',
+          code: 'UNUSED_STATE_VAR',
+          line: spec.line,
+          path: `frontmatter.state.${varName}`,
+          message: `State variable "${varName}" is declared but never bound or referenced.`,
+        });
+      }
+    }
   }
 
   const isInteractive =

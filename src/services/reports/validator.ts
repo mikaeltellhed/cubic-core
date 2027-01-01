@@ -5,18 +5,19 @@ import {
   evaluateTemplateString,
   extractAstDependencies,
   extractTemplateDependencies,
-  isEmptyValue,
+  isOverlayOpenValue,
   isTruthyValue,
   parseTemplate,
   type ExprEvalContext,
   type QueryEvalSnapshot,
 } from './expr';
 import type { ReportLayoutMode, ReportSourceColumnSchema } from './parser';
-import type { CompiledReport, ReportNode, StateValue } from './schema';
+import type { CompiledReport, ReportNode, StateAction, StateValue } from './schema';
 import { createReportSqlSession, formatReportValue, type SqlQueryResult } from './sqlEngine';
 import { buildSqlBindParams } from './sqlParams';
 import {
   applyCliStateOverrides,
+  applyStateActions,
   buildReportStateQueryString,
   buildRowPartitionMap,
   createInitialState,
@@ -70,6 +71,22 @@ export interface RenderedReportSnapshot {
   }[];
 }
 
+export interface SampleQueryRowsSnapshot {
+  totalRows: number;
+  columns: { name: string; types: string[]; nulls: number }[];
+  rows: Record<string, unknown>[];
+}
+
+export interface ClickTraceEntry {
+  target: string;
+  matchedId?: string;
+  matchedLabel?: string;
+  changedKeys: string[];
+  stateDiff: Record<string, { before: StateValue; after: StateValue }>;
+  shareUrlQuery: string;
+  error?: string;
+}
+
 export interface ReportValidationResult {
   ok: boolean;
   reportVersion: 1 | 2;
@@ -89,6 +106,8 @@ export interface ReportValidationResult {
     overlay: number;
     controls: number;
   };
+  sampleRows?: Record<string, SampleQueryRowsSnapshot>;
+  clickTrace?: ClickTraceEntry[];
   render?: RenderedReportSnapshot;
 }
 
@@ -130,7 +149,7 @@ function renderNodeToSnapshot(
   }
 
   if (node.when && !isTruthyValue(evaluateAst(node.when.ast, ctx))) {
-    return { kind: node.kind, id: node.id, visible: false };
+    return { kind: node.kind, id: node.id, visible: false, summary: `when: ${node.when.source}` };
   }
 
   const resolveMatchedRows = (
@@ -218,11 +237,23 @@ function renderNodeToSnapshot(
     case 'button': {
       const active = node.active ? isTruthyValue(evaluateAst(node.active.ast, ctx)) : false;
       const label = evaluateTemplateString(node.label, ctx);
+      const tags: string[] = [];
+      if (node.icon) tags.push(`icon: ${node.icon}`);
+      if (node.iconOnly) tags.push('icon-only');
+      if (node.reveal === 'hover') tags.push('hover');
+      const actionDesc = (node.onClick ?? [])
+        .map((a) =>
+          a.kind === 'reset'
+            ? `reset(${a.targets === 'all' ? 'all' : a.targets.join(',')})`
+            : `${a.kind}(${Object.keys(a.values).join(',')})`
+        )
+        .join('; ');
+      const tagStr = tags.length > 0 ? `(${tags.join(', ')}) ` : '';
       return {
         kind: 'button',
         id: node.id,
         visible: true,
-        summary: `[${label}]${active ? ' (active)' : ''}`,
+        summary: `${tagStr}[${label}]${active ? ' (active)' : ''}${actionDesc ? ` → ${actionDesc}` : ''}`,
       };
     }
     case 'text':
@@ -370,7 +401,7 @@ function renderNodeToSnapshot(
       };
     }
     case 'overlay': {
-      const open = !isEmptyValue(ctx.state[node.bind]);
+      const open = isOverlayOpenValue(ctx.state[node.bind]);
       return {
         kind: 'overlay',
         id: node.id,
@@ -394,7 +425,7 @@ export function formatRenderSnapshotText(snapshot: RenderedReportSnapshot): stri
 
   const printNode = (node: RenderedNodeSnapshot, indent: string) => {
     if (!node.visible) {
-      lines.push(`${indent}· [${node.kind}] (hidden)`);
+      lines.push(`${indent}· [${node.kind}] (hidden${node.summary ? `: ${node.summary}` : ''})`);
       return;
     }
     const label = node.summary ? `[${node.kind}] ${node.summary}` : `[${node.kind}]`;
@@ -427,12 +458,119 @@ export function formatRenderSnapshotText(snapshot: RenderedReportSnapshot): stri
 }
 
 /**
- * Validate (and optionally headless test-render) a Cubic Report Markdown document end-to-end:
- * 1. Compiles with the exact same `compileReport` shared with the browser runtime.
- * 2. Executes SQL queries in real in-memory SQLite (`sql.js`) with bound page state parameters
- *    (plus testing lazy overlay queries with sample bindings).
- * 3. Cross-checks exact column names across KPI/Chart/Table/Repeat/Expression references.
- * 4. Optionally produces a complete headless `RenderedReportSnapshot` for coding agents.
+ * Find a clickable node (button, repeat item, or clickable stack) matching a CLI `--click` selector:
+ * - `<nodeId>` or `<buttonLabel>` (matches top-level or open-overlay controls)
+ * - `<repeatId>[<idx>].<labelOrId>` or `<repeatId>@<rowKey>.<labelOrId>` (matches inside a repeat row)
+ * - `<repeatId>[<idx>]` or `<repeatId>@<rowKey>` (clicks the repeat item itself if it has `onClick`)
+ */
+function findClickTarget(
+  compiled: CompiledReport,
+  activeState: Record<string, StateValue>,
+  results: Record<string, SqlQueryResult>,
+  selector: string
+): { id: string; label: string; actions: StateAction[]; evalCtx: ExprEvalContext } | null {
+  const querySnapshots = buildQuerySnapshots(results);
+  const rootCtx: ExprEvalContext = { state: activeState, queries: querySnapshots };
+
+  // Parse optional repeat prefix: `eval_cases@007.Trends` or `eval_cases[0].Trends`
+  const repeatMatch = selector.match(/^([a-zA-Z0-9_-]+)(?:@([^.]+)|\[(\d+)\])(?:\.(.+))?$/);
+  const wantRepeatId = repeatMatch?.[1];
+  const wantRowKey = repeatMatch?.[2];
+  const wantRowIdx = repeatMatch?.[3] !== undefined ? Number(repeatMatch[3]) : undefined;
+  const wantChildTarget = repeatMatch ? repeatMatch[4] : selector;
+
+  const matchesLabelOrId = (node: ReportNode, ctx: ExprEvalContext, needle: string): string | null => {
+    if (node.id.toLowerCase() === needle.toLowerCase()) {
+      return node.kind === 'button' ? evaluateTemplateString(node.label, ctx) : node.id;
+    }
+    if (node.kind === 'button') {
+      const lbl = evaluateTemplateString(node.label, ctx).trim();
+      if (lbl.toLowerCase() === needle.toLowerCase()) return lbl;
+    }
+    return null;
+  };
+
+  const searchNodes = (
+    nodes: ReportNode[],
+    ctx: ExprEvalContext,
+    inSelectedRepeat: boolean
+  ): { id: string; label: string; actions: StateAction[]; evalCtx: ExprEvalContext } | null => {
+    for (const n of nodes) {
+      if (n.when && !isTruthyValue(evaluateAst(n.when.ast, ctx))) continue;
+
+      if (n.kind === 'repeat') {
+        if (wantRepeatId && n.id !== wantRepeatId) continue;
+        let rows: Record<string, unknown>[] = [];
+        if (n.query) {
+          const res = results[n.query];
+          if (res && !res.error) {
+            if (n.match) {
+              const mv: Record<string, unknown> = {};
+              for (const [col, ex] of Object.entries(n.match)) mv[col] = evaluateAst(ex.ast, ctx);
+              rows = lookupPartitionRows(buildRowPartitionMap(res.rows, Object.keys(mv)), mv);
+            } else {
+              rows = res.rows;
+            }
+          }
+        } else if (n.fromJson) {
+          rows = decodeSafeJsonArray(evaluateAst(n.fromJson.ast, ctx)).items;
+        }
+
+        const candidateIdxs: number[] = [];
+        if (wantRowKey !== undefined && n.rowKey) {
+          const idx = rows.findIndex((r) => String(r[n.rowKey!] ?? '') === wantRowKey);
+          if (idx >= 0) candidateIdxs.push(idx);
+        } else if (wantRowIdx !== undefined) {
+          if (wantRowIdx >= 0 && wantRowIdx < rows.length) candidateIdxs.push(wantRowIdx);
+        } else {
+          for (let i = 0; i < rows.length; i++) candidateIdxs.push(i);
+        }
+
+        for (const idx of candidateIdxs) {
+          const r = rows[idx];
+          const nextRows: Record<string, Record<string, unknown>> = { ...(ctx.rows ?? {}), row: r };
+          if (n.as) nextRows[n.as] = r;
+          const rowCtx: ExprEvalContext = { ...ctx, rows: nextRows };
+          if (!wantChildTarget) {
+            if (n.onClick) {
+              return { id: `${n.id}[${idx}]`, label: `${n.id}[${idx}]`, actions: n.onClick, evalCtx: rowCtx };
+            }
+            continue;
+          }
+          const hit = searchNodes([n.item], rowCtx, true);
+          if (hit) return hit;
+        }
+        continue;
+      }
+
+      if ((!wantRepeatId || inSelectedRepeat) && wantChildTarget) {
+        if ((n.kind === 'button' || n.kind === 'stack') && n.onClick) {
+          const matchedLbl = matchesLabelOrId(n, ctx, wantChildTarget);
+          if (matchedLbl !== null) {
+            return { id: n.id, label: matchedLbl, actions: n.onClick, evalCtx: ctx };
+          }
+        }
+      }
+
+      if (n.kind === 'row' || n.kind === 'stack' || n.kind === 'grid' || n.kind === 'details') {
+        const hit = searchNodes(n.children, ctx, inSelectedRepeat);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  // Search open overlays first (top-layer), then main document nodes
+  for (const ov of compiled.overlays) {
+    if (!isOverlayOpenValue(activeState[ov.bind])) continue;
+    const hit = searchNodes(ov.children, rootCtx, false);
+    if (hit) return hit;
+  }
+  return searchNodes(compiled.nodes, rootCtx, false);
+}
+
+/**
+ * Validate (and optionally headless test-render / simulate clicks / sample rows on) a Cubic Report Markdown document.
  */
 export async function validateReportDocument(
   markdown: string,
@@ -440,12 +578,15 @@ export async function validateReportDocument(
   options: {
     contextRepo?: string;
     stateOverrides?: Record<string, string[]>;
+    clicks?: string[];
+    sampleRows?: { query: string; limit: number }[];
     render?: boolean;
   } = {}
 ): Promise<ReportValidationResult> {
   const compiled: CompiledReport = compileReport(markdown, options.contextRepo);
   const errors: ReportValidationIssue[] = [];
   const warnings: ReportValidationIssue[] = [];
+  const compilerSqlErrorQueries = new Set<string>();
 
   for (const d of compiled.diagnostics) {
     const issue: ReportValidationIssue = {
@@ -458,8 +599,37 @@ export async function validateReportDocument(
       suggestion: d.suggestion,
       available: d.available,
     };
-    if (d.severity === 'error') errors.push(issue);
-    else warnings.push(issue);
+    if (d.severity === 'error') {
+      errors.push(issue);
+      if (d.path.startsWith('sql.')) {
+        compilerSqlErrorQueries.add(d.path.slice(4));
+      }
+    } else {
+      warnings.push(issue);
+    }
+  }
+
+  if (!compiled.isCubicReport) {
+    warnings.push({
+      severity: 'warning',
+      block: 'document',
+      code: 'NOT_A_CUBIC_REPORT',
+      message: 'Document has no Cubic report frontmatter, SQL queries, or interactive blocks (plain Markdown).',
+    });
+  }
+
+  const missingDataSources = compiled.sources.filter(
+    (s) => !Object.prototype.hasOwnProperty.call(localTables, s.name)
+  );
+  if (missingDataSources.length > 0) {
+    warnings.push({
+      severity: 'warning',
+      block: 'data',
+      code: 'UNVERIFIED_EXTERNAL_SOURCES',
+      message: `No --data fixture supplied for source(s): ${missingDataSources
+        .map((s) => s.name)
+        .join(', ')}. Queries ran against empty tables.`,
+    });
   }
 
   // Hydrate initial state + CLI `--state` overrides
@@ -502,6 +672,52 @@ export async function validateReportDocument(
   const session = await createReportSqlSession(tables, { tableSchemas });
   const results: Record<string, SqlQueryResult> = {};
   const querySummaries: ReportQuerySummary[] = [];
+  const clickTrace: ClickTraceEntry[] = [];
+
+  const executeQueriesForState = async (
+    state: Record<string, StateValue>,
+    recordErrors: boolean
+  ): Promise<Set<string>> => {
+    const toExecute = [];
+    const lazySkipped = new Set<string>();
+
+    for (const q of compiled.sqlQueries) {
+      const dep = compiled.queryDeps[q.name];
+      const overlayOpen =
+        dep && dep.overlayBinds.length > 0
+          ? dep.overlayBinds.some((b) => isOverlayOpenValue(state[b]))
+          : false;
+
+      const bindRes = buildSqlBindParams(q.params, compiled.state, state);
+      if (bindRes.error) {
+        results[q.name] = { name: q.name, columns: [], rows: [], durationMs: 0, error: bindRes.error };
+        if (recordErrors && !compilerSqlErrorQueries.has(q.name)) {
+          errors.push({
+            severity: 'error',
+            block: `sql:${q.name}`,
+            code: 'SQL_BIND_ERROR',
+            line: q.line,
+            message: bindRes.error,
+          });
+        }
+        continue;
+      }
+
+      if (dep?.lazy && !overlayOpen) {
+        lazySkipped.add(q.name);
+      }
+      toExecute.push({
+        name: q.name,
+        sql: q.sql,
+        params: bindRes.bindings,
+        paramKey: bindRes.canonicalKey,
+      });
+    }
+
+    const execResults = await session.runQueries(toExecute);
+    Object.assign(results, execResults);
+    return lazySkipped;
+  };
 
   try {
     for (const [tbl, msg] of Object.entries(session.tableErrors)) {
@@ -512,46 +728,58 @@ export async function validateReportDocument(
       });
     }
 
-    const toExecute = [];
-    const lazySkipped = new Set<string>();
+    let lazySkipped = await executeQueriesForState(activeState, true);
 
-    for (const q of compiled.sqlQueries) {
-      const dep = compiled.queryDeps[q.name];
-      const overlayOpen =
-        dep && dep.overlayBinds.length > 0
-          ? dep.overlayBinds.some((b) => !isEmptyValue(activeState[b]))
-          : false;
-      const shouldSkipLazy = Boolean(dep?.lazy && !overlayOpen && !options.render);
-
-      const bindRes = buildSqlBindParams(q.params, compiled.state, activeState);
-      if (bindRes.error) {
-        results[q.name] = { name: q.name, columns: [], rows: [], durationMs: 0, error: bindRes.error };
-        errors.push({
-          severity: 'error',
-          block: `sql:${q.name}`,
-          code: 'SQL_BIND_ERROR',
-          line: q.line,
-          message: bindRes.error,
+    // Optional interactive `--click` simulations using real `applyStateActions`
+    for (const target of options.clicks ?? []) {
+      const hit = findClickTarget(compiled, activeState, results, target);
+      if (!hit) {
+        const msg = `Click target "${target}" not found in visible report controls/repeaters.`;
+        errors.push({ severity: 'error', block: 'click', code: 'CLICK_TARGET_NOT_FOUND', message: msg });
+        clickTrace.push({
+          target,
+          changedKeys: [],
+          stateDiff: {},
+          shareUrlQuery: buildReportStateQueryString(compiled.state, activeState),
+          error: msg,
         });
         continue;
       }
-
-      if (dep?.lazy && !overlayOpen) {
-        lazySkipped.add(q.name);
-      }
-      // Still execute lazy queries during validation (with current params) to catch SQL syntax/column errors!
-      if (!shouldSkipLazy || true) {
-        toExecute.push({
-          name: q.name,
-          sql: q.sql,
-          params: bindRes.bindings,
-          paramKey: bindRes.canonicalKey,
+      const before = { ...activeState };
+      const applied = applyStateActions(compiled.state, activeState, hit.actions, hit.evalCtx);
+      if (applied.error) {
+        errors.push({
+          severity: 'error',
+          block: `click:${target}`,
+          code: 'CLICK_ACTION_FAILED',
+          message: applied.error,
         });
+        clickTrace.push({
+          target,
+          matchedId: hit.id,
+          matchedLabel: hit.label,
+          changedKeys: [],
+          stateDiff: {},
+          shareUrlQuery: buildReportStateQueryString(compiled.state, activeState),
+          error: applied.error,
+        });
+        continue;
       }
+      activeState = applied.state;
+      const stateDiff: Record<string, { before: StateValue; after: StateValue }> = {};
+      for (const k of applied.changedKeys) {
+        stateDiff[k] = { before: before[k], after: activeState[k] };
+      }
+      lazySkipped = await executeQueriesForState(activeState, false);
+      clickTrace.push({
+        target,
+        matchedId: hit.id,
+        matchedLabel: hit.label,
+        changedKeys: applied.changedKeys,
+        stateDiff,
+        shareUrlQuery: buildReportStateQueryString(compiled.state, activeState),
+      });
     }
-
-    const execResults = await session.runQueries(toExecute);
-    Object.assign(results, execResults);
 
     for (const q of compiled.sqlQueries) {
       const dep = compiled.queryDeps[q.name];
@@ -561,13 +789,15 @@ export async function validateReportDocument(
         continue;
       }
       if (res.error) {
-        errors.push({
-          severity: 'error',
-          block: `sql:${q.name}`,
-          code: 'SQL_EXEC_ERROR',
-          line: q.line,
-          message: res.error,
-        });
+        if (!compilerSqlErrorQueries.has(q.name)) {
+          errors.push({
+            severity: 'error',
+            block: `sql:${q.name}`,
+            code: 'SQL_EXEC_ERROR',
+            line: q.line,
+            message: res.error,
+          });
+        }
       } else if (res.truncated) {
         if (dep?.usedWithMatch) {
           errors.push({
@@ -648,24 +878,57 @@ export async function validateReportDocument(
       if (!qName) continue;
       checkColumn(blockLabel, qName, `${ref.alias}.${ref.column}`, ref.column, line);
     }
+    for (const qRef of deps.queryColRefs) {
+      checkColumn(blockLabel, qRef.query, `queries.${qRef.query}.first.${qRef.column}`, qRef.column, line);
+    }
+  };
+
+  const checkActionCols = (
+    actions: StateAction[] | undefined,
+    rowScopeQueries: Record<string, string>,
+    blockLabel: string,
+    line?: number
+  ) => {
+    const aliases = new Set(Object.keys(rowScopeQueries));
+    for (const act of actions ?? []) {
+      if (act.kind === 'set' || act.kind === 'toggle') {
+        for (const expr of Object.values(act.values)) {
+          checkExprRowCols(extractAstDependencies(expr.ast, aliases), rowScopeQueries, blockLabel, line);
+        }
+      }
+    }
   };
 
   const walkNode = (node: ReportNode, rowScopeQueries: Record<string, string>) => {
     const aliases = new Set(Object.keys(rowScopeQueries));
     if (node.when) checkExprRowCols(extractAstDependencies(node.when.ast, aliases), rowScopeQueries, node.id, node.line);
-    if (node.active) checkExprRowCols(extractAstDependencies(node.active.ast, aliases), rowScopeQueries, node.id, node.line);
+    if (node.active && node.kind !== 'repeat' && node.kind !== 'table' && node.kind !== 'chart') {
+      checkExprRowCols(extractAstDependencies(node.active.ast, aliases), rowScopeQueries, node.id, node.line);
+    }
 
     switch (node.kind) {
       case 'select':
+        blockCounts.controls += 1;
+        if (node.optionsQuery) {
+          checkColumn(node.id, node.optionsQuery, 'valueField', node.valueField, node.line);
+          checkColumn(node.id, node.optionsQuery, 'labelField', node.labelField, node.line);
+        }
+        break;
       case 'search':
       case 'toggle':
       case 'date_range':
         blockCounts.controls += 1;
         break;
       case 'row':
-      case 'stack':
       case 'grid':
       case 'details':
+        if (node.kind === 'details') {
+          checkExprRowCols(extractTemplateDependencies(node.label, aliases), rowScopeQueries, node.id, node.line);
+        }
+        for (const c of node.children) walkNode(c, rowScopeQueries);
+        break;
+      case 'stack':
+        checkActionCols(node.onClick, rowScopeQueries, node.id, node.line);
         for (const c of node.children) walkNode(c, rowScopeQueries);
         break;
       case 'overlay':
@@ -686,20 +949,18 @@ export async function validateReportDocument(
         break;
       case 'progress':
         checkExprRowCols(extractTemplateDependencies(node.value, aliases), rowScopeQueries, node.id, node.line);
+        if (node.label) checkExprRowCols(extractTemplateDependencies(node.label, aliases), rowScopeQueries, node.id, node.line);
         if (node.tone) checkExprRowCols(extractTemplateDependencies(node.tone, aliases), rowScopeQueries, node.id, node.line);
         break;
       case 'sparkline':
         checkExprRowCols(extractAstDependencies(node.fromJson.ast, aliases), rowScopeQueries, node.id, node.line);
+        if (node.tone) checkExprRowCols(extractTemplateDependencies(node.tone, aliases), rowScopeQueries, node.id, node.line);
         break;
       case 'button':
         checkExprRowCols(extractTemplateDependencies(node.label, aliases), rowScopeQueries, node.id, node.line);
-        for (const act of node.onClick ?? []) {
-          if (act.kind === 'set' || act.kind === 'toggle') {
-            for (const expr of Object.values(act.values)) {
-              checkExprRowCols(extractAstDependencies(expr.ast, aliases), rowScopeQueries, node.id, node.line);
-            }
-          }
-        }
+        if (node.tooltip) checkExprRowCols(extractTemplateDependencies(node.tooltip, aliases), rowScopeQueries, node.id, node.line);
+        if (node.href) checkExprRowCols(extractTemplateDependencies(node.href, aliases), rowScopeQueries, node.id, node.line);
+        checkActionCols(node.onClick, rowScopeQueries, node.id, node.line);
         break;
       case 'kpi':
         blockCounts.kpi += 1;
@@ -711,6 +972,11 @@ export async function validateReportDocument(
             checkColumn(label, it.sparklineQuery, 'sparklineY', it.sparklineY, node.line);
             checkColumn(label, it.sparklineQuery, 'sparklineX', it.sparklineX, node.line);
           }
+        }
+        for (const lit of node.literalItems ?? []) {
+          checkExprRowCols(extractTemplateDependencies(lit.value, aliases), rowScopeQueries, node.id, node.line);
+          if (lit.label) checkExprRowCols(extractTemplateDependencies(lit.label, aliases), rowScopeQueries, node.id, node.line);
+          if (lit.delta) checkExprRowCols(extractTemplateDependencies(lit.delta, aliases), rowScopeQueries, node.id, node.line);
         }
         break;
       case 'chart': {
@@ -727,6 +993,11 @@ export async function validateReportDocument(
               checkExprRowCols(extractAstDependencies(expr.ast, aliases), rowScopeQueries, label, node.line);
             }
           }
+          const pointScope = { ...rowScopeQueries, row: cfg.query };
+          if (node.active) {
+            checkExprRowCols(extractAstDependencies(node.active.ast, new Set(Object.keys(pointScope))), pointScope, label, node.line);
+          }
+          checkActionCols(node.onClick, pointScope, label, node.line);
         }
         break;
       }
@@ -755,6 +1026,11 @@ export async function validateReportDocument(
               checkColumn(label, cfg.query, 'column.linkColumn', col.linkColumn, node.line);
             }
           }
+          const tblScope = { ...rowScopeQueries, row: cfg.query };
+          if (node.active) {
+            checkExprRowCols(extractAstDependencies(node.active.ast, new Set(Object.keys(tblScope))), tblScope, label, node.line);
+          }
+          checkActionCols(node.onRowClick, tblScope, label, node.line);
         }
         break;
       }
@@ -765,6 +1041,12 @@ export async function validateReportDocument(
           nextScope.row = node.query;
           if (node.as) nextScope[node.as] = node.query;
           checkColumn(node.id, node.query, 'rowKey', node.rowKey, node.line);
+          if (node.match) {
+            for (const [mCol, expr] of Object.entries(node.match)) {
+              checkColumn(node.id, node.query, `match.${mCol}`, mCol, node.line);
+              checkExprRowCols(extractAstDependencies(expr.ast, aliases), rowScopeQueries, node.id, node.line);
+            }
+          }
           // Check duplicate rowKeys in fixture data
           if (node.rowKey && results[node.query] && !results[node.query].error) {
             const seen = new Set<string>();
@@ -798,24 +1080,68 @@ export async function validateReportDocument(
           delete nextScope.row;
           if (node.as) delete nextScope[node.as];
         }
+        const nextAliases = new Set(Object.keys(nextScope));
         if (node.active) {
-          checkExprRowCols(
-            extractAstDependencies(node.active.ast, new Set(Object.keys(nextScope))),
-            nextScope,
-            node.id,
-            node.line
-          );
+          checkExprRowCols(extractAstDependencies(node.active.ast, nextAliases), nextScope, node.id, node.line);
         }
+        if (node.href) {
+          checkExprRowCols(extractTemplateDependencies(node.href, nextAliases), nextScope, node.id, node.line);
+        }
+        checkActionCols(node.onClick, nextScope, node.id, node.line);
         walkNode(node.item, nextScope);
         break;
       }
       case 'prose':
+        if (node.interpolate && node.markdown.includes('{{')) {
+          const parsed = parseTemplate(node.markdown);
+          if (parsed.template) {
+            checkExprRowCols(extractTemplateDependencies(parsed.template, aliases), rowScopeQueries, node.id, node.line);
+          }
+        }
         break;
     }
   };
 
   for (const n of compiled.nodes) walkNode(n, {});
   for (const ov of compiled.overlays) walkNode(ov, {});
+
+  // Optional `--rows <query>[:N]` sample row inspection
+  let sampleRows: Record<string, SampleQueryRowsSnapshot> | undefined;
+  if (options.sampleRows && options.sampleRows.length > 0) {
+    sampleRows = {};
+    for (const req of options.sampleRows) {
+      const res = results[req.query];
+      if (!res) {
+        errors.push({
+          severity: 'error',
+          block: 'rows',
+          code: 'UNKNOWN_QUERY',
+          message: `--rows requested unknown query "${req.query}".`,
+          suggestion: findClosestMatch(req.query, compiled.sqlQueries.map((q) => q.name)),
+          available: compiled.sqlQueries.map((q) => q.name),
+        });
+        continue;
+      }
+      const colStats = res.columns.map((name) => {
+        const types = new Set<string>();
+        let nulls = 0;
+        for (const r of res.rows) {
+          const v = r[name];
+          if (v === null || v === undefined) {
+            nulls += 1;
+          } else {
+            types.add(typeof v);
+          }
+        }
+        return { name, types: Array.from(types), nulls };
+      });
+      sampleRows[req.query] = {
+        totalRows: res.rows.length,
+        columns: colStats,
+        rows: res.rows.slice(0, Math.max(1, Math.min(50, req.limit))),
+      };
+    }
+  }
 
   // Build headless test-render snapshot when requested
   let render: RenderedReportSnapshot | undefined;
@@ -827,7 +1153,7 @@ export async function validateReportDocument(
       shareUrlQuery: buildReportStateQueryString(compiled.state, activeState),
       nodes: compiled.nodes.map((n) => renderNodeToSnapshot(n, evalCtx, results)),
       overlays: compiled.overlays.map((ov) => {
-        const open = !isEmptyValue(activeState[ov.bind]);
+        const open = isOverlayOpenValue(activeState[ov.bind]);
         return {
           id: ov.id,
           presentation: ov.presentation,
@@ -854,6 +1180,8 @@ export async function validateReportDocument(
     warnings,
     queries: querySummaries,
     blocks: blockCounts,
+    sampleRows,
+    clickTrace: clickTrace.length > 0 ? clickTrace : undefined,
     render,
   };
 }

@@ -426,6 +426,8 @@ Use these formatter names in `kpi` (`format`, `deltaFormat`), `chart` (`yFormat`
 | `percent_points` | **0–100 scale** (no `× 100`) | `94.2` → `94.2%` |
 | `signed_percent_points` | **0–100 scale** with explicit sign | `0.8` → `+0.8%`, `-1.2` → `−1.2%` |
 | `currency` | USD formatting | `4.5` → `$4.50` |
+| `compact` | Short locale notation | `12480` → `12.5K` |
+| `date` | ISO calendar date (`YYYY-MM-DD`) | `"2026-12-30T14:22:00Z"` → `2026-12-30` |
 | `duration_s` | Auto-scales `ms` / `s` / `m s` / `h m` from seconds | `0.45` → `450ms`, `125` → `2m 5s` |
 | `bytes` | Auto-scales `B` / `KB` / `MB` / `GB` | `2048` → `2.0 KB` |
 
@@ -679,55 +681,99 @@ v2 adds four top-level fences alongside `sql`, `kpi`, `chart`, and `table`:
 | ` ```overlay ` | Unified popup (`presentation: modal \| drawer \| popover`, `size: sm \| md \| lg \| xl`, `bind: <stateVar>`) with native Escape & deep-link support |
 | ` ```view ` | Conditional or arbitrary nested layout container (`when:`, `row`, `stack`, `grid`, `details`) |
 
-Inside `controls`, `repeat`, `overlay`, and `view`, compose any of the **18 name-as-key primitives**:
+Inside `controls`, `repeat`, `overlay`, and `view`, compose any of the **19 name-as-key primitives**:
 - **Layout:** `row`, `stack`, `grid` (`columns: 1..4`), `details`, `repeat`
-- **Overlay:** `overlay`
+- **Overlay:** `overlay` (`modal | drawer | popover`; closed when bound state is `null`, `""`, `false`, or `[]`)
 - **Controls:** `select`, `search`, `toggle`, `date_range`, `button`
-- **Display:** `text`, `markdown`, `badge`, `progress`, `sparkline` (`fromJson:`), `chart`, `table`, `kpi` (query-backed or literal)
+- **Display:** `text`, `markdown`, `badge`, `progress`, `sparkline` (`fromJson:`), `chart`, `table`, `kpi` (query-backed, literal, or mixed)
+
+### 4. Icon Buttons, Tooltips & Hover-Reveal Controls
+
+Extend `button` with curated kebab-case Lucide icons, instant dialog-aware tooltips, and hover-reveal inside repeater rows:
+
+```yaml
+- row:
+    gap: xs
+    align: center
+    reveal: hover                 # Revealed on row hover / keyboard focus (stays visible when active!)
+    children:
+      - button:
+          id: compare
+          icon: git-compare       # Literal name from curated registry (run `--schema button` for full list)
+          iconOnly: true          # Square icon button; `label` becomes aria-label + hover tooltip
+          label: "Compare case"
+          variant: subtle
+          active: "eval_case.case_id in state.compare_cases"
+          onClick:
+            toggle: { compare_cases: eval_case.case_id }
+      - button:
+          id: trends
+          icon: chart-line
+          iconOnly: true
+          label: "Inspect 30d trends"
+          tooltip: "Open multi-metric trend modal"   # Optional custom tooltip on any button
+          variant: primary
+          onClick:
+            set: { selected_case: eval_case.case_id }
+```
+
+- **Curated icons (36):** `chart-line`, `bar-chart`, `trending-up`, `trending-down`, `activity`, `git-compare`, `layers`, `sparkles`, `table`, `eye`, `external-link`, `arrow-up-right`, `chevron-right`, `chevron-down`, `filter`, `sliders`, `search`, `refresh`, `rotate-ccw`, `copy`, `download`, `plus`, `minus`, `check`, `x`, `info`, `alert-triangle`, `alert-circle`, `check-circle`, `x-circle`, `clock`, `calendar`, `code`, `link`, `star`, `pin`.
+- **`reveal: hover`:** Supported on `row`, `stack`, and `button` inside a `repeat` item. Automatically stays visible whenever any contained button evaluates `active: true`, on keyboard focus, and on touch devices.
 
 ::: v-pre
-**Expressions & safe prose interpolation:**
-- Scopes: `state.<var>`, `row.<col>` (or `<asAlias>.<col>` inside `repeat`), and `queries.<name>.first.<col> | .count | .loading | .truncated`.
-- Operators: `?:`, `??`, `||`, `&&`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` (arrays), `.length`, and pipe formatters (`{{row.score | percent}}`, `| number`, `| integer`, `| currency`, `| compact`, `| date`, `| duration_s`, `| bytes`).
-- **YAML rule:** Always quote strings starting with `{{` or `!` in YAML (`value: "{{row.name}}"`, `when: "!state.only_failed"`).
-:::
-- **Atomic actions (`onClick` / `onRowClick`):** Pure state mutations evaluated against a single snapshot and committed atomically:
-  - `set: { selected_case: row.case_id }`
-  - `toggle: { compare_cases: row.case_id }` *(toggles membership for list vars; sets/resets for scalars)*
-  - `reset: all` or `reset: [model, outcome, search]`
+### 5. Expressions, Action Cookbook & Common Pitfalls
 
-See the complete runnable flagship example in [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-issues/blob/main/docs/examples/nightly-eval-explorer.md) (paired with `docs/examples/nightly-eval-results.json`).
+- **Scopes:** `state.<var>`, `row.<col>` (or `<asAlias>.<col>` inside `repeat`; clicked row in chart `onClick` and table `onRowClick`), and `queries.<name>.first.<col> | .count | .loading | .truncated`.
+- **Operators:** `?:`, `??`, `||`, `&&`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` (arrays), `.length`, and pipe formatters (`{{row.score | percent}}`, `| number`, `| integer`, `| currency`, `| compact`, `| date`, `| duration_s`, `| bytes`).
+- **YAML quoting rule:** Always quote strings starting with `{{` or `!` in YAML (`value: "{{row.name}}"`, `when: "!state.only_failed"`), and quote `"string[]"` / `"number[]"` / `"string?"` inside YAML flow maps (`{ type: "string[]", default: [] }`).
+- **Action string literals (common pitfall!):** Values inside `set:` and `toggle:` are **expressions**, not raw strings. Always nest quotes for string literals:
+  - `set: { outcome: "'Failed'" }` *(correct — NOT `outcome: Failed`)*
+  - `set: { selected_case: null }` *(clear nullable state / close overlay)*
+  - `toggle: { only_failed: "!state.only_failed" }` or `set: { only_failed: "!state.only_failed" }`
+  - `toggle: { compare_cases: row.case_id }` *(toggles array membership; for scalars, toggles between value and default)*
+  - `reset: all` or `reset: [model, outcome, search]`
+  - Multi-step actions: pass an array (`- set: ...` then `- reset: ...`); keys inside one object share a snapshot, ordered array steps see preceding updates, and any validation error rolls back atomically.
+- **Limits:** 512 KB max report size, 12 max nesting depth, 500 max nodes, 10,000 rows per query, no YAML anchors/aliases.
+:::
+
+See the complete runnable flagship example in [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-issues/blob/main/docs/examples/nightly-eval-explorer.md) (paired with `docs/examples/nightly-eval-results.json`), or fetch the compact coding-agent guide directly at [`/llms-reports.txt`](/llms-reports.txt).
 
 ---
 
 ## Testing Reports Locally & Auto-Syncing from Git (`.cubic/reports/`)
 
-To review report changes in pull requests — and give coding agents a tight build-validate-preview loop — keep report Markdown files in `.cubic/reports/*.md`, inspect the live schema, headless test-render across interactive states, preview visually in the browser, and sync merged changes to Discussions with a GitHub Action.
+To review report changes in pull requests — and give coding agents a tight build-validate-preview loop — keep report Markdown files in `.cubic/reports/*.md`, inspect the live schema, inspect query rows, simulate clicks, preview visually in the browser, and sync merged changes to Discussions with a GitHub Action.
 
-### 1. Discover the Schema & Validate (`pnpm report:check`)
+### 1. Discover the Schema, Inspect Rows & Simulate Clicks (`pnpm report:check`)
 
-Cubic ships a zero-server CLI that compiles your report with the exact browser compiler, loads local JSON/JSONL/CSV files (or directories), executes every SQL query in real `sql.js`, cross-checks exact column names & state bindings, and can headless test-render the resolved component tree across any `--state` combination:
+Cubic ships a zero-server CLI that compiles your report with the exact browser compiler, loads local JSON/JSONL/CSV files (or directories), executes every SQL query in real `sql.js`, cross-checks exact column names / enum values / icon names / state bindings, samples query rows, and simulates interactive clicks via real `applyStateActions`:
 
 ```bash
-# Print the authoritative v2 Interactive Reports schema (ideal for coding agents)
+# Print the authoritative v2 schema (or inspect one primitive with --schema <node>)
 pnpm report:check --schema
+pnpm report:check --schema button
 
-# Validate queries, state bindings, and column references against local fixture data
-pnpm report:check .cubic/reports/evals.md --data results=results.json
-
-# Headless test-render the default view AND an interactive overlay/comparison state
+# Validate queries, state bindings, and inspect sample rows + column types/null counts
 pnpm report:check docs/examples/nightly-eval-explorer.md \
   --data results=docs/examples/nightly-eval-results.json \
-  --state selected_case=007 \
-  --state compare_cases=007 \
-  --state compare_cases=042 \
+  --rows case_cards:3
+
+# Simulate interactive user clicks end-to-end and headless test-render the resulting state + open modal
+pnpm report:check docs/examples/nightly-eval-explorer.md \
+  --data results=docs/examples/nightly-eval-results.json \
+  --click eval_cases@007.compare \
+  --click eval_cases@042.compare \
+  --click eval_cases@007.trends \
   --render
 
-# Machine-readable JSON output for CI scripts & coding agents
-pnpm report:check .cubic/reports/evals.md --data results=results.json --render --json
+# Or jump directly to a specific URL/filter state with --state (and --json for CI / agents)
+pnpm report:check docs/examples/nightly-eval-explorer.md \
+  --data results=docs/examples/nightly-eval-results.json \
+  --state selected_case=007 --state compare_cases=007 \
+  --render --json
 ```
 
-Exits with code `0` when all queries, expressions, and bindings pass, or `1` with exact file-line diagnostics and "did you mean" suggestions.
+Exits with code `0` when all queries, expressions, simulated clicks, and bindings pass, or `1` with actionable diagnostics and "did you mean" suggestions.
 
 ### 2. Live Visual Preview (`pnpm report:preview`)
 

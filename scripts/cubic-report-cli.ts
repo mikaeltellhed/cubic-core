@@ -75,21 +75,23 @@ function loadLocalDataPath(
 
 function printUsage(): void {
   console.log(`Usage:
-  pnpm report:check --schema
-  pnpm report:check <report.md> [--data [source=]path ...] [--state key=value ...] [--render] [--json]
+  pnpm report:check --schema [nodeKind]
+  pnpm report:check <report.md> [--data [source=]path ...] [--state key=value ...] [--click target ...] [--rows query[:N] ...] [--render] [--json]
 
 Options:
-  --schema                Print the authoritative v2 Interactive Reports schema as JSON
+  --schema [nodeKind]     Print the authoritative v2 schema as JSON (or filter to one node, e.g. --schema button)
   --data [source=]path    Bind a local JSON/JSONL/CSV file or directory to a report source
   --state key=value       Override a declared page state variable (repeatable for lists/states)
+  --click target          Simulate clicking a control (e.g. "Reset", "eval_cases@007.Trends", "eval_cases[0].Compare")
+  --rows query[:N]        Print sample rows, column types, and null counts for a SQL query (default N=5)
   --render                Headless test-render the resolved component tree & open overlays
-  --json                  Output machine-readable JSON diagnostics (and render snapshot with --render)
+  --json                  Output machine-readable JSON diagnostics (and render/rows/clickTrace)
 
 Examples:
   pnpm report:check --schema
-  pnpm report:check .cubic/reports/evals.md --data results=results.json
-  pnpm report:check .cubic/reports/evals.md --data results=results.json --state selected_case=epd-042 --render
-  pnpm report:check .cubic/reports/evals.md --data results=results.json --state outcome=Failed --render --json`);
+  pnpm report:check --schema button
+  pnpm report:check docs/examples/nightly-eval-explorer.md --data results=docs/examples/nightly-eval-results.json --rows case_cards:3
+  pnpm report:check docs/examples/nightly-eval-explorer.md --data results=docs/examples/nightly-eval-results.json --click eval_cases@007.Compare --click eval_cases@007.Trends --render`);
 }
 
 export async function runCli(argv: string[]): Promise<number> {
@@ -101,9 +103,17 @@ export async function runCli(argv: string[]): Promise<number> {
     return args.length === 0 ? 1 : 0;
   }
 
-  if (args.includes('--schema')) {
-    console.log(JSON.stringify(getReportSchemaDoc(), null, 2));
-    return 0;
+  const schemaIdx = args.findIndex((a) => a === '--schema' || a.startsWith('--schema='));
+  if (schemaIdx >= 0) {
+    let filter: string | undefined;
+    if (args[schemaIdx].startsWith('--schema=')) {
+      filter = args[schemaIdx].slice('--schema='.length).trim() || undefined;
+    } else if (args[schemaIdx + 1] && !args[schemaIdx + 1].startsWith('-')) {
+      filter = args[schemaIdx + 1].trim();
+    }
+    const doc = getReportSchemaDoc(filter);
+    console.log(JSON.stringify(doc, null, 2));
+    return 'error' in doc ? 1 : 0;
   }
 
   let reportPath = '';
@@ -111,6 +121,19 @@ export async function runCli(argv: string[]): Promise<number> {
   let renderOutput = false;
   const dataFlags: { name?: string; path: string }[] = [];
   const stateOverrides: Record<string, string[]> = {};
+  const clicks: string[] = [];
+  const sampleRows: { query: string; limit: number }[] = [];
+
+  const pushRowsFlag = (raw: string) => {
+    const colon = raw.lastIndexOf(':');
+    if (colon > 0) {
+      const q = raw.slice(0, colon).trim();
+      const lim = Number(raw.slice(colon + 1).trim());
+      sampleRows.push({ query: q, limit: Number.isInteger(lim) && lim > 0 ? lim : 5 });
+    } else {
+      sampleRows.push({ query: raw.trim(), limit: 5 });
+    }
+  };
 
   const pushStateFlag = (raw: string) => {
     const eqIdx = raw.indexOf('=');
@@ -168,6 +191,24 @@ export async function runCli(argv: string[]): Promise<number> {
         console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
         return 1;
       }
+    } else if (arg === '--click') {
+      const val = args[++i];
+      if (!val) {
+        console.error('Error: --click requires a target (e.g. eval_cases@007.Trends)');
+        return 1;
+      }
+      clicks.push(val);
+    } else if (arg.startsWith('--click=')) {
+      clicks.push(arg.slice('--click='.length));
+    } else if (arg === '--rows') {
+      const val = args[++i];
+      if (!val) {
+        console.error('Error: --rows requires a query name (e.g. --rows case_cards:5)');
+        return 1;
+      }
+      pushRowsFlag(val);
+    } else if (arg.startsWith('--rows=')) {
+      pushRowsFlag(arg.slice('--rows='.length));
     } else if (!arg.startsWith('-') && !reportPath) {
       reportPath = arg;
     } else {
@@ -208,6 +249,8 @@ export async function runCli(argv: string[]): Promise<number> {
 
   const result = await validateReportDocument(markdown, localTables, {
     stateOverrides,
+    clicks,
+    sampleRows,
     render: renderOutput,
   });
   for (const w of loadWarnings) {
@@ -260,12 +303,48 @@ export async function runCli(argv: string[]): Promise<number> {
     return 1;
   }
 
+  if (result.clickTrace && result.clickTrace.length > 0) {
+    console.log('Simulated Clicks:');
+    for (const step of result.clickTrace) {
+      if (step.error) {
+        console.log(`  ✗ click "${step.target}" — ${step.error}`);
+      } else {
+        const diffParts = Object.entries(step.stateDiff).map(
+          ([k, d]) => `${k}: ${JSON.stringify(d.before)} → ${JSON.stringify(d.after)}`
+        );
+        console.log(
+          `  ✓ click "${step.target}" (${step.matchedId}) — ${
+            diffParts.length > 0 ? diffParts.join(', ') : 'no state change'
+          }${step.shareUrlQuery ? ` [${step.shareUrlQuery}]` : ''}`
+        );
+      }
+    }
+    console.log('');
+  }
+
+  if (result.sampleRows && Object.keys(result.sampleRows).length > 0) {
+    console.log('Sample Query Rows:');
+    for (const [qName, snap] of Object.entries(result.sampleRows)) {
+      const colInfo = snap.columns
+        .map((c) => `${c.name}(${c.types.join('|') || 'null'}${c.nulls > 0 ? `, ${c.nulls} null` : ''})`)
+        .join(', ');
+      console.log(`  ${qName} (${snap.totalRows} total rows): ${colInfo}`);
+      for (const row of snap.rows) {
+        console.log(`    ${JSON.stringify(row)}`);
+      }
+    }
+    console.log('');
+  }
+
   if (result.render) {
     console.log('Test Render Snapshot:');
     console.log(formatRenderSnapshotText(result.render));
     console.log('');
   }
 
-  console.log('Result: OK (all SQL queries, state bindings, and component references verified)');
+  const unverifiedNote = result.warnings.some((w) => w.code === 'UNVERIFIED_EXTERNAL_SOURCES')
+    ? ' (note: external sources were not supplied via --data)'
+    : '';
+  console.log(`Result: OK (all SQL queries, state bindings, and component references verified)${unverifiedNote}`);
   return 0;
 }
