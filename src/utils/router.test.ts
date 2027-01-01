@@ -238,10 +238,11 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
         activeTab: 'active',
         openIssueId: null,
         openReportId: detail.openReportId,
+        reportStateSearch: '?r.model=A&r.case=007&org=ignored',
         activeOrg: 'all',
         activeRepo: 'madetrail/madetrail-core',
       })
-    ).toBe('/madetrail/madetrail-core/reports/12');
+    ).toBe('/madetrail/madetrail-core/reports/12?r.model=A&r.case=007');
 
     expect(
       buildAppUrl({

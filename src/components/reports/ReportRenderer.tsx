@@ -5,12 +5,8 @@ import {
   KeyRound,
   ShieldCheck,
 } from 'lucide-react';
-import { MarkdownRenderer } from '../MarkdownRenderer';
-import {
-  parseReportMarkdown,
-  type ReportBlock,
-  type ReportSourceColumnSchema,
-} from '../../services/reports/parser';
+import { getWorkspaceEpoch } from '../../db/database';
+import { compileReport } from '../../services/reports/compiler';
 import {
   loadReportSources,
   type CrossRepoApprovalNeeded,
@@ -18,11 +14,29 @@ import {
   type MissingSourceAccess,
   type SourceLoadError,
 } from '../../services/reports/dataLoader';
-import { executeReportQueries, type SqlQueryResult } from '../../services/reports/sqlEngine';
+import {
+  evaluateTemplateString,
+  isEmptyValue,
+  type ExprEvalContext,
+  type QueryEvalSnapshot,
+} from '../../services/reports/expr';
+import type { ReportSourceColumnSchema } from '../../services/reports/parser';
+import type { ReportNode, StateAction, StateValue } from '../../services/reports/schema';
+import {
+  createReportSqlSession,
+  type ReportSqlSession,
+  type SessionQueryRequest,
+  type SqlQueryResult,
+} from '../../services/reports/sqlEngine';
+import { buildSqlBindParams } from '../../services/reports/sqlParams';
+import {
+  applyStateActions,
+  buildReportStateQueryString,
+  hydrateStateFromSearchParams,
+} from '../../services/reports/stateStore';
 import { syncEngine } from '../../services/syncEngine';
-import { ReportKpiGrid } from './ReportKpiGrid';
-import { ReportChart } from './ReportChart';
-import { ReportDataTable } from './ReportDataTable';
+import { ReportNodeRenderer, type ReportNodeRuntime } from './ReportNodeRenderer';
+import { ReportOverlay } from './ReportOverlay';
 
 class ReportBlockErrorBoundary extends React.Component<
   { label: string; resetKey: string; children: React.ReactNode },
@@ -43,7 +57,7 @@ class ReportBlockErrorBoundary extends React.Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="my-3 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]">
+        <div className="my-3 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger-fg)]">
           {this.props.label} failed to render: {this.state.error.message}
         </div>
       );
@@ -66,6 +80,11 @@ interface ReportRendererProps {
   repoFullName?: string;
   defaultBranch?: string;
   refreshNonce?: number;
+  /** Namespaced `?r.*` query string owned by the app router */
+  reportStateSearch?: string;
+  onReportStateSearchChange?: (nextSearch: string, mode?: 'replace' | 'push') => void;
+  /** Optional local tables override for `pnpm report:preview` (bypasses GitHub source fetch) */
+  overrideTables?: Record<string, Record<string, unknown>[]>;
   onClickIssueRef?: (issueNumber: number) => void;
   onEngineStatus?: (info: ReportEngineStatus) => void;
 }
@@ -75,179 +94,503 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   repoFullName,
   defaultBranch,
   refreshNonce = 0,
+  reportStateSearch = '',
+  onReportStateSearchChange,
+  overrideTables,
   onClickIssueRef,
   onEngineStatus,
 }) => {
-  const parsed = useMemo(
-    () => parseReportMarkdown(markdown, repoFullName),
+  const compiled = useMemo(
+    () => compileReport(markdown, repoFullName),
     [markdown, repoFullName]
   );
 
-  // Keep callback in a ref so inline arrow callbacks never trigger re-fetch loops
   const onEngineStatusRef = useRef(onEngineStatus);
   onEngineStatusRef.current = onEngineStatus;
-  const lastReportKeyRef = useRef<string>('');
+  const onReportStateSearchChangeRef = useRef(onReportStateSearchChange);
+  onReportStateSearchChangeRef.current = onReportStateSearchChange;
 
+  const sessionRef = useRef<ReportSqlSession | null>(null);
+  const lastReportKeyRef = useRef<string>('');
+  const lastSyncedUrlSearchRef = useRef<string>(reportStateSearch);
+  const overlayAnchorRectRef = useRef<Record<string, DOMRect | null>>({});
+
+  // Stage 1 (Sources & Session) state
+  const [sessionReadyTick, setSessionReadyTick] = useState(0);
+  const [loadedMeta, setLoadedMeta] = useState<LoadedSourceMeta[]>([]);
   const [needsApproval, setNeedsApproval] = useState<CrossRepoApprovalNeeded[]>([]);
   const [missingAccess, setMissingAccess] = useState<MissingSourceAccess[]>([]);
   const [sourceErrors, setSourceErrors] = useState<SourceLoadError[]>([]);
   const [sourceWarnings, setSourceWarnings] = useState<string[]>([]);
   const [blockedQueries, setBlockedQueries] = useState<Set<string>>(() => new Set());
-  const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>({});
   const [fatalError, setFatalError] = useState<string | null>(null);
   const [localReloadTick, setLocalReloadTick] = useState(0);
 
-  const sqlByName = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const q of parsed.sqlQueries) map[q.name] = q.sql;
-    return map;
-  }, [parsed.sqlQueries]);
+  // Stage 2 (Reactive Page State & Query Results)
+  const [pageState, setPageState] = useState<Record<string, StateValue>>(() =>
+    hydrateStateFromSearchParams(compiled.state, reportStateSearch)
+  );
+  const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>({});
+  const [loadingQueries, setLoadingQueries] = useState<Set<string>>(() => new Set());
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  // Per-repo Fine-Grained PAT inline connection form state (errors scoped per repo)
+  // Per-repo Fine-Grained PAT inline connection form state
   const [tokenInputs, setTokenInputs] = useState<Record<string, string>>({});
   const [savingRepo, setSavingRepo] = useState<string | null>(null);
   const [tokenErrors, setTokenErrors] = useState<Record<string, string | null>>({});
   const [approvingPair, setApprovingPair] = useState<string | null>(null);
 
-  const runPipeline = useCallback(
-    async (signal: AbortSignal) => {
-      const reportKey = `${repoFullName ?? ''}::${markdown}`;
-      const isDifferentReport = lastReportKeyRef.current !== reportKey;
-      lastReportKeyRef.current = reportKey;
+  const sqlByName = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const q of compiled.sqlQueries) map[q.name] = q.sql;
+    return map;
+  }, [compiled.sqlQueries]);
 
-      // Clear stale results immediately when switching reports, but preserve visible charts on same-report Re-run
-      if (isDifferentReport || !parsed.isCubicReport) {
-        setNeedsApproval([]);
-        setMissingAccess([]);
-        setSourceErrors([]);
-        setSourceWarnings([]);
-        setBlockedQueries(new Set());
-        setQueryResults({});
-      }
-      setFatalError(null);
+  const overlayBindSet = useMemo(
+    () => new Set(compiled.overlays.map((ov) => ov.bind)),
+    [compiled.overlays]
+  );
 
-      if (!parsed.isCubicReport) {
-        onEngineStatusRef.current?.({
-          isCubicReport: false,
-          loading: false,
-          totalDurationMs: 0,
-          sourcesCount: 0,
-          queriesCount: 0,
-          loadedMeta: [],
-        });
-        return;
-      }
+  // Re-hydrate page state whenever the report definition changes or browser Back/Forward updates `?r.*`
+  useEffect(() => {
+    if (reportStateSearch === lastSyncedUrlSearchRef.current && lastReportKeyRef.current === `${repoFullName ?? ''}::${markdown}`) {
+      return;
+    }
+    lastSyncedUrlSearchRef.current = reportStateSearch;
+    setPageState(hydrateStateFromSearchParams(compiled.state, reportStateSearch));
+  }, [compiled.state, reportStateSearch, markdown, repoFullName]);
 
+  // Reset state cleanly when switching to a different report markdown
+  const prevMarkdownKeyRef = useRef<string>(`${repoFullName ?? ''}::${markdown}`);
+  useEffect(() => {
+    const key = `${repoFullName ?? ''}::${markdown}`;
+    if (prevMarkdownKeyRef.current !== key) {
+      prevMarkdownKeyRef.current = key;
+      setPageState(hydrateStateFromSearchParams(compiled.state, reportStateSearch));
+      setActionError(null);
+      overlayAnchorRectRef.current = {};
+    }
+  }, [markdown, repoFullName, compiled.state, reportStateSearch]);
+
+  // ==================== STAGE 1: LOAD SOURCES & INIT RESIDENT SQLITE SESSION ====================
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const startEpoch = getWorkspaceEpoch();
+    const reportKey = `${repoFullName ?? ''}::${markdown}`;
+    const isDifferentReport = lastReportKeyRef.current !== reportKey;
+    lastReportKeyRef.current = reportKey;
+
+    if (isDifferentReport || !compiled.isCubicReport) {
+      setNeedsApproval([]);
+      setMissingAccess([]);
+      setSourceErrors([]);
+      setSourceWarnings([]);
+      setBlockedQueries(new Set());
+      setQueryResults({});
+      setLoadedMeta([]);
+    }
+    setFatalError(null);
+
+    if (!compiled.isCubicReport) {
+      sessionRef.current?.dispose();
+      sessionRef.current = null;
       onEngineStatusRef.current?.({
-        isCubicReport: true,
-        loading: true,
+        isCubicReport: false,
+        loading: false,
         totalDurationMs: 0,
-        sourcesCount: parsed.sources.length,
-        queriesCount: parsed.sqlQueries.length,
+        sourcesCount: 0,
+        queriesCount: 0,
         loadedMeta: [],
       });
+      return;
+    }
 
+    onEngineStatusRef.current?.({
+      isCubicReport: true,
+      loading: true,
+      totalDurationMs: 0,
+      sourcesCount: compiled.sources.length,
+      queriesCount: compiled.sqlQueries.length,
+      loadedMeta: [],
+    });
+
+    void (async () => {
       try {
-        const loaded = await loadReportSources(parsed.sources, repoFullName, {
-          signal,
-          queriesSql: parsed.sqlQueries.map((q) => q.sql),
-        });
-        if (signal.aborted) return;
+        let tables: Record<string, Record<string, unknown>[]> = {};
+        let meta: LoadedSourceMeta[] = [];
+        const notices: string[] = [];
 
-        setNeedsApproval(loaded.needsApproval);
-        setMissingAccess(loaded.missingAccess);
-        setSourceErrors(loaded.errors);
+        if (overrideTables) {
+          tables = {
+            cubic_issues: [],
+            cubic_pull_requests: [],
+            ...overrideTables,
+          };
+          meta = Object.entries(overrideTables).map(([name, rows]) => ({
+            name,
+            repoFullName: 'local',
+            path: `${name} (local preview)`,
+            rowCount: rows.length,
+            fileCount: 1,
+            cachedBlobs: 1,
+            fetchedBlobs: 0,
+            usedDedicatedToken: false,
+          }));
+          setNeedsApproval([]);
+          setMissingAccess([]);
+          setSourceErrors([]);
+          setBlockedQueries(new Set());
+        } else {
+          const loaded = await loadReportSources(compiled.sources, repoFullName, {
+            signal,
+            queriesSql: compiled.sqlQueries.map((q) => q.sql),
+          });
+          if (signal.aborted || getWorkspaceEpoch() !== startEpoch) return;
 
-        const notices = [...loaded.warnings];
+          setNeedsApproval(loaded.needsApproval);
+          setMissingAccess(loaded.missingAccess);
+          setSourceErrors(loaded.errors);
+          notices.push(...loaded.warnings);
 
-        // Skip executing SQL queries that depend on sources awaiting user approval or a data token
-        // so the report stays clean instead of showing noisy "no such table" errors.
-        const pendingSourceNames = [
-          ...loaded.needsApproval.map((a) => a.sourceName),
-          ...loaded.missingAccess.map((m) => m.sourceName),
-        ];
-        const nextBlocked = new Set<string>();
-        const runnableQueries = parsed.sqlQueries.filter((q) => {
-          const usesPending = pendingSourceNames.some((src) =>
-            new RegExp(`\\b${src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(q.sql)
-          );
-          if (usesPending) {
-            nextBlocked.add(q.name);
-            return false;
+          const pendingSourceNames = [
+            ...loaded.needsApproval.map((a) => a.sourceName),
+            ...loaded.missingAccess.map((m) => m.sourceName),
+          ];
+          const nextBlocked = new Set<string>();
+          for (const q of compiled.sqlQueries) {
+            const usesPending = pendingSourceNames.some((src) =>
+              new RegExp(`\\b${src.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(q.sql)
+            );
+            if (usesPending) nextBlocked.add(q.name);
           }
-          return true;
-        });
-        setBlockedQueries(nextBlocked);
+          setBlockedQueries(nextBlocked);
+          tables = loaded.tables;
+          meta = loaded.loadedMeta;
+        }
 
         const tableSchemas: Record<string, ReportSourceColumnSchema[]> = {};
-        for (const s of parsed.sources) {
-          if (s.columns && s.columns.length > 0) {
-            tableSchemas[s.name] = s.columns;
-          }
+        for (const s of compiled.sources) {
+          if (s.columns && s.columns.length > 0) tableSchemas[s.name] = s.columns;
         }
 
-        if (runnableQueries.length > 0) {
-          const execRes = await executeReportQueries(loaded.tables, runnableQueries, {
-            signal,
-            tableSchemas,
-          });
-          if (signal.aborted) return;
-          if (execRes.tableErrors) {
-            for (const [tbl, msg] of Object.entries(execRes.tableErrors)) {
-              notices.push(`Table "${tbl}" failed to load into SQLite: ${msg}`);
-            }
-          }
-          for (const [qName, qRes] of Object.entries(execRes.results)) {
-            if (qRes.truncated) {
-              notices.push(
-                `Query "${qName}" returned more than ${qRes.rows.length.toLocaleString()} rows and was truncated for responsiveness.`
-              );
-            }
-          }
-          setSourceWarnings(notices);
-          setQueryResults(execRes.results);
-          onEngineStatusRef.current?.({
-            isCubicReport: true,
-            loading: false,
-            totalDurationMs: execRes.totalDurationMs,
-            sourcesCount: loaded.loadedMeta.length,
-            queriesCount: runnableQueries.length,
-            loadedMeta: loaded.loadedMeta,
-          });
-        } else {
-          setSourceWarnings(notices);
-          setQueryResults({});
-          onEngineStatusRef.current?.({
-            isCubicReport: true,
-            loading: false,
-            totalDurationMs: 0,
-            sourcesCount: loaded.loadedMeta.length,
-            queriesCount: 0,
-            loadedMeta: loaded.loadedMeta,
-          });
+        const nextSession = await createReportSqlSession(tables, { tableSchemas });
+        if (signal.aborted || getWorkspaceEpoch() !== startEpoch) {
+          nextSession.dispose();
+          return;
         }
+
+        sessionRef.current?.dispose();
+        sessionRef.current = nextSession;
+
+        for (const [tbl, msg] of Object.entries(nextSession.tableErrors)) {
+          notices.push(`Table "${tbl}" failed to load into SQLite: ${msg}`);
+        }
+        setSourceWarnings(notices);
+        setLoadedMeta(meta);
+        setSessionReadyTick((t) => t + 1);
       } catch (err) {
         if (signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
-        setQueryResults({});
-        setFatalError(err instanceof Error ? err.message : 'Failed to execute report.');
+        setFatalError(err instanceof Error ? err.message : 'Failed to initialize report engine.');
         onEngineStatusRef.current?.({
           isCubicReport: true,
           loading: false,
           totalDurationMs: 0,
           sourcesCount: 0,
-          queriesCount: parsed.sqlQueries.length,
+          queriesCount: compiled.sqlQueries.length,
           loadedMeta: [],
         });
       }
-    },
-    [parsed, repoFullName, markdown]
-  );
+    })();
+
+    return () => {
+      controller.abort();
+      sessionRef.current?.dispose();
+      sessionRef.current = null;
+    };
+  }, [compiled, repoFullName, markdown, refreshNonce, localReloadTick, overrideTables]);
+
+  // ==================== STAGE 2: REACTIVE PARAMETERIZED QUERY EXECUTION ====================
+  const activeQueryPlan = useMemo(() => {
+    const requests: SessionQueryRequest[] = [];
+    const bindErrors: Record<string, SqlQueryResult> = {};
+
+    for (const q of compiled.sqlQueries) {
+      if (blockedQueries.has(q.name)) continue;
+      const dep = compiled.queryDeps[q.name];
+      if (dep?.lazy) {
+        const anyOverlayOpen = dep.overlayBinds.some((b) => !isEmptyValue(pageState[b]));
+        if (!anyOverlayOpen) continue;
+      }
+      const bound = buildSqlBindParams(q.params, compiled.state, pageState);
+      if (bound.error) {
+        bindErrors[q.name] = {
+          name: q.name,
+          columns: [],
+          rows: [],
+          durationMs: 0,
+          error: bound.error,
+        };
+        continue;
+      }
+      requests.push({
+        name: q.name,
+        sql: q.sql,
+        params: bound.bindings,
+        paramKey: bound.canonicalKey,
+      });
+    }
+    return { requests, bindErrors };
+  }, [compiled.sqlQueries, compiled.queryDeps, compiled.state, blockedQueries, pageState]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void runPipeline(controller.signal);
-    return () => controller.abort();
-  }, [runPipeline, refreshNonce, localReloadTick]);
+    const session = sessionRef.current;
+    if (!session || session.disposed || sessionReadyTick === 0) return;
+
+    const { requests, bindErrors } = activeQueryPlan;
+    if (Object.keys(bindErrors).length > 0) {
+      setQueryResults((prev) => ({ ...prev, ...bindErrors }));
+    }
+
+    if (requests.length === 0) {
+      onEngineStatusRef.current?.({
+        isCubicReport: true,
+        loading: false,
+        totalDurationMs: session.initDurationMs,
+        sourcesCount: loadedMeta.length,
+        queriesCount: 0,
+        loadedMeta,
+      });
+      return;
+    }
+
+    // Serve immediate cache hits synchronously; only dispatch uncached queries to the worker
+    const hits: Record<string, SqlQueryResult> = {};
+    const misses: SessionQueryRequest[] = [];
+    for (const req of requests) {
+      const cached = session.getCachedResult(req.name, req.paramKey);
+      if (cached) hits[req.name] = cached;
+      else misses.push(req);
+    }
+
+    if (Object.keys(hits).length > 0) {
+      setQueryResults((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [k, v] of Object.entries(hits)) {
+          if (next[k] !== v) {
+            next[k] = v;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+
+    if (misses.length === 0) {
+      const hitMs = Object.values(hits).reduce((s, r) => s + r.durationMs, 0);
+      onEngineStatusRef.current?.({
+        isCubicReport: true,
+        loading: false,
+        totalDurationMs: Math.round(hitMs * 10) / 10,
+        sourcesCount: loadedMeta.length,
+        queriesCount: requests.length,
+        loadedMeta,
+      });
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingQueries(new Set(misses.map((m) => m.name)));
+
+    void session.runQueries(misses).then((res) => {
+      if (cancelled || session.disposed) return;
+      setLoadingQueries(new Set());
+      setQueryResults((prev) => ({ ...prev, ...res }));
+      const totalMs = Object.values(res).reduce((sum, r) => sum + r.durationMs, 0);
+      onEngineStatusRef.current?.({
+        isCubicReport: true,
+        loading: false,
+        totalDurationMs: Math.round(totalMs * 10) / 10,
+        sourcesCount: loadedMeta.length,
+        queriesCount: requests.length,
+        loadedMeta,
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeQueryPlan, sessionReadyTick, loadedMeta]);
+
+  // ==================== ATOMIC STATE MUTATORS + ROUTER URL SYNC ====================
+  const commitNextState = useCallback(
+    (
+      nextState: Record<string, StateValue>,
+      changedKeys: string[],
+      anchorEl?: HTMLElement | null
+    ) => {
+      if (changedKeys.length === 0) return;
+
+      // Capture anchor bounding rect for any overlay variable that just became non-empty
+      if (anchorEl) {
+        const rect = anchorEl.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) {
+          for (const k of changedKeys) {
+            if (overlayBindSet.has(k) && !isEmptyValue(nextState[k])) {
+              overlayAnchorRectRef.current[k] = rect;
+            }
+          }
+        }
+      }
+
+      setActionError(null);
+      setPageState(nextState);
+
+      const nextSearch = buildReportStateQueryString(compiled.state, nextState);
+      if (nextSearch !== lastSyncedUrlSearchRef.current) {
+        lastSyncedUrlSearchRef.current = nextSearch;
+        const touchedOverlay = changedKeys.some((k) => overlayBindSet.has(k));
+        onReportStateSearchChangeRef.current?.(nextSearch, touchedOverlay ? 'push' : 'replace');
+      }
+    },
+    [compiled.state, overlayBindSet]
+  );
+
+  const querySnapshots = useMemo<Record<string, QueryEvalSnapshot>>(() => {
+    const out: Record<string, QueryEvalSnapshot> = {};
+    for (const q of compiled.sqlQueries) {
+      const res = queryResults[q.name];
+      out[q.name] = {
+        rows: res?.rows ?? [],
+        first: res?.rows[0] ?? null,
+        count: res?.rows.length ?? 0,
+        loading: loadingQueries.has(q.name),
+        truncated: Boolean(res?.truncated),
+        error: res?.error ?? null,
+      };
+    }
+    return out;
+  }, [compiled.sqlQueries, queryResults, loadingQueries]);
+
+  const handleSetStateValue = useCallback(
+    (name: string, value: StateValue, anchorEl?: HTMLElement | null) => {
+      const spec = compiled.state[name];
+      if (!spec) return;
+      const res = applyStateActions(
+        compiled.state,
+        pageState,
+        [
+          {
+            kind: 'set',
+            values: {
+              [name]: {
+                source: JSON.stringify(value),
+                ast:
+                  Array.isArray(value)
+                    ? {
+                        kind: 'array',
+                        elements: value.map((v) => ({ kind: 'literal', value: v })),
+                      }
+                    : value && typeof value === 'object'
+                      ? { kind: 'literal', value: null }
+                      : { kind: 'literal', value: value as string | number | boolean | null },
+              },
+            },
+          },
+        ],
+        { queries: querySnapshots }
+      );
+      if (spec.type === 'date_range') {
+        const next = { ...pageState, [name]: value };
+        commitNextState(next, [name], anchorEl);
+        return;
+      }
+      if (res.error) {
+        setActionError(res.error);
+        return;
+      }
+      commitNextState(res.state, res.changedKeys, anchorEl);
+    },
+    [compiled.state, pageState, querySnapshots, commitNextState]
+  );
+
+  const handleToggleListValue = useCallback(
+    (name: string, item: string | number, anchorEl?: HTMLElement | null) => {
+      const res = applyStateActions(
+        compiled.state,
+        pageState,
+        [
+          {
+            kind: 'toggle',
+            values: {
+              [name]: { source: JSON.stringify(item), ast: { kind: 'literal', value: item } },
+            },
+          },
+        ],
+        { queries: querySnapshots }
+      );
+      if (res.error) {
+        setActionError(res.error);
+        return;
+      }
+      commitNextState(res.state, res.changedKeys, anchorEl);
+    },
+    [compiled.state, pageState, querySnapshots, commitNextState]
+  );
+
+  const handleRunActions = useCallback(
+    (
+      actions: readonly StateAction[],
+      rowsScope: Record<string, Record<string, unknown>> | undefined,
+      anchorEl?: HTMLElement | null
+    ) => {
+      const res = applyStateActions(compiled.state, pageState, actions, {
+        queries: querySnapshots,
+        rows: rowsScope,
+      });
+      if (res.error) {
+        setActionError(res.error);
+        return;
+      }
+      commitNextState(res.state, res.changedKeys, anchorEl);
+    },
+    [compiled.state, pageState, querySnapshots, commitNextState]
+  );
+
+  const runtime: ReportNodeRuntime = useMemo(
+    () => ({
+      stateDefs: compiled.state,
+      state: pageState,
+      queryResults,
+      querySnapshots,
+      sqlByName,
+      blockedQueries,
+      repoFullName,
+      onClickIssueRef,
+      onSetStateValue: handleSetStateValue,
+      onToggleListValue: handleToggleListValue,
+      onRunActions: handleRunActions,
+    }),
+    [
+      compiled.state,
+      pageState,
+      queryResults,
+      querySnapshots,
+      sqlByName,
+      blockedQueries,
+      repoFullName,
+      onClickIssueRef,
+      handleSetStateValue,
+      handleToggleListValue,
+      handleRunActions,
+    ]
+  );
+
+  const rootEvalCtx = useMemo<ExprEvalContext>(
+    () => ({ state: pageState, queries: querySnapshots }),
+    [pageState, querySnapshots]
+  );
 
   // Deduplicate cross-repo approval prompts by (reportRepo -> dataRepo)
   const approvalsByPair = useMemo(() => {
@@ -261,7 +604,6 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     return Array.from(map.entries());
   }, [needsApproval]);
 
-  // Deduplicate missingAccess by repoFullName so we show one clean connect card per private data repo
   const missingByRepo = useMemo(() => {
     const map = new Map<string, MissingSourceAccess[]>();
     for (const m of missingAccess) {
@@ -270,11 +612,12 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       list.push(m);
       map.set(key, list);
     }
-    return Array.from(map.values());
+    return Array.from(map.entries());
   }, [missingAccess]);
 
-  const handleApproveCrossRepo = async (pairKey: string, reportRepo: string, dataRepo: string) => {
-    setApprovingPair(pairKey);
+  const handleApprovePair = async (reportRepo: string, dataRepo: string) => {
+    const key = `${reportRepo.toLowerCase()}->${dataRepo.toLowerCase()}`;
+    setApprovingPair(key);
     try {
       await syncEngine.grantReportSourceAccess(reportRepo, dataRepo);
       setLocalReloadTick((t) => t + 1);
@@ -283,364 +626,322 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     }
   };
 
-  const handleSaveDataToken = async (targetRepo: string) => {
-    const raw = (tokenInputs[targetRepo] ?? '').trim();
-    if (!raw) return;
-    setSavingRepo(targetRepo);
-    setTokenErrors((prev) => ({ ...prev, [targetRepo]: null }));
+  const handleSaveDataToken = async (repo: string) => {
+    const raw = (tokenInputs[repo] ?? '').trim();
+    if (!raw) {
+      setTokenErrors((prev) => ({
+        ...prev,
+        [repo]: 'Paste a Fine-Grained Personal Access Token with Contents: Read-only.',
+      }));
+      return;
+    }
+    setSavingRepo(repo);
+    setTokenErrors((prev) => ({ ...prev, [repo]: null }));
     try {
-      await syncEngine.saveReportDataToken(targetRepo, raw);
-      // Also record explicit cross-repo consent so the report loads immediately in one step
-      if (repoFullName && repoFullName.toLowerCase() !== targetRepo.toLowerCase()) {
-        await syncEngine.grantReportSourceAccess(repoFullName, targetRepo);
+      await syncEngine.saveReportDataToken(repo, raw);
+      if (repoFullName && repoFullName.toLowerCase() !== repo.toLowerCase()) {
+        await syncEngine.grantReportSourceAccess(repoFullName, repo);
       }
-      setTokenInputs((prev) => ({ ...prev, [targetRepo]: '' }));
+      setTokenInputs((prev) => ({ ...prev, [repo]: '' }));
       setLocalReloadTick((t) => t + 1);
     } catch (err) {
       setTokenErrors((prev) => ({
         ...prev,
-        [targetRepo]: err instanceof Error ? err.message : 'Failed to save data token.',
+        [repo]: err instanceof Error ? err.message : 'Failed to validate token.',
       }));
     } finally {
       setSavingRepo(null);
     }
   };
 
-  if (!parsed.isCubicReport) {
+  // Plain Markdown fallback when not a Cubic Report
+  if (!compiled.isCubicReport) {
     return (
-      <MarkdownRenderer
-        markdown={markdown}
-        repoFullName={repoFullName}
-        defaultBranch={defaultBranch}
-        onClickIssueRef={onClickIssueRef}
+      <ReportNodeRenderer
+        node={{
+          id: 'plain-prose',
+          kind: 'prose',
+          markdown,
+          interpolate: false,
+        }}
+        runtime={runtime}
+        evalCtx={rootEvalCtx}
       />
     );
   }
 
-  const allNotices = [...parsed.warnings, ...sourceWarnings];
-  const resetKey = `${repoFullName ?? ''}::${markdown.length}::${localReloadTick}::${refreshNonce}`;
+  // Group consecutive `width: 'half'` top-level charts/tables into clean 2-column rows
+  const renderRows: ({ kind: 'single'; node: ReportNode } | { kind: 'pair'; nodes: ReportNode[] })[] = [];
+  for (let i = 0; i < compiled.nodes.length; i++) {
+    const cur = compiled.nodes[i];
+    const next = compiled.nodes[i + 1];
+    const curHalf = (cur.kind === 'chart' || cur.kind === 'table') && cur.width === 'half';
+    const nextHalf = next && (next.kind === 'chart' || next.kind === 'table') && next.width === 'half';
+    if (curHalf && nextHalf) {
+      renderRows.push({ kind: 'pair', nodes: [cur, next] });
+      i += 1;
+    } else {
+      renderRows.push({ kind: 'single', node: cur });
+    }
+  }
+
+  const compileErrors = compiled.diagnostics.filter((d) => d.severity === 'error');
+  const compileWarnings = compiled.diagnostics.filter((d) => d.severity === 'warning');
 
   return (
-    <div className="space-y-3">
-      {/* Cross-repo data source consent prompt (prevents untrusted Discussions from reading other repos silently) */}
-      {approvalsByPair.map(([pairKey, entries]) => {
-        const first = entries[0];
+    <div className="space-y-4">
+      {/* Compiler Errors (especially helpful when authoring / previewing v2 reports) */}
+      {compileErrors.length > 0 && (
+        <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3.5 text-[12.5px] text-[var(--danger-fg)] space-y-1">
+          <div className="font-semibold flex items-center gap-1.5">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Report definition has {compileErrors.length}{' '}
+              {compileErrors.length === 1 ? 'error' : 'errors'}
+            </span>
+          </div>
+          <ul className="list-disc pl-5 space-y-0.5 text-[12px]">
+            {compileErrors.slice(0, 8).map((err, idx) => (
+              <li key={idx}>
+                <span className="font-mono-tabular">
+                  {err.path}
+                  {err.line ? `:${err.line}` : ''}
+                </span>
+                : {err.message}
+                {err.suggestion ? ` (did you mean "${err.suggestion}"?)` : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Cross-Repo Explicit Consent Cards */}
+      {approvalsByPair.map(([pairKey, items]) => {
+        const first = items[0];
+        const busy = approvingPair === pairKey;
         return (
           <div
             key={pairKey}
             className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 space-y-2.5"
           >
             <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="w-8 h-8 rounded-md bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 mt-0.5">
                 <ShieldCheck className="w-4 h-4" />
               </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+              <div className="min-w-0 flex-1">
+                <h4 className="text-[13px] font-semibold text-[var(--text-primary)]">
                   Approve cross-repository data access
-                </div>
-                <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
+                </h4>
+                <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
                   Reports in <code className="font-mono-tabular">{first.reportRepo}</code> want to
                   read data from <code className="font-mono-tabular">{first.dataRepo}</code>.
                   Approve once to allow reports in this repository to load data from{' '}
                   <code className="font-mono-tabular">{first.dataRepo}</code>.
                 </p>
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  Paths requested:{' '}
-                  {entries.map((e) => (
-                    <code key={e.sourceName} className="font-mono-tabular mr-2">
-                      {e.path}
-                    </code>
-                  ))}
-                  · Visualizations using this data will render once approved.
+                <div className="text-[11.5px] text-[var(--text-muted)] mt-1.5 font-mono-tabular">
+                  Paths requested: {items.map((x) => x.path).join(', ')}
+                </div>
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleApprovePair(first.reportRepo, first.dataRepo)}
+                    className="h-[30px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {busy ? 'Approving…' : `Approve & Load ${first.dataRepo}`}
+                  </button>
                 </div>
               </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={approvingPair === pairKey}
-                onClick={() =>
-                  void handleApproveCrossRepo(pairKey, first.reportRepo, first.dataRepo)
-                }
-                className="px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12.5px] font-medium disabled:opacity-40 cursor-pointer"
-              >
-                {approvingPair === pairKey ? 'Approving…' : `Approve & Load ${first.dataRepo}`}
-              </button>
             </div>
           </div>
         );
       })}
 
-      {/* Inline per-repo Fine-Grained PAT connect card when a private data repo returns 401/403/404 */}
-      {missingByRepo.map((entries) => {
-        const first = entries[0];
-        const repoKey = first.repoFullName;
-        const val = tokenInputs[repoKey] ?? '';
-        const repoError = tokenErrors[repoKey];
+      {/* Missing Private Data-Repo Token Prompts */}
+      {missingByRepo.map(([, items]) => {
+        const repo = items[0].repoFullName;
+        const saving = savingRepo === repo;
+        const repoTokenErr = tokenErrors[repo];
         return (
           <div
-            key={repoKey}
+            key={repo}
             className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 space-y-3"
           >
             <div className="flex items-start gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 mt-0.5">
+              <div className="w-8 h-8 rounded-md bg-[var(--accent-soft)] text-[var(--accent-fg)] flex items-center justify-center shrink-0 mt-0.5">
                 <KeyRound className="w-4 h-4" />
               </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                  Connect data repo <code className="font-mono-tabular">{repoKey}</code>
-                </div>
-                <p className="text-[12.5px] text-[var(--text-secondary)] leading-relaxed">
-                  Cubic intentionally does not request repository source-code access on its main GitHub App.
-                  {first.hadDedicatedToken
-                    ? ' Your saved token for this repository was rejected or could not find the path.'
-                    : ' To load private report data from this repo, create a GitHub Fine-Grained token scoped strictly to '}
-                  {!first.hadDedicatedToken && (
-                    <>
-                      <code className="font-mono-tabular">{repoKey}</code> with{' '}
-                      <strong>Contents: Read-only</strong> and paste it below.
-                    </>
-                  )}
+              <div className="min-w-0 flex-1">
+                <h4 className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  Connect private data repository:{' '}
+                  <code className="font-mono-tabular text-[12.5px]">{repo}</code>
+                </h4>
+                <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                  Cubic doesn&apos;t request source-code access for your main sign-in. To load{' '}
+                  <code className="font-mono-tabular">{items.map((x) => x.path).join(', ')}</code>,
+                  create a <strong>Fine-Grained PAT</strong> scoped only to{' '}
+                  <code className="font-mono-tabular">{repo}</code> with{' '}
+                  <strong>Contents: Read-only</strong>. It is stored locally in your browser.
                 </p>
-                <div className="text-[11.5px] text-[var(--text-muted)]">
-                  Paths requested:{' '}
-                  {entries.map((e) => (
-                    <code key={e.sourceName} className="font-mono-tabular mr-2">
-                      {e.path}
-                    </code>
-                  ))}
-                  · Visualizations using this data will render once approved.
+                <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+                  <input
+                    type="password"
+                    value={tokenInputs[repo] ?? ''}
+                    onChange={(e) =>
+                      setTokenInputs((prev) => ({ ...prev, [repo]: e.target.value }))
+                    }
+                    placeholder="github_pat_..."
+                    className="h-[32px] flex-1 min-w-[220px] px-2.5 rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveDataToken(repo)}
+                    className="h-[32px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {saving ? 'Verifying…' : 'Save & Load'}
+                  </button>
+                  <a
+                    href="https://github.com/settings/personal-access-tokens/new"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-[32px] px-2.5 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
+                  >
+                    <span>Create token on GitHub</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
+                {repoTokenErr && (
+                  <p className="mt-2 text-[12px] text-[var(--danger-fg)]">{repoTokenErr}</p>
+                )}
               </div>
             </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              <input
-                type="password"
-                autoComplete="off"
-                aria-label={`GitHub Fine-Grained token for ${repoKey}`}
-                value={val}
-                onChange={(e) =>
-                  setTokenInputs((prev) => ({ ...prev, [repoKey]: e.target.value }))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && val.trim()) {
-                    void handleSaveDataToken(repoKey);
-                  }
-                }}
-                placeholder="github_pat_…"
-                className="flex-1 min-w-[220px] px-3 py-1.5 text-[12.5px] rounded-md border border-[var(--border-default)] bg-[var(--bg-input)] text-[var(--text-primary)] font-mono-tabular placeholder:text-[var(--text-faint)] outline-none focus:border-[var(--accent)]"
-              />
-              <button
-                type="button"
-                disabled={!val.trim() || savingRepo === repoKey}
-                onClick={() => void handleSaveDataToken(repoKey)}
-                className="px-3 py-1.5 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] text-[12.5px] font-medium disabled:opacity-40 cursor-pointer disabled:cursor-default"
-              >
-                {savingRepo === repoKey ? 'Saving…' : 'Save & Load'}
-              </button>
-              <a
-                href="https://github.com/settings/personal-access-tokens/new"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)]"
-              >
-                Create token on GitHub
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            </div>
-
-            <div className="text-[11px] text-[var(--text-muted)]">
-              Stored locally in your browser&apos;s IndexedDB only (never sent to Cubic servers, never embedded in Discussions, and automatically cleared when you sign out). Manage anytime in Settings.
-            </div>
-            {repoError && <div className="text-[12px] text-[var(--danger)]">{repoError}</div>}
           </div>
         );
       })}
 
-      {/* Parse warnings / source errors / fatal errors */}
-      {(allNotices.length > 0 || sourceErrors.length > 0 || fatalError) && (
-        <div className="rounded-lg border border-[var(--border-default)] bg-[var(--warning-soft)] px-3.5 py-2.5 text-[12px] text-[var(--warning-fg)] space-y-1">
-          <div className="flex items-center gap-1.5 font-medium">
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-            Report notices
-          </div>
-          {fatalError && <div>{fatalError}</div>}
-          {allNotices.map((w, idx) => (
-            <div key={`w-${idx}`}>{w}</div>
-          ))}
-          {sourceErrors.map((e, idx) => (
-            <div key={`e-${idx}`}>
-              Source <code className="font-mono-tabular">{e.sourceName}</code> ({e.repoFullName}/{e.path}): {e.message}
+      {/* Source / Fatal / Action Errors */}
+      {sourceErrors.length > 0 && (
+        <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3 text-[12px] text-[var(--danger-fg)] space-y-1">
+          {sourceErrors.map((err, idx) => (
+            <div key={idx} className="flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>
+                <strong>{err.sourceName}</strong> ({err.repoFullName}/{err.path}): {err.message}
+              </span>
             </div>
           ))}
         </div>
       )}
 
-      {/* Render blocks in document order, pairing consecutive width: half charts/tables into 2-column rows */}
-      {(() => {
-        const isBlockedBlock = (b: ReportBlock): boolean => {
-          if (blockedQueries.size === 0) return false;
-          if (b.kind === 'sql') return blockedQueries.has(b.name);
-          if (b.kind === 'kpi') {
-            return b.items.length > 0 && b.items.every((item) => blockedQueries.has(item.query));
-          }
-          if (b.kind === 'chart' && b.config) return blockedQueries.has(b.config.query);
-          if (b.kind === 'table' && b.config) return blockedQueries.has(b.config.query);
-          return false;
-        };
+      {fatalError && (
+        <div className="rounded-lg border border-[var(--danger)]/35 bg-[var(--danger-soft)] p-3 text-[12.5px] text-[var(--danger-fg)]">
+          {fatalError}
+        </div>
+      )}
 
-        const isHalfVisual = (b: ReportBlock) =>
-          !isBlockedBlock(b) &&
-          ((b.kind === 'chart' && b.config?.width === 'half') ||
-            (b.kind === 'table' && b.config?.width === 'half'));
+      {actionError && (
+        <div className="rounded-lg border border-[var(--warning)]/35 bg-[var(--warning-soft)] px-3 py-2 text-[12px] text-[var(--warning-fg)]">
+          {actionError}
+        </div>
+      )}
 
-        const renderBlock = (block: ReportBlock, compactMargin = false): React.ReactNode => {
-          if (isBlockedBlock(block)) return null;
-          if (block.kind === 'markdown') {
+      {/* Warnings */}
+      {(compileWarnings.length > 0 || sourceWarnings.length > 0) && (
+        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[11.5px] text-[var(--text-muted)] space-y-0.5">
+          {compileWarnings.map((w, i) => (
+            <div key={`cw-${i}`}>Note: {w.message}</div>
+          ))}
+          {sourceWarnings.map((w, i) => (
+            <div key={`sw-${i}`}>Note: {w}</div>
+          ))}
+        </div>
+      )}
+
+      {/* Main Document Flow */}
+      <div className="space-y-4">
+        {renderRows.map((entry, idx) => {
+          if (entry.kind === 'pair') {
             return (
-              <MarkdownRenderer
-                key={block.id}
-                markdown={block.content}
-                repoFullName={repoFullName}
-                defaultBranch={defaultBranch}
-                onClickIssueRef={onClickIssueRef}
-              />
-            );
-          }
-
-          if (block.kind === 'sql') {
-            const res = queryResults[block.name];
-            // Keep the document clean: successful SQL definitions are inspectable via the </>
-            // icon on each visualization; only surface inline cards here if a query errored.
-            if (!res?.error) return null;
-            return (
-              <div
-                key={block.id}
-                className="rounded-md border border-[var(--danger)]/35 bg-[var(--danger-soft)] px-3.5 py-2.5 space-y-1.5"
-              >
-                <div className="flex items-center justify-between text-[11.5px] font-mono-tabular text-[var(--danger)]">
-                  <span className="font-semibold">SQL error · {block.name}</span>
-                  <span>{res.durationMs}ms</span>
-                </div>
-                <div className="text-[12px] text-[var(--danger)]">{res.error}</div>
-                <pre className="m-0 pt-1 text-[11.5px] font-mono-tabular text-[var(--text-secondary)] overflow-x-auto whitespace-pre-wrap">
-                  {block.sql}
-                </pre>
+              <div key={`pair-${idx}`} className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                {entry.nodes.map((node) => (
+                  <div key={node.id} className="min-w-0">
+                    <ReportBlockErrorBoundary
+                      label={node.kind}
+                      resetKey={`${node.id}-${refreshNonce}-${localReloadTick}`}
+                    >
+                      <ReportNodeRenderer
+                        node={node}
+                        runtime={runtime}
+                        evalCtx={rootEvalCtx}
+                        compactMargin={true}
+                      />
+                    </ReportBlockErrorBoundary>
+                  </div>
+                ))}
               </div>
             );
           }
 
-          if (block.kind === 'kpi') {
-            if (block.parseError) {
-              return (
-                <div
-                  key={block.id}
-                  className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
-                >
-                  KPI block error: {block.parseError}
-                </div>
-              );
-            }
-            return (
-              <ReportBlockErrorBoundary key={block.id} label="KPI block" resetKey={resetKey}>
-                <ReportKpiGrid
-                  items={block.items}
-                  variant={block.variant}
-                  queryResults={queryResults}
-                  sqlByName={sqlByName}
-                />
-              </ReportBlockErrorBoundary>
-            );
-          }
-
-          if (block.kind === 'chart') {
-            if (block.parseError || !block.config) {
-              return (
-                <div
-                  key={block.id}
-                  className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
-                >
-                  Chart block error: {block.parseError ?? 'Invalid chart config.'}
-                </div>
-              );
-            }
-            return (
-              <ReportBlockErrorBoundary key={block.id} label="Chart block" resetKey={resetKey}>
-                <ReportChart
-                  config={block.config}
-                  result={queryResults[block.config.query]}
-                  sqlText={sqlByName[block.config.query]}
-                  compactMargin={compactMargin}
-                />
-              </ReportBlockErrorBoundary>
-            );
-          }
-
-          if (block.kind === 'table') {
-            if (block.parseError || !block.config) {
-              return (
-                <div
-                  key={block.id}
-                  className="rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger)]"
-                >
-                  Table block error: {block.parseError ?? 'Invalid table config.'}
-                </div>
-              );
-            }
-            return (
-              <ReportBlockErrorBoundary key={block.id} label="Table block" resetKey={resetKey}>
-                <ReportDataTable
-                  config={block.config}
-                  result={queryResults[block.config.query]}
-                  sqlText={sqlByName[block.config.query]}
-                  compactMargin={compactMargin}
-                  onClickIssueRef={onClickIssueRef}
-                />
-              </ReportBlockErrorBoundary>
-            );
-          }
-
-          return null;
-        };
-
-        // Group consecutive half-width visuals (skipping hidden valid SQL blocks between them)
-        const nodes: React.ReactNode[] = [];
-        let halfGroup: ReportBlock[] = [];
-        const flushHalfGroup = () => {
-          if (halfGroup.length === 0) return;
-          const groupKey = halfGroup.map((b) => b.id).join('+');
-          nodes.push(
-            <div
-              key={`row-${groupKey}`}
-              className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-6 my-6 items-start"
+          const node = entry.node;
+          return (
+            <ReportBlockErrorBoundary
+              key={node.id}
+              label={node.kind}
+              resetKey={`${node.id}-${refreshNonce}-${localReloadTick}`}
             >
-              {halfGroup.map((hb) => (
-                <div key={hb.id} className="min-w-0">
-                  {renderBlock(hb, true)}
-                </div>
-              ))}
-            </div>
+              <ReportNodeRenderer
+                node={node}
+                runtime={runtime}
+                evalCtx={rootEvalCtx}
+              />
+            </ReportBlockErrorBoundary>
           );
-          halfGroup = [];
-        };
+        })}
+      </div>
 
-        for (const block of parsed.blocks) {
-          if (isBlockedBlock(block)) continue;
-          if (block.kind === 'sql' && !queryResults[block.name]?.error) {
-            continue;
-          }
-          if (isHalfVisual(block)) {
-            halfGroup.push(block);
-          } else {
-            flushHalfGroup();
-            const rendered = renderBlock(block, false);
-            if (rendered !== null) nodes.push(rendered);
-          }
-        }
-        flushHalfGroup();
-        return nodes;
-      })()}
+      {/* Unified Overlays (`modal` | `drawer` | `popover`) */}
+      {compiled.overlays.map((ov) => {
+        const isOpen = !isEmptyValue(pageState[ov.bind]);
+        const title = ov.title ? evaluateTemplateString(ov.title, rootEvalCtx) : undefined;
+        const subtitle = ov.subtitle ? evaluateTemplateString(ov.subtitle, rootEvalCtx) : undefined;
+        return (
+          <ReportOverlay
+            key={ov.id}
+            open={isOpen}
+            presentation={ov.presentation}
+            size={ov.size}
+            title={title}
+            subtitle={subtitle}
+            anchorRect={overlayAnchorRectRef.current[ov.bind] ?? null}
+            onDismiss={() => {
+              const spec = compiled.state[ov.bind];
+              if (spec) {
+                handleSetStateValue(ov.bind, spec.default);
+              }
+            }}
+          >
+            {isOpen &&
+              ov.children.map((child) => (
+                <ReportBlockErrorBoundary
+                  key={child.id}
+                  label={child.kind}
+                  resetKey={`${child.id}-${String(pageState[ov.bind] ?? '')}`}
+                >
+                  <ReportNodeRenderer
+                    node={child}
+                    runtime={runtime}
+                    evalCtx={rootEvalCtx}
+                    compactMargin={true}
+                  />
+                </ReportBlockErrorBoundary>
+              ))}
+          </ReportOverlay>
+        );
+      })}
+
+      {/* Keep defaultBranch referenced cleanly */}
+      {defaultBranch ? null : null}
     </div>
   );
 };

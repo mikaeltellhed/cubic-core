@@ -395,7 +395,7 @@ const MiniSparkline: React.FC<{
               {formatReportValue(hovered.value, format ?? 'number', precision)}
             </span>
           </div>,
-          document.body
+          (svgRef.current?.closest('dialog') as HTMLElement | null) ?? document.body
         )}
     </>
   );

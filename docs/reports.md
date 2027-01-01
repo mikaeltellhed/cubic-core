@@ -623,30 +623,123 @@ ORDER BY l.case_id
 
 ---
 
-## Testing Reports Locally & Auto-Syncing from Git (`.cubic/reports/`)
+## Interactive Reports (v2)
 
-To review report changes in pull requests and prevent drift between your repository and GitHub Discussions, keep report Markdown files in `.cubic/reports/*.md`, validate them in CI with `cubic-report`, and sync merged changes to Discussions with a GitHub Action.
+Reports v2 turns static Markdown dashboards into **interactive, shareable data apps** while staying 100% backwards-compatible with v1 reports, zero-backend, and zero-`eval`.
 
-### 1. Validate Before Publishing (`pnpm report:check`)
+**Mental model:** *Declare state → Query data → Compose views → Change state.*
 
-Cubic ships a zero-server CLI that parses your report, loads local JSON/JSONL/CSV files (or directories), executes every SQL query in real `sql.js`, and verifies that every `kpi`, `chart`, and `table` column reference matches the actual SQL output:
+### 1. Frontmatter `state:` & Shareable URL Params (`?r.*`)
 
-```bash
-# Single source shorthand
-pnpm report:check .cubic/reports/evals.md --data results.json
+Declare page-level reactive variables under `state:` in frontmatter (`reportVersion: 2` is optional and auto-enabled whenever `state:` or v2 blocks are present). Opt any variable into the URL with `url: true` (or a shorter alias like `url: case`) — Cubic automatically serializes non-default values under the `?r.*` namespace (e.g. `?r.case=007&r.cmp=007&r.cmp=042`), preserves leading zeros on strings, and copies the exact filtered/overlay state when clicking **Copy link**.
 
-# Multiple named sources (files or directories)
-pnpm report:check .cubic/reports/evals.md \
-  --data cases=epd-e2e/cases.json \
-  --data history=epd-e2e/history.jsonl
-
-# Machine-readable JSON output for CI scripts
-pnpm report:check .cubic/reports/evals.md --data results=results.json --json
+```yaml
+---
+reportVersion: 2
+title: Nightly Eval Explorer
+layout: dashboard
+sources:
+  results:
+    repo: your-org/eval-results
+    path: nightly/results.json
+state:
+  model:         { type: "string?",  default: null, url: true }
+  outcome:       { type: "string?",  default: null, url: true }
+  search:        { type: string,     default: "",   url: q }
+  selected_case: { type: "string?",  default: null, url: case }
+  compare_cases: { type: "string[]", default: [],   url: cmp, maxItems: 6 }
+  trend_days:    { type: number,     default: 30,   url: days, enum: [7, 30, 90] }
+---
 ```
 
-Exits with code `0` when all queries and column bindings pass, or `1` with exact block-level errors.
+- **Supported types:** `string`, `string?`, `number`, `number?`, `boolean`, `boolean?`, `string[]`, `number[]`, `date_range`. Always quote `"string[]"` / `"number[]"` / `"string?"` inside YAML flow mappings (`{ ... }`), and always provide `type` when `default` is `null` or `[]`.
+- **Optional constraints:** `enum`, `min`, `max`, `maxLength`, `maxItems`. Invalid URL params or actions are rejected safely without breaking the page.
 
-### 2. GitHub Action: Auto-Sync `.cubic/reports/*.md` → Discussions
+### 2. Pure Standard SQLite Parameterization
+
+Reference any declared state variable directly as `$name` in standard SQLite queries — zero custom macro preprocessors:
+
+- **Scalars:** `WHERE ($model IS NULL OR model = $model)`
+- **Lists (`string[]` / `number[]`):** Bound as JSON text; query with SQLite's built-in `json_each`:
+  ```sql
+  WHERE case_id IN (SELECT value FROM json_each($compare_cases))
+  ```
+- **Date windows:** `WHERE run_date >= DATE((SELECT MAX(run_date) FROM results), '-' || $trend_days || ' days')`
+- **Small multiples (`match:`):** Instead of running N queries inside a repeater, run one partitioned SQL query and slice rows per item in O(1) via `match: { case_id: row.case_id }` on nested `chart`, `table`, or `repeat` nodes.
+- **Lazy overlays:** SQL queries referenced *only* inside an `overlay` automatically defer execution until that overlay's `bind:` variable is non-empty, then run in ~1–5 ms against the resident SQLite worker session.
+
+### 3. Composable Primitives & Expressions
+
+v2 adds four top-level fences alongside `sql`, `kpi`, `chart`, and `table`:
+
+| Fence | Purpose |
+|---|---|
+| ` ```controls ` | Toolbar of interactive `select` (`dropdown` \| `segmented`), `search`, `toggle`, `date_range`, and `button` controls |
+| ` ```repeat ` | Data-driven repeater (`list` or `grid`) rendering any nested node tree per row (`query:` or `fromJson:`, `as:` alias, `rowKey:`, `pageSize:`) |
+| ` ```overlay ` | Unified popup (`presentation: modal \| drawer \| popover`, `size: sm \| md \| lg \| xl`, `bind: <stateVar>`) with native Escape & deep-link support |
+| ` ```view ` | Conditional or arbitrary nested layout container (`when:`, `row`, `stack`, `grid`, `details`) |
+
+Inside `controls`, `repeat`, `overlay`, and `view`, compose any of the **18 name-as-key primitives**:
+- **Layout:** `row`, `stack`, `grid` (`columns: 1..4`), `details`, `repeat`
+- **Overlay:** `overlay`
+- **Controls:** `select`, `search`, `toggle`, `date_range`, `button`
+- **Display:** `text`, `markdown`, `badge`, `progress`, `sparkline` (`fromJson:`), `chart`, `table`, `kpi` (query-backed or literal)
+
+::: v-pre
+**Expressions & safe prose interpolation:**
+- Scopes: `state.<var>`, `row.<col>` (or `<asAlias>.<col>` inside `repeat`), and `queries.<name>.first.<col> | .count | .loading | .truncated`.
+- Operators: `?:`, `??`, `||`, `&&`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` (arrays), `.length`, and pipe formatters (`{{row.score | percent}}`, `| number`, `| integer`, `| currency`, `| compact`, `| date`, `| duration_s`, `| bytes`).
+- **YAML rule:** Always quote strings starting with `{{` or `!` in YAML (`value: "{{row.name}}"`, `when: "!state.only_failed"`).
+:::
+- **Atomic actions (`onClick` / `onRowClick`):** Pure state mutations evaluated against a single snapshot and committed atomically:
+  - `set: { selected_case: row.case_id }`
+  - `toggle: { compare_cases: row.case_id }` *(toggles membership for list vars; sets/resets for scalars)*
+  - `reset: all` or `reset: [model, outcome, search]`
+
+See the complete runnable flagship example in [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-issues/blob/main/docs/examples/nightly-eval-explorer.md) (paired with `docs/examples/nightly-eval-results.json`).
+
+---
+
+## Testing Reports Locally & Auto-Syncing from Git (`.cubic/reports/`)
+
+To review report changes in pull requests — and give coding agents a tight build-validate-preview loop — keep report Markdown files in `.cubic/reports/*.md`, inspect the live schema, headless test-render across interactive states, preview visually in the browser, and sync merged changes to Discussions with a GitHub Action.
+
+### 1. Discover the Schema & Validate (`pnpm report:check`)
+
+Cubic ships a zero-server CLI that compiles your report with the exact browser compiler, loads local JSON/JSONL/CSV files (or directories), executes every SQL query in real `sql.js`, cross-checks exact column names & state bindings, and can headless test-render the resolved component tree across any `--state` combination:
+
+```bash
+# Print the authoritative v2 Interactive Reports schema (ideal for coding agents)
+pnpm report:check --schema
+
+# Validate queries, state bindings, and column references against local fixture data
+pnpm report:check .cubic/reports/evals.md --data results=results.json
+
+# Headless test-render the default view AND an interactive overlay/comparison state
+pnpm report:check docs/examples/nightly-eval-explorer.md \
+  --data results=docs/examples/nightly-eval-results.json \
+  --state selected_case=007 \
+  --state compare_cases=007 \
+  --state compare_cases=042 \
+  --render
+
+# Machine-readable JSON output for CI scripts & coding agents
+pnpm report:check .cubic/reports/evals.md --data results=results.json --render --json
+```
+
+Exits with code `0` when all queries, expressions, and bindings pass, or `1` with exact file-line diagnostics and "did you mean" suggestions.
+
+### 2. Live Visual Preview (`pnpm report:preview`)
+
+Preview any local report Markdown file with local JSON/JSONL/CSV fixtures in your real browser — with instant live reload on file save, Light/Dark mode toggle, and shareable `?r.*` URL bar:
+
+```bash
+pnpm report:preview docs/examples/nightly-eval-explorer.md \
+  --data results=docs/examples/nightly-eval-results.json
+# Opens at http://localhost:5175/__preview
+```
+
+### 3. GitHub Action: Auto-Sync `.cubic/reports/*.md` → Discussions
 
 Add `.github/workflows/sync-cubic-reports.yml` to your repository so every merged PR touching `.cubic/reports/*.md` automatically creates or updates the matching GitHub Discussion (no `Contents` permission needed on Cubic's GitHub App):
 

@@ -1,8 +1,13 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { parseReportMarkdown, type ReportSourceFormat } from '../src/services/reports/parser';
+import { compileReport } from '../src/services/reports/compiler';
 import { parseTextToRowsWithWarnings } from '../src/services/reports/dataLoader';
-import { validateReportDocument } from '../src/services/reports/validator';
+import type { ReportSourceFormat } from '../src/services/reports/parser';
+import { getReportSchemaDoc } from '../src/services/reports/schema';
+import {
+  formatRenderSnapshotText,
+  validateReportDocument,
+} from '../src/services/reports/validator';
 
 function inferFormat(fileName: string, override?: ReportSourceFormat): ReportSourceFormat {
   if (override) return override;
@@ -40,8 +45,7 @@ function loadLocalDataPath(
   if (st.isFile()) {
     const name = basename(abs);
     const text = readFileSync(abs, 'utf8');
-    const parsed = parseTextToRowsWithWarnings(text, inferFormat(name, format), pathKey, name);
-    return parsed;
+    return parseTextToRowsWithWarnings(text, inferFormat(name, format), pathKey, name);
   }
 
   if (st.isDirectory()) {
@@ -71,13 +75,21 @@ function loadLocalDataPath(
 
 function printUsage(): void {
   console.log(`Usage:
-  pnpm report:check <report.md> [--data [source=]path ...] [--json]
+  pnpm report:check --schema
+  pnpm report:check <report.md> [--data [source=]path ...] [--state key=value ...] [--render] [--json]
+
+Options:
+  --schema                Print the authoritative v2 Interactive Reports schema as JSON
+  --data [source=]path    Bind a local JSON/JSONL/CSV file or directory to a report source
+  --state key=value       Override a declared page state variable (repeatable for lists/states)
+  --render                Headless test-render the resolved component tree & open overlays
+  --json                  Output machine-readable JSON diagnostics (and render snapshot with --render)
 
 Examples:
+  pnpm report:check --schema
   pnpm report:check .cubic/reports/evals.md --data results=results.json
-  pnpm report:check report.md --data results.json
-  pnpm report:check report.md --data cases=cases.json --data history=history.jsonl
-  pnpm report:check report.md --data runs=runs/ --json`);
+  pnpm report:check .cubic/reports/evals.md --data results=results.json --state selected_case=epd-042 --render
+  pnpm report:check .cubic/reports/evals.md --data results=results.json --state outcome=Failed --render --json`);
 }
 
 export async function runCli(argv: string[]): Promise<number> {
@@ -89,14 +101,34 @@ export async function runCli(argv: string[]): Promise<number> {
     return args.length === 0 ? 1 : 0;
   }
 
+  if (args.includes('--schema')) {
+    console.log(JSON.stringify(getReportSchemaDoc(), null, 2));
+    return 0;
+  }
+
   let reportPath = '';
   let jsonOutput = false;
+  let renderOutput = false;
   const dataFlags: { name?: string; path: string }[] = [];
+  const stateOverrides: Record<string, string[]> = {};
+
+  const pushStateFlag = (raw: string) => {
+    const eqIdx = raw.indexOf('=');
+    if (eqIdx <= 0) {
+      throw new Error(`--state expects key=value (got "${raw}")`);
+    }
+    const k = raw.slice(0, eqIdx).trim();
+    const v = raw.slice(eqIdx + 1);
+    if (!stateOverrides[k]) stateOverrides[k] = [];
+    stateOverrides[k].push(v);
+  };
 
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--json') {
       jsonOutput = true;
+    } else if (arg === '--render') {
+      renderOutput = true;
     } else if (arg === '--data' || arg === '-d') {
       const val = args[++i];
       if (!val) {
@@ -117,6 +149,25 @@ export async function runCli(argv: string[]): Promise<number> {
       } else {
         dataFlags.push({ path: val.trim() });
       }
+    } else if (arg === '--state' || arg === '-s') {
+      const val = args[++i];
+      if (!val) {
+        console.error('Error: --state requires key=value');
+        return 1;
+      }
+      try {
+        pushStateFlag(val);
+      } catch (err) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        return 1;
+      }
+    } else if (arg.startsWith('--state=')) {
+      try {
+        pushStateFlag(arg.slice('--state='.length));
+      } catch (err) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        return 1;
+      }
     } else if (!arg.startsWith('-') && !reportPath) {
       reportPath = arg;
     } else {
@@ -132,19 +183,19 @@ export async function runCli(argv: string[]): Promise<number> {
   }
 
   const markdown = readFileSync(resolve(reportPath), 'utf8');
-  const parsed = parseReportMarkdown(markdown);
-  const specByName = new Map(parsed.sources.map((s) => [s.name, s]));
+  const compiled = compileReport(markdown);
+  const specByName = new Map(compiled.sources.map((s) => [s.name, s]));
   const localTables: Record<string, Record<string, unknown>[]> = {};
   const loadWarnings: string[] = [];
 
   for (const df of dataFlags) {
     let targetName = df.name;
     if (!targetName) {
-      if (parsed.sources.length === 1) {
-        targetName = parsed.sources[0].name;
+      if (compiled.sources.length === 1) {
+        targetName = compiled.sources[0].name;
       } else {
         console.error(
-          `Error: report declares ${parsed.sources.length} sources; use --data <source_name>=${df.path}`
+          `Error: report declares ${compiled.sources.length} sources; use --data <source_name>=${df.path}`
         );
         return 1;
       }
@@ -155,7 +206,10 @@ export async function runCli(argv: string[]): Promise<number> {
     for (const w of loaded.warnings) loadWarnings.push(`${targetName}: ${w}`);
   }
 
-  const result = await validateReportDocument(markdown, localTables);
+  const result = await validateReportDocument(markdown, localTables, {
+    stateOverrides,
+    render: renderOutput,
+  });
   for (const w of loadWarnings) {
     result.warnings.unshift({ severity: 'warning', block: 'data', message: w });
   }
@@ -165,9 +219,9 @@ export async function runCli(argv: string[]): Promise<number> {
     return result.ok ? 0 : 1;
   }
 
-  console.log(`\nCubic Report Check — ${reportPath}`);
+  console.log(`\nCubic Report Check (v${result.reportVersion}) — ${reportPath}`);
   console.log(
-    `Layout: ${result.layout} · SQL: ${result.blocks.sql} · KPIs: ${result.blocks.kpi} · Charts: ${result.blocks.chart} · Tables: ${result.blocks.table}\n`
+    `Layout: ${result.layout} · SQL: ${result.blocks.sql} · Controls: ${result.blocks.controls} · Repeaters: ${result.blocks.repeat} · Overlays: ${result.blocks.overlay} · KPIs: ${result.blocks.kpi} · Charts: ${result.blocks.chart} · Tables: ${result.blocks.table}\n`
   );
 
   if (result.queries.length > 0) {
@@ -176,8 +230,9 @@ export async function runCli(argv: string[]): Promise<number> {
       if (q.error) {
         console.log(`  ✗ ${q.name} — ${q.error}`);
       } else {
+        const lazyNote = q.lazy ? ' (lazy overlay)' : '';
         console.log(
-          `  ✓ ${q.name} — ${q.rowCount.toLocaleString()} ${q.rowCount === 1 ? 'row' : 'rows'} (${q.durationMs}ms) [${q.columns.join(', ')}]`
+          `  ✓ ${q.name}${lazyNote} — ${q.rowCount.toLocaleString()} ${q.rowCount === 1 ? 'row' : 'rows'} (${q.durationMs}ms) [${q.columns.join(', ')}]`
         );
       }
     }
@@ -187,7 +242,9 @@ export async function runCli(argv: string[]): Promise<number> {
   if (result.warnings.length > 0) {
     console.log('Warnings:');
     for (const w of result.warnings) {
-      console.log(`  ⚠ [${w.block}] ${w.message}`);
+      const loc = w.line ? `:${w.line}` : '';
+      const hint = w.suggestion ? ` (did you mean "${w.suggestion}"?)` : '';
+      console.log(`  ⚠ [${w.block}${loc}] ${w.message}${hint}`);
     }
     console.log('');
   }
@@ -195,12 +252,20 @@ export async function runCli(argv: string[]): Promise<number> {
   if (result.errors.length > 0) {
     console.log('Errors:');
     for (const e of result.errors) {
-      console.log(`  ✗ [${e.block}] ${e.message}`);
+      const loc = e.line ? `:${e.line}` : '';
+      const hint = e.suggestion ? ` (did you mean "${e.suggestion}"?)` : '';
+      console.log(`  ✗ [${e.block}${loc}] ${e.message}${hint}`);
     }
     console.log(`\nResult: FAILED (${result.errors.length} ${result.errors.length === 1 ? 'error' : 'errors'})`);
     return 1;
   }
 
-  console.log('Result: OK (all SQL queries and component column bindings verified)');
+  if (result.render) {
+    console.log('Test Render Snapshot:');
+    console.log(formatRenderSnapshotText(result.render));
+    console.log('');
+  }
+
+  console.log('Result: OK (all SQL queries, state bindings, and component references verified)');
   return 0;
 }

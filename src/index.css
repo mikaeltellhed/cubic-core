@@ -46,8 +46,13 @@
   --status-triage: #e2833a;
   --status-canceled: #6e727d;
   --danger: #e5484d;
+  --danger-fg: #f87171;
   --danger-soft: rgba(229, 72, 77, 0.14);
   --success: #3fb950;
+  --success-fg: #4ade80;
+  --success-soft: rgba(63, 185, 80, 0.14);
+  --info-fg: #60a5fa;
+  --info-soft: rgba(96, 165, 250, 0.14);
   --warning: #eab308;
   --warning-fg: #fbbf24;
   --warning-soft: rgba(245, 158, 11, 0.15);
@@ -100,7 +105,14 @@
   --status-todo: #6c707d;
   --status-progress: #ca8a04;
   --status-review: #16a34a;
+  --danger: #dc2626;
+  --danger-fg: #b91c1c;
+  --danger-soft: rgba(220, 38, 38, 0.1);
   --success: #16a34a;
+  --success-fg: #15803d;
+  --success-soft: rgba(22, 163, 74, 0.11);
+  --info-fg: #1d4ed8;
+  --info-soft: rgba(37, 99, 235, 0.1);
   --warning-fg: #b45309;
   --warning-soft: rgba(217, 119, 6, 0.12);
   --code-bg: #f6f7f9;

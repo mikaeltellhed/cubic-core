@@ -45,7 +45,9 @@ export type ReportValueFormat =
   | 'signed_number'
   | 'currency'
   | 'duration_s'
-  | 'bytes';
+  | 'bytes'
+  | 'compact'
+  | 'date';
 
 export type ReportKpiVariant = 'frameless' | 'cards' | 'minimal';
 

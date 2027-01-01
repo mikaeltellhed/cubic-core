@@ -1,0 +1,1059 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Search as SearchIcon,
+  X,
+} from 'lucide-react';
+import { AnchoredPopover } from '../AnchoredPopover';
+import { SelectMenu } from '../SelectMenu';
+import {
+  evaluateAst,
+  evaluateTemplate,
+  evaluateTemplateString,
+  isTruthyValue,
+  structuralEqual,
+  type ExprEvalContext,
+  type QueryEvalSnapshot,
+} from '../../services/reports/expr';
+import type {
+  DateRangeValue,
+  LayoutGap,
+  RepeatNode,
+  ReportNode,
+  SearchNode,
+  SelectNode,
+  SelectOptionSpec,
+  SemanticTone,
+  StateAction,
+  StateValue,
+  StateVarSpec,
+} from '../../services/reports/schema';
+import { formatReportValue, type SqlQueryResult } from '../../services/reports/sqlEngine';
+import {
+  buildRowPartitionMap,
+  decodeSafeJsonArray,
+  lookupPartitionRows,
+} from '../../services/reports/stateStore';
+import { ReportChart } from './ReportChart';
+import { ReportDataTable } from './ReportDataTable';
+import { ReportKpiGrid } from './ReportKpiGrid';
+import {
+  normalizeSemanticTone,
+  parseSafeReportHref,
+  ReportBadge,
+  ReportInlineSparkline,
+  ReportProgressBar,
+  SafeInterpolatedMarkdown,
+  TONE_TEXT_CLASS,
+} from './ReportPrimitives';
+
+export interface ReportNodeRuntime {
+  stateDefs: Record<string, StateVarSpec>;
+  state: Record<string, StateValue>;
+  queryResults: Record<string, SqlQueryResult>;
+  querySnapshots: Record<string, QueryEvalSnapshot>;
+  sqlByName: Record<string, string>;
+  blockedQueries: Set<string>;
+  repoFullName?: string;
+  onClickIssueRef?: (issueNumber: number) => void;
+  onSetStateValue: (name: string, value: StateValue, anchorEl?: HTMLElement | null) => void;
+  onToggleListValue: (name: string, item: string | number, anchorEl?: HTMLElement | null) => void;
+  onRunActions: (
+    actions: readonly StateAction[],
+    rowsScope: Record<string, Record<string, unknown>> | undefined,
+    anchorEl?: HTMLElement | null
+  ) => void;
+}
+
+const GAP_CLASS: Record<LayoutGap, string> = {
+  none: 'gap-0',
+  xs: 'gap-1.5',
+  sm: 'gap-2.5',
+  md: 'gap-4',
+  lg: 'gap-6',
+};
+
+const JUSTIFY_CLASS: Record<string, string> = {
+  start: 'justify-start',
+  between: 'justify-between',
+  end: 'justify-end',
+  center: 'justify-center',
+};
+
+const ALIGN_CLASS: Record<string, string> = {
+  start: 'items-start',
+  center: 'items-center',
+  end: 'items-end',
+  stretch: 'items-stretch',
+};
+
+const STACK_TONE_CLASS: Record<SemanticTone, string> = {
+  default: 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/45',
+  muted: 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/35',
+  info: 'border-[var(--accent)]/25 bg-[var(--accent-soft)]/50',
+  success: 'border-[var(--success)]/30 bg-[var(--success-soft)]/60',
+  warning: 'border-[var(--warning)]/35 bg-[var(--warning-soft)]/60',
+  danger: 'border-[var(--danger)]/35 bg-[var(--danger-soft)]/60',
+};
+
+function openSafeExternalHref(raw: string): void {
+  const safe = parseSafeReportHref(raw);
+  if (!safe) return;
+  if (!safe.isGitHub) {
+    const ok = window.confirm(`Open external link to ${safe.hostname}?\n\n${safe.href}`);
+    if (!ok) return;
+  }
+  window.open(safe.href, '_blank', 'noopener,noreferrer');
+}
+
+function getSliceResult(
+  runtime: ReportNodeRuntime,
+  queryName: string,
+  match: Record<string, { ast: import('../../services/reports/expr').ExprAst }> | undefined,
+  evalCtx: ExprEvalContext
+): SqlQueryResult | undefined {
+  const full = runtime.queryResults[queryName];
+  if (!full || !match) return full;
+  if (full.truncated) {
+    return {
+      ...full,
+      rows: [],
+      error: `Query "${queryName}" hit the row limit and cannot be safely partitioned with "match:". Filter or aggregate it in SQL.`,
+    };
+  }
+  const matchVals: Record<string, unknown> = {};
+  for (const [col, expr] of Object.entries(match)) {
+    matchVals[col] = evaluateAst(expr.ast, evalCtx);
+  }
+  const pMap = buildRowPartitionMap(full.rows, Object.keys(matchVals));
+  const sliced = lookupPartitionRows(pMap, matchVals);
+  return { ...full, rows: sliced };
+}
+
+// ==================== INTERACTIVE CONTROLS ====================
+
+const ReportSearchControl: React.FC<{
+  node: SearchNode;
+  runtime: ReportNodeRuntime;
+}> = ({ node, runtime }) => {
+  const current = String(runtime.state[node.bind] ?? '');
+  const [localVal, setLocalVal] = useState(current);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setLocalVal(current);
+  }, [current]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const commit = (val: string) => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    const delay = node.debounce ?? 180;
+    if (delay <= 0) {
+      runtime.onSetStateValue(node.bind, val);
+    } else {
+      timerRef.current = setTimeout(() => {
+        runtime.onSetStateValue(node.bind, val);
+      }, delay);
+    }
+  };
+
+  return (
+    <div className="inline-flex items-center gap-1.5">
+      {node.label && (
+        <span className="text-[12px] text-[var(--text-muted)] shrink-0">{node.label}</span>
+      )}
+      <div className="relative flex items-center">
+        <SearchIcon className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none" />
+        <input
+          type="text"
+          value={localVal}
+          onChange={(e) => {
+            const v = e.target.value;
+            setLocalVal(v);
+            commit(v);
+          }}
+          placeholder={node.placeholder ?? 'Search…'}
+          aria-label={node.label ?? node.placeholder ?? node.bind}
+          className="h-[29px] w-[190px] sm:w-[210px] pl-8 pr-7 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--border-strong)] text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-colors"
+        />
+        {localVal && (
+          <button
+            type="button"
+            onClick={() => {
+              setLocalVal('');
+              if (timerRef.current) clearTimeout(timerRef.current);
+              runtime.onSetStateValue(node.bind, '');
+            }}
+            aria-label="Clear search"
+            className="absolute right-2 w-4 h-4 flex items-center justify-center rounded-full text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ReportSelectControl: React.FC<{
+  node: SelectNode;
+  runtime: ReportNodeRuntime;
+}> = ({ node, runtime }) => {
+  const spec = runtime.stateDefs[node.bind];
+  const isMulti = spec?.type === 'string[]' || spec?.type === 'number[]';
+  const [multiOpen, setMultiOpen] = useState(false);
+  const multiBtnRef = useRef<HTMLButtonElement>(null);
+
+  const options = useMemo<SelectOptionSpec[]>(() => {
+    if (node.optionsQuery) {
+      const res = runtime.queryResults[node.optionsQuery];
+      if (!res || res.error || res.rows.length === 0) return [];
+      const valCol = node.valueField ?? res.columns[0];
+      const lblCol = node.labelField ?? valCol;
+      const seen = new Set<string>();
+      const list: SelectOptionSpec[] = [];
+      for (const r of res.rows) {
+        const rawVal = r[valCol];
+        if (rawVal === null || rawVal === undefined) continue;
+        const key = String(rawVal);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const rawLbl = r[lblCol];
+        list.push({
+          label: rawLbl === null || rawLbl === undefined ? key : String(rawLbl),
+          value: rawVal as string | number | boolean,
+        });
+      }
+      return list;
+    }
+    return node.options ?? [];
+  }, [node.optionsQuery, node.options, node.labelField, node.valueField, runtime.queryResults]);
+
+  const currentVal = runtime.state[node.bind];
+
+  // Segmented capsule switcher
+  if (node.as === 'segmented' && !isMulti) {
+    return (
+      <div className="inline-flex items-center gap-2">
+        {node.label && (
+          <span className="text-[12px] text-[var(--text-muted)] shrink-0">{node.label}</span>
+        )}
+        <div
+          role="group"
+          aria-label={node.label ?? node.bind}
+          className="inline-flex items-center p-0.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+        >
+          {options.map((opt) => {
+            const active = structuralEqual(currentVal, opt.value);
+            return (
+              <button
+                key={`${opt.label}::${String(opt.value)}`}
+                type="button"
+                aria-pressed={active}
+                onClick={(e) => runtime.onSetStateValue(node.bind, opt.value, e.currentTarget)}
+                className={`h-[24px] px-2.5 rounded-full text-[12px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  active
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-2xs border border-[var(--border-subtle)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // Multi-select dropdown (when bound to string[] / number[])
+  if (isMulti) {
+    const selectedArr = Array.isArray(currentVal) ? (currentVal as (string | number)[]) : [];
+    const summaryLabel =
+      selectedArr.length === 0
+        ? (node.placeholder ?? node.label ?? node.bind)
+        : selectedArr.length === 1
+          ? (options.find((o) => structuralEqual(o.value, selectedArr[0]))?.label ?? String(selectedArr[0]))
+          : `${node.label ?? node.placeholder ?? node.bind} (${selectedArr.length})`;
+
+    return (
+      <div className="inline-flex items-center gap-1.5">
+        <button
+          ref={multiBtnRef}
+          type="button"
+          onClick={() => setMultiOpen((v) => !v)}
+          className={`inline-flex items-center gap-1.5 h-[29px] px-3 rounded-full border text-[12.5px] transition-colors cursor-pointer ${
+            selectedArr.length > 0
+              ? 'bg-[var(--accent-soft)] border-[var(--accent)]/40 text-[var(--text-primary)] font-medium'
+              : 'bg-[var(--bg-surface)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <span className="truncate max-w-[180px]">{summaryLabel}</span>
+          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        </button>
+        <AnchoredPopover
+          open={multiOpen}
+          onClose={() => setMultiOpen(false)}
+          anchorRef={multiBtnRef}
+          width={230}
+          placement="bottom-start"
+          className="p-1.5"
+        >
+          <div className="max-h-[240px] overflow-y-auto space-y-0.5">
+            {options.map((opt) => {
+              if (opt.value === null || typeof opt.value === 'boolean') return null;
+              const checked = selectedArr.some((s) => structuralEqual(s, opt.value));
+              return (
+                <button
+                  key={`${opt.label}::${String(opt.value)}`}
+                  type="button"
+                  onClick={() => runtime.onToggleListValue(node.bind, opt.value as string | number)}
+                  className="w-full flex items-center gap-2 px-2 h-[29px] rounded-[7px] text-[12.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer text-left"
+                >
+                  <span
+                    className={`w-[14px] h-[14px] rounded-[3.5px] flex items-center justify-center shrink-0 ${
+                      checked
+                        ? 'bg-[var(--accent)] border border-[var(--accent)] text-white'
+                        : 'border border-[var(--border-strong)] text-transparent'
+                    }`}
+                  >
+                    <Check className="w-2.5 h-2.5" strokeWidth={2.8} />
+                  </span>
+                  <span className="truncate">{opt.label}</span>
+                </button>
+              );
+            })}
+            {selectedArr.length > 0 && (
+              <>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    runtime.onSetStateValue(node.bind, []);
+                    setMultiOpen(false);
+                  }}
+                  className="w-full px-2 h-[26px] rounded-[6px] text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] text-left cursor-pointer"
+                >
+                  Clear selection
+                </button>
+              </>
+            )}
+          </div>
+        </AnchoredPopover>
+      </div>
+    );
+  }
+
+  // Single-select dropdown using Cubic's SelectMenu (zero native `<select>`)
+  const SENTINEL_NULL = '__cubic_null__';
+  const menuOptions = [
+    ...(node.clearable
+      ? [{ value: SENTINEL_NULL, label: node.placeholder ?? 'All', muted: true }]
+      : []),
+    ...options.map((o) => ({
+      value: o.value === null ? SENTINEL_NULL : JSON.stringify(o.value),
+      label: o.label,
+    })),
+  ];
+
+  const encodedCurrent =
+    currentVal === null || currentVal === undefined ? SENTINEL_NULL : JSON.stringify(currentVal);
+
+  return (
+    <div className="inline-flex items-center gap-1.5">
+      {node.label && (
+        <span className="text-[12px] text-[var(--text-muted)] shrink-0">{node.label}</span>
+      )}
+      <SelectMenu
+        ariaLabel={node.label ?? node.placeholder ?? node.bind}
+        variant="pill"
+        searchable={menuOptions.length > 8}
+        menuWidth={220}
+        value={encodedCurrent}
+        onChange={(encoded) => {
+          if (encoded === SENTINEL_NULL) {
+            runtime.onSetStateValue(node.bind, null);
+            return;
+          }
+          const matched = options.find(
+            (o) => (o.value === null ? SENTINEL_NULL : JSON.stringify(o.value)) === encoded
+          );
+          if (matched) {
+            runtime.onSetStateValue(node.bind, matched.value);
+          }
+        }}
+        options={menuOptions}
+        triggerClassName="h-[29px] text-[12.5px]"
+      />
+    </div>
+  );
+};
+
+// ==================== REPEAT (LIST / GRID REPEATER) ====================
+
+const ReportRepeatBlock: React.FC<{
+  node: RepeatNode;
+  runtime: ReportNodeRuntime;
+  evalCtx: ExprEvalContext;
+  depth: number;
+}> = ({ node, runtime, evalCtx, depth }) => {
+  const [page, setPage] = useState(0);
+
+  const { rows, error } = useMemo(() => {
+    if (node.query) {
+      const sliced = getSliceResult(runtime, node.query, node.match, evalCtx);
+      if (!sliced) return { rows: [] as Record<string, unknown>[], error: null as string | null };
+      return { rows: sliced.rows, error: sliced.error ?? null };
+    }
+    if (node.fromJson) {
+      const raw = evaluateAst(node.fromJson.ast, evalCtx);
+      const decoded = decodeSafeJsonArray(raw);
+      return { rows: decoded.items, error: decoded.error ?? null };
+    }
+    return { rows: [] as Record<string, unknown>[], error: null as string | null };
+  }, [node.query, node.match, node.fromJson, runtime, evalCtx]);
+
+  const pageSize = node.pageSize ?? 25;
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const safePage = Math.min(page, totalPages - 1);
+  const visibleRows = rows.slice(safePage * pageSize, (safePage + 1) * pageSize);
+
+  useEffect(() => {
+    if (page > 0 && page >= totalPages) setPage(0);
+  }, [page, totalPages]);
+
+  if (error) {
+    return (
+      <div className="my-2 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger-fg)]">
+        Repeater error: {error}
+      </div>
+    );
+  }
+
+  if (rows.length === 0) {
+    return (
+      <div className="py-6 text-center text-[13px] text-[var(--text-muted)]">
+        {node.emptyText ?? 'No matching items.'}
+      </div>
+    );
+  }
+
+  const gridColsClass =
+    node.columns === 4
+      ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+      : node.columns === 3
+        ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+        : 'grid-cols-1 md:grid-cols-2';
+
+  const containerClass =
+    node.layout === 'grid'
+      ? `grid ${gridColsClass} ${GAP_CLASS[node.gap ?? 'md']}`
+      : `flex flex-col ${node.divided !== false ? 'divide-y divide-[var(--border-subtle)]' : GAP_CLASS[node.gap ?? 'xs']}`;
+
+  return (
+    <div className="space-y-2">
+      <div className={containerClass}>
+        {visibleRows.map((row, idx) => {
+          const absIdx = safePage * pageSize + idx;
+          const keyVal =
+            node.rowKey && row[node.rowKey] !== undefined && row[node.rowKey] !== null
+              ? `${String(row[node.rowKey])}::${absIdx}`
+              : `${node.id}::${absIdx}`;
+          const nextRows: Record<string, Record<string, unknown>> = {
+            ...(evalCtx.rows ?? {}),
+            row,
+          };
+          if (node.as) nextRows[node.as] = row;
+          const rowCtx: ExprEvalContext = { ...evalCtx, rows: nextRows };
+
+          const isActive = node.active ? isTruthyValue(evaluateAst(node.active.ast, rowCtx)) : false;
+          const hrefVal = node.href ? evaluateTemplateString(node.href, rowCtx) : '';
+          const clickable = Boolean(node.onClick || hrefVal);
+
+          return (
+            <div
+              key={keyVal}
+              onClick={
+                clickable
+                  ? (e) => {
+                      if ((e.target as HTMLElement | null)?.closest('a, button, input, summary')) {
+                        return;
+                      }
+                      if (node.onClick) {
+                        runtime.onRunActions(node.onClick, nextRows, e.currentTarget);
+                      } else if (hrefVal) {
+                        openSafeExternalHref(hrefVal);
+                      }
+                    }
+                  : undefined
+              }
+              className={`transition-colors ${
+                node.layout === 'grid'
+                  ? `rounded-[10px] border p-3.5 ${
+                      isActive
+                        ? 'border-[var(--accent)]/50 bg-[var(--bg-selected-row)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 hover:border-[var(--border-default)]'
+                    }`
+                  : `py-2.5 px-2 -mx-2 rounded-[7px] ${
+                      isActive
+                        ? 'bg-[var(--bg-selected-row)]'
+                        : clickable
+                          ? 'hover:bg-[var(--bg-hover)]/70'
+                          : ''
+                    }`
+              } ${clickable ? 'cursor-pointer' : ''}`}
+            >
+              <ReportNodeRenderer
+                node={node.item}
+                runtime={runtime}
+                evalCtx={rowCtx}
+                depth={depth + 1}
+              />
+            </div>
+          );
+        })}
+      </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between pt-1 text-[12px] text-[var(--text-muted)]">
+          <span className="tabular-nums">
+            Showing {safePage * pageSize + 1}–{Math.min((safePage + 1) * pageSize, rows.length)} of{' '}
+            {rows.length.toLocaleString()}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              className="w-7 h-7 flex items-center justify-center rounded-[6px] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+              aria-label="Previous page"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-2 tabular-nums">
+              {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              className="w-7 h-7 flex items-center justify-center rounded-[6px] border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] disabled:opacity-35 cursor-pointer"
+              aria-label="Next page"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ==================== RECURSIVE NODE RENDERER ====================
+
+export const ReportNodeRenderer: React.FC<{
+  node: ReportNode;
+  runtime: ReportNodeRuntime;
+  evalCtx: ExprEvalContext;
+  depth?: number;
+  compactMargin?: boolean;
+}> = ({ node, runtime, evalCtx, depth = 0, compactMargin = false }) => {
+  if (depth > 14) return null;
+  if (node.when && !isTruthyValue(evaluateAst(node.when.ast, evalCtx))) {
+    return null;
+  }
+
+  const widthStyle: React.CSSProperties | undefined =
+    typeof node.width === 'number'
+      ? { width: `${node.width}px`, flexShrink: 0 }
+      : typeof node.width === 'string' && node.width !== 'full' && node.width !== 'half'
+        ? { width: node.width, flexShrink: 0 }
+        : node.grow
+          ? { flexGrow: node.grow, minWidth: 0 }
+          : undefined;
+
+  switch (node.kind) {
+    case 'prose':
+      return (
+        <SafeInterpolatedMarkdown
+          markdown={node.markdown}
+          interpolate={node.interpolate}
+          evalCtx={evalCtx}
+          repoFullName={runtime.repoFullName}
+          onClickIssueRef={runtime.onClickIssueRef}
+          className="text-[14.5px] leading-[1.68] text-[var(--text-primary)] my-2.5"
+        />
+      );
+
+    case 'row':
+      return (
+        <div
+          style={widthStyle}
+          className={`flex flex-row ${GAP_CLASS[node.gap ?? 'sm']} ${
+            JUSTIFY_CLASS[node.justify ?? 'start']
+          } ${ALIGN_CLASS[node.align ?? 'center']} ${node.wrap ? 'flex-wrap' : ''}`}
+        >
+          {node.children.map((c) => (
+            <ReportNodeRenderer
+              key={c.id}
+              node={c}
+              runtime={runtime}
+              evalCtx={evalCtx}
+              depth={depth + 1}
+              compactMargin={true}
+            />
+          ))}
+        </div>
+      );
+
+    case 'stack': {
+      const clickable = Boolean(node.onClick);
+      const toneClass = node.framed || node.tone ? STACK_TONE_CLASS[node.tone ?? 'default'] : '';
+      return (
+        <div
+          style={widthStyle}
+          onClick={
+            node.onClick
+              ? (e) => {
+                  if ((e.target as HTMLElement | null)?.closest('a, button, input, summary')) return;
+                  runtime.onRunActions(node.onClick!, evalCtx.rows, e.currentTarget);
+                }
+              : undefined
+          }
+          className={`flex flex-col ${
+            node.divided
+              ? 'divide-y divide-[var(--border-subtle)]'
+              : GAP_CLASS[node.gap ?? 'sm']
+          } ${ALIGN_CLASS[node.align ?? 'stretch']} ${
+            node.framed || node.tone ? `rounded-[10px] border p-4 ${toneClass}` : ''
+          } ${clickable ? 'cursor-pointer hover:border-[var(--border-default)] transition-colors' : ''}`}
+        >
+          {node.children.map((c) => (
+            <ReportNodeRenderer
+              key={c.id}
+              node={c}
+              runtime={runtime}
+              evalCtx={evalCtx}
+              depth={depth + 1}
+              compactMargin={true}
+            />
+          ))}
+        </div>
+      );
+    }
+
+    case 'grid': {
+      const colCls =
+        node.columns === 4
+          ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+          : node.columns === 3
+            ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+            : node.columns === 1
+              ? 'grid-cols-1'
+              : 'grid-cols-1 lg:grid-cols-2';
+      return (
+        <div className={`grid ${colCls} ${GAP_CLASS[node.gap ?? 'md']} items-start`}>
+          {node.children.map((c) => (
+            <div key={c.id} className="min-w-0">
+              <ReportNodeRenderer
+                node={c}
+                runtime={runtime}
+                evalCtx={evalCtx}
+                depth={depth + 1}
+                compactMargin={true}
+              />
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    case 'details': {
+      const labelText = evaluateTemplateString(node.label, evalCtx);
+      return (
+        <details
+          open={node.defaultOpen}
+          className="group rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/30"
+        >
+          <summary className="px-3.5 py-2.5 text-[13px] font-medium text-[var(--text-primary)] cursor-pointer select-none flex items-center gap-1.5 list-none">
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" />
+            <span>{labelText}</span>
+          </summary>
+          <div className="px-3.5 pb-3.5 pt-1 space-y-3 border-t border-[var(--border-subtle)]">
+            {node.children.map((c) => (
+              <ReportNodeRenderer
+                key={c.id}
+                node={c}
+                runtime={runtime}
+                evalCtx={evalCtx}
+                depth={depth + 1}
+                compactMargin={true}
+              />
+            ))}
+          </div>
+        </details>
+      );
+    }
+
+    case 'repeat':
+      return (
+        <ReportRepeatBlock
+          node={node}
+          runtime={runtime}
+          evalCtx={evalCtx}
+          depth={depth}
+        />
+      );
+
+    case 'overlay':
+      // Overlays are rendered via the top-level overlay portal stack in ReportRenderer
+      return null;
+
+    case 'select':
+      return <ReportSelectControl node={node} runtime={runtime} />;
+
+    case 'search':
+      return <ReportSearchControl node={node} runtime={runtime} />;
+
+    case 'toggle': {
+      const spec = runtime.stateDefs[node.bind];
+      const checked = Boolean(runtime.state[node.bind]);
+      const offVal = spec?.type === 'boolean?' ? null : false;
+      return (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={checked}
+          onClick={(e) => runtime.onSetStateValue(node.bind, checked ? offVal : true, e.currentTarget)}
+          className="inline-flex items-center gap-2 h-[29px] px-2.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] text-[12.5px] text-[var(--text-primary)] cursor-pointer transition-colors"
+        >
+          <span
+            className={`w-7 h-[16px] rounded-full p-0.5 transition-colors flex items-center ${
+              checked ? 'bg-[var(--accent)]' : 'bg-[var(--border-strong)]'
+            }`}
+          >
+            <span
+              className={`block w-3 h-3 rounded-full bg-white transition-transform ${
+                checked ? 'translate-x-3' : 'translate-x-0'
+              }`}
+            />
+          </span>
+          <span>{node.label}</span>
+        </button>
+      );
+    }
+
+    case 'date_range': {
+      const isPair = Array.isArray(node.bind);
+      const startVal = isPair
+        ? String(runtime.state[node.bind[0]] ?? '')
+        : String((runtime.state[node.bind as string] as DateRangeValue | null)?.start ?? '');
+      const endVal = isPair
+        ? String(runtime.state[node.bind[1]] ?? '')
+        : String((runtime.state[node.bind as string] as DateRangeValue | null)?.end ?? '');
+
+      const updateRange = (nextStart: string, nextEnd: string) => {
+        if (isPair) {
+          const [fromKey, toKey] = node.bind as [string, string];
+          runtime.onSetStateValue(fromKey, nextStart || null);
+          runtime.onSetStateValue(toKey, nextEnd || null);
+        } else {
+          runtime.onSetStateValue(node.bind as string, {
+            start: nextStart || null,
+            end: nextEnd || null,
+          });
+        }
+      };
+
+      return (
+        <div className="inline-flex items-center gap-1.5 h-[29px] px-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-default)] text-[12px] text-[var(--text-primary)]">
+          {node.label && <span className="text-[var(--text-muted)] mr-0.5">{node.label}</span>}
+          <input
+            type="date"
+            value={startVal}
+            onChange={(e) => updateRange(e.target.value, endVal)}
+            aria-label={`${node.label ?? 'Date'} start`}
+            className="bg-transparent outline-none text-[12px] tabular-nums"
+          />
+          <span className="text-[var(--text-muted)]">–</span>
+          <input
+            type="date"
+            value={endVal}
+            onChange={(e) => updateRange(startVal, e.target.value)}
+            aria-label={`${node.label ?? 'Date'} end`}
+            className="bg-transparent outline-none text-[12px] tabular-nums"
+          />
+        </div>
+      );
+    }
+
+    case 'button': {
+      const label = evaluateTemplateString(node.label, evalCtx);
+      const isActive = node.active ? isTruthyValue(evaluateAst(node.active.ast, evalCtx)) : false;
+      const hrefStr = node.href ? evaluateTemplateString(node.href, evalCtx) : '';
+      const safeHref = hrefStr ? parseSafeReportHref(hrefStr) : null;
+
+      const variantCls = isActive
+        ? 'bg-[var(--accent-soft)] border border-[var(--accent)]/50 text-[var(--accent-fg)] font-medium'
+        : node.variant === 'primary'
+          ? 'bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white border border-transparent font-medium'
+          : node.variant === 'ghost'
+            ? 'bg-transparent hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+            : 'bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-default)]';
+
+      return (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (node.onClick) {
+              runtime.onRunActions(node.onClick, evalCtx.rows, e.currentTarget);
+            } else if (safeHref) {
+              openSafeExternalHref(safeHref.href);
+            }
+          }}
+          className={`inline-flex items-center gap-1.5 h-[28px] px-2.5 rounded-[7px] text-[12px] transition-colors cursor-pointer shrink-0 whitespace-nowrap ${variantCls}`}
+        >
+          <span>{label}</span>
+          {safeHref && !node.onClick && <ExternalLink className="w-3 h-3 opacity-70" />}
+        </button>
+      );
+    }
+
+    case 'text': {
+      const text = evaluateTemplateString(node.value, evalCtx);
+      const sizeCls =
+        node.size === 'xs'
+          ? 'text-[11px]'
+          : node.size === 'sm'
+            ? 'text-[12px]'
+            : node.size === 'lg'
+              ? 'text-[15.5px]'
+              : 'text-[13.5px]';
+      const weightCls =
+        node.weight === 'semibold'
+          ? 'font-semibold'
+          : node.weight === 'medium'
+            ? 'font-medium'
+            : 'font-normal';
+      const toneCls = TONE_TEXT_CLASS[normalizeSemanticTone(node.tone)];
+
+      if (node.block) {
+        return (
+          <pre
+            style={node.maxHeight ? { maxHeight: `${node.maxHeight}px` } : undefined}
+            className="p-3 rounded-[8px] bg-[var(--code-bg)] border border-[var(--border-subtle)] text-[12px] font-mono-tabular text-[var(--text-primary)] overflow-auto leading-relaxed whitespace-pre-wrap break-words"
+          >
+            {text}
+          </pre>
+        );
+      }
+
+      const hrefStr = node.href ? evaluateTemplateString(node.href, evalCtx) : '';
+      const safeHref = hrefStr ? parseSafeReportHref(hrefStr) : null;
+      if (safeHref) {
+        return (
+          <a
+            href={safeHref.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!safeHref.isGitHub) {
+                e.preventDefault();
+                openSafeExternalHref(safeHref.href);
+              }
+            }}
+            style={widthStyle}
+            className={`inline-flex items-center gap-1 hover:underline ${sizeCls} ${weightCls} ${toneCls} ${
+              node.mono ? 'font-mono-tabular' : ''
+            }`}
+          >
+            <span className="truncate">{text}</span>
+            <ExternalLink className="w-3 h-3 shrink-0 opacity-65" />
+          </a>
+        );
+      }
+
+      return (
+        <span
+          style={widthStyle}
+          className={`${sizeCls} ${weightCls} ${toneCls} ${
+            node.mono ? 'font-mono-tabular' : ''
+          } leading-snug`}
+        >
+          {text}
+        </span>
+      );
+    }
+
+    case 'markdown': {
+      const md = evaluateTemplateString(node.value, evalCtx);
+      return (
+        <SafeInterpolatedMarkdown
+          markdown={md}
+          interpolate={false}
+          evalCtx={evalCtx}
+          repoFullName={runtime.repoFullName}
+          onClickIssueRef={runtime.onClickIssueRef}
+          className="text-[13.5px] leading-relaxed text-[var(--text-primary)]"
+        />
+      );
+    }
+
+    case 'badge': {
+      const val = evaluateTemplateString(node.value, evalCtx);
+      const tone = node.tone ? evaluateTemplateString(node.tone, evalCtx) : undefined;
+      return <ReportBadge value={val} tone={tone} />;
+    }
+
+    case 'progress': {
+      const raw = evaluateTemplate(node.value, evalCtx);
+      const num = typeof raw === 'number' ? raw : raw === null || raw === '' ? null : Number(raw);
+      const tone = node.tone ? evaluateTemplateString(node.tone, evalCtx) : undefined;
+      const label = node.label ? evaluateTemplateString(node.label, evalCtx) : undefined;
+      return (
+        <ReportProgressBar
+          value={num !== null && Number.isFinite(num) ? num : null}
+          max={node.max ?? 1}
+          format={node.format ?? 'percent'}
+          tone={tone}
+          label={label}
+          width={typeof node.width === 'number' || typeof node.width === 'string' ? node.width : undefined}
+        />
+      );
+    }
+
+    case 'sparkline': {
+      const raw = evaluateAst(node.fromJson.ast, evalCtx);
+      const decoded = decodeSafeJsonArray(raw);
+      const tone = node.tone ? evaluateTemplateString(node.tone, evalCtx) : undefined;
+      return (
+        <ReportInlineSparkline
+          values={decoded.rawValues}
+          format={node.format}
+          tone={tone}
+          width={typeof node.width === 'number' ? node.width : 104}
+          nullLabel={node.nullLabel}
+        />
+      );
+    }
+
+    case 'chart': {
+      if (!node.config) {
+        return (
+          <div className="my-2 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger-fg)]">
+            Chart block error: {node.parseError ?? 'Invalid chart configuration.'}
+          </div>
+        );
+      }
+      if (runtime.blockedQueries.has(node.config.query)) return null;
+      const sliced = getSliceResult(runtime, node.config.query, node.match, evalCtx);
+      return (
+        <ReportChart
+          config={node.config}
+          result={sliced}
+          sqlText={runtime.sqlByName[node.config.query]}
+          compactMargin={compactMargin}
+          onClickRow={
+            node.onClick
+              ? (clickedRow, anchorEl) => {
+                  const nextRows = { ...(evalCtx.rows ?? {}), row: clickedRow };
+                  runtime.onRunActions(node.onClick!, nextRows, anchorEl);
+                }
+              : undefined
+          }
+        />
+      );
+    }
+
+    case 'table': {
+      if (!node.config) {
+        return (
+          <div className="my-2 rounded-md bg-[var(--danger-soft)] px-3 py-2 text-[12px] text-[var(--danger-fg)]">
+            Table block error: {node.parseError ?? 'Invalid table configuration.'}
+          </div>
+        );
+      }
+      if (runtime.blockedQueries.has(node.config.query)) return null;
+      const sliced = getSliceResult(runtime, node.config.query, node.match, evalCtx);
+      return (
+        <ReportDataTable
+          config={node.config}
+          result={sliced}
+          sqlText={runtime.sqlByName[node.config.query]}
+          compactMargin={compactMargin}
+          rowKey={node.rowKey}
+          onClickIssueRef={runtime.onClickIssueRef}
+          onRowClick={
+            node.onRowClick
+              ? (clickedRow, anchorEl) => {
+                  const nextRows = { ...(evalCtx.rows ?? {}), row: clickedRow };
+                  runtime.onRunActions(node.onRowClick!, nextRows, anchorEl);
+                }
+              : undefined
+          }
+          isRowActive={
+            node.active
+              ? (r) =>
+                  isTruthyValue(
+                    evaluateAst(node.active!.ast, {
+                      ...evalCtx,
+                      rows: { ...(evalCtx.rows ?? {}), row: r },
+                    })
+                  )
+              : undefined
+          }
+        />
+      );
+    }
+
+    case 'kpi': {
+      if (node.items.length > 0) {
+        const allBlocked = node.items.every((it) => runtime.blockedQueries.has(it.query));
+        if (allBlocked) return null;
+        return (
+          <ReportKpiGrid
+            items={node.items}
+            variant={node.variant}
+            queryResults={runtime.queryResults}
+            sqlByName={runtime.sqlByName}
+          />
+        );
+      }
+      // Literal KPI items (e.g. inside repeaters or overlays)
+      const litItems = node.literalItems ?? [];
+      if (litItems.length === 0) return null;
+      return (
+        <div className="flex flex-wrap gap-6 my-2">
+          {litItems.map((lit, i) => {
+            const rawVal = evaluateTemplate(lit.value, evalCtx);
+            const displayVal = lit.format
+              ? formatReportValue(rawVal, lit.format, lit.precision)
+              : rawVal === null || rawVal === undefined || rawVal === ''
+                ? '—'
+                : String(rawVal);
+            const label = lit.label ? evaluateTemplateString(lit.label, evalCtx) : undefined;
+            return (
+              <div key={i} className="min-w-[110px]">
+                {label && <div className="text-[12px] text-[var(--text-muted)] mb-0.5">{label}</div>}
+                <div className="text-[24px] font-semibold tracking-[-0.025em] text-[var(--text-primary)] tabular-nums leading-tight">
+                  {displayVal}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+  }
+};

@@ -1,0 +1,1682 @@
+[
+  {
+    "run_date": "2026-12-01",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.91,
+    "duration_sec": 48.5,
+    "cost_usd": 0.366
+  },
+  {
+    "run_date": "2026-12-01",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.819,
+    "duration_sec": 71.5,
+    "cost_usd": 0.534
+  },
+  {
+    "run_date": "2026-12-01",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.989,
+    "duration_sec": 28.3,
+    "cost_usd": 0.399
+  },
+  {
+    "run_date": "2026-12-01",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.601,
+    "duration_sec": 100.6,
+    "cost_usd": 0.816
+  },
+  {
+    "run_date": "2026-12-01",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.848,
+    "duration_sec": 46.8,
+    "cost_usd": 0.443
+  },
+  {
+    "run_date": "2026-12-01",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.771,
+    "duration_sec": 64.8,
+    "cost_usd": 0.497
+  },
+  {
+    "run_date": "2026-12-02",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.932,
+    "duration_sec": 48.2,
+    "cost_usd": 0.365
+  },
+  {
+    "run_date": "2026-12-02",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.829,
+    "duration_sec": 69.7,
+    "cost_usd": 0.527
+  },
+  {
+    "run_date": "2026-12-02",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.979,
+    "duration_sec": 26.7,
+    "cost_usd": 0.393
+  },
+  {
+    "run_date": "2026-12-02",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.58,
+    "duration_sec": 100.6,
+    "cost_usd": 0.816
+  },
+  {
+    "run_date": "2026-12-02",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.831,
+    "duration_sec": 48.4,
+    "cost_usd": 0.45
+  },
+  {
+    "run_date": "2026-12-02",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.771,
+    "duration_sec": 66.6,
+    "cost_usd": 0.504
+  },
+  {
+    "run_date": "2026-12-03",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.949,
+    "duration_sec": 47.4,
+    "cost_usd": 0.362
+  },
+  {
+    "run_date": "2026-12-03",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.829,
+    "duration_sec": 67.8,
+    "cost_usd": 0.519
+  },
+  {
+    "run_date": "2026-12-03",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.961,
+    "duration_sec": 25.4,
+    "cost_usd": 0.388
+  },
+  {
+    "run_date": "2026-12-03",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.558,
+    "duration_sec": 101.2,
+    "cost_usd": 0.819
+  },
+  {
+    "run_date": "2026-12-03",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.821,
+    "duration_sec": 50.3,
+    "cost_usd": 0.457
+  },
+  {
+    "run_date": "2026-12-03",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.781,
+    "duration_sec": 68,
+    "cost_usd": 0.51
+  },
+  {
+    "run_date": "2026-12-04",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.959,
+    "duration_sec": 46,
+    "cost_usd": 0.356
+  },
+  {
+    "run_date": "2026-12-04",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.819,
+    "duration_sec": 65.9,
+    "cost_usd": 0.512
+  },
+  {
+    "run_date": "2026-12-04",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.94,
+    "duration_sec": 24.7,
+    "cost_usd": 0.385
+  },
+  {
+    "run_date": "2026-12-04",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.541,
+    "duration_sec": 102.3,
+    "cost_usd": 0.823
+  },
+  {
+    "run_date": "2026-12-04",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.821,
+    "duration_sec": 52.2,
+    "cost_usd": 0.465
+  },
+  {
+    "run_date": "2026-12-04",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.799,
+    "duration_sec": 69,
+    "cost_usd": 0.514
+  },
+  {
+    "run_date": "2026-12-05",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.959,
+    "duration_sec": 44.4,
+    "cost_usd": 0.35
+  },
+  {
+    "run_date": "2026-12-05",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.801,
+    "duration_sec": 64.2,
+    "cost_usd": 0.505
+  },
+  {
+    "run_date": "2026-12-05",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.918,
+    "duration_sec": 24.5,
+    "cost_usd": 0.384
+  },
+  {
+    "run_date": "2026-12-05",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.531,
+    "duration_sec": 103.8,
+    "cost_usd": 0.829
+  },
+  {
+    "run_date": "2026-12-05",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.831,
+    "duration_sec": 54,
+    "cost_usd": 0.472
+  },
+  {
+    "run_date": "2026-12-05",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.821,
+    "duration_sec": 69.5,
+    "cost_usd": 0.516
+  },
+  {
+    "run_date": "2026-12-06",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.949,
+    "duration_sec": 42.5,
+    "cost_usd": 0.342
+  },
+  {
+    "run_date": "2026-12-06",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.78,
+    "duration_sec": 62.8,
+    "cost_usd": 0.499
+  },
+  {
+    "run_date": "2026-12-06",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.901,
+    "duration_sec": 24.9,
+    "cost_usd": 0.386
+  },
+  {
+    "run_date": "2026-12-06",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.531,
+    "duration_sec": 105.6,
+    "cost_usd": 0.836
+  },
+  {
+    "run_date": "2026-12-06",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.849,
+    "duration_sec": 55.6,
+    "cost_usd": 0.478
+  },
+  {
+    "run_date": "2026-12-06",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.843,
+    "duration_sec": 69.3,
+    "cost_usd": 0.515
+  },
+  {
+    "run_date": "2026-12-07",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.931,
+    "duration_sec": 40.5,
+    "cost_usd": 0.334
+  },
+  {
+    "run_date": "2026-12-07",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.758,
+    "duration_sec": 61.9,
+    "cost_usd": 0.496
+  },
+  {
+    "run_date": "2026-12-07",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.891,
+    "duration_sec": 25.9,
+    "cost_usd": 0.39
+  },
+  {
+    "run_date": "2026-12-07",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.541,
+    "duration_sec": 107.6,
+    "cost_usd": 0.844
+  },
+  {
+    "run_date": "2026-12-07",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.871,
+    "duration_sec": 56.8,
+    "cost_usd": 0.483
+  },
+  {
+    "run_date": "2026-12-07",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.86,
+    "duration_sec": 68.7,
+    "cost_usd": 0.513
+  },
+  {
+    "run_date": "2026-12-08",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.91,
+    "duration_sec": 38.7,
+    "cost_usd": 0.327
+  },
+  {
+    "run_date": "2026-12-08",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.741,
+    "duration_sec": 61.5,
+    "cost_usd": 0.494
+  },
+  {
+    "run_date": "2026-12-08",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.891,
+    "duration_sec": 27.3,
+    "cost_usd": 0.395
+  },
+  {
+    "run_date": "2026-12-08",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.559,
+    "duration_sec": 109.5,
+    "cost_usd": 0.852
+  },
+  {
+    "run_date": "2026-12-08",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.893,
+    "duration_sec": 57.4,
+    "cost_usd": 0.486
+  },
+  {
+    "run_date": "2026-12-08",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.869,
+    "duration_sec": 67.4,
+    "cost_usd": 0.508
+  },
+  {
+    "run_date": "2026-12-09",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.888,
+    "duration_sec": 37.2,
+    "cost_usd": 0.321
+  },
+  {
+    "run_date": "2026-12-09",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.731,
+    "duration_sec": 61.7,
+    "cost_usd": 0.495
+  },
+  {
+    "run_date": "2026-12-09",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.901,
+    "duration_sec": 29,
+    "cost_usd": 0.402
+  },
+  {
+    "run_date": "2026-12-09",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.581,
+    "duration_sec": 111.1,
+    "cost_usd": 0.858
+  },
+  {
+    "run_date": "2026-12-09",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.91,
+    "duration_sec": 57.5,
+    "cost_usd": 0.486
+  },
+  {
+    "run_date": "2026-12-09",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.868,
+    "duration_sec": 65.9,
+    "cost_usd": 0.502
+  },
+  {
+    "run_date": "2026-12-10",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.871,
+    "duration_sec": 36.1,
+    "cost_usd": 0.316
+  },
+  {
+    "run_date": "2026-12-10",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.731,
+    "duration_sec": 62.5,
+    "cost_usd": 0.498
+  },
+  {
+    "run_date": "2026-12-10",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.919,
+    "duration_sec": 30.9,
+    "cost_usd": 0.41
+  },
+  {
+    "run_date": "2026-12-10",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.603,
+    "duration_sec": 112.4,
+    "cost_usd": 0.864
+  },
+  {
+    "run_date": "2026-12-10",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.919,
+    "duration_sec": 56.9,
+    "cost_usd": 0.484
+  },
+  {
+    "run_date": "2026-12-10",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.858,
+    "duration_sec": 64,
+    "cost_usd": 0.494
+  },
+  {
+    "run_date": "2026-12-11",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.861,
+    "duration_sec": 35.6,
+    "cost_usd": 0.314
+  },
+  {
+    "run_date": "2026-12-11",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.741,
+    "duration_sec": 63.8,
+    "cost_usd": 0.503
+  },
+  {
+    "run_date": "2026-12-11",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.941,
+    "duration_sec": 32.8,
+    "cost_usd": 0.417
+  },
+  {
+    "run_date": "2026-12-11",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.62,
+    "duration_sec": 113.2,
+    "cost_usd": 0.867
+  },
+  {
+    "run_date": "2026-12-11",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.918,
+    "duration_sec": 55.9,
+    "cost_usd": 0.48
+  },
+  {
+    "run_date": "2026-12-11",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.841,
+    "duration_sec": 62.1,
+    "cost_usd": 0.486
+  },
+  {
+    "run_date": "2026-12-12",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.861,
+    "duration_sec": 35.6,
+    "cost_usd": 0.314
+  },
+  {
+    "run_date": "2026-12-12",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.759,
+    "duration_sec": 65.4,
+    "cost_usd": 0.51
+  },
+  {
+    "run_date": "2026-12-12",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.963,
+    "duration_sec": 34.6,
+    "cost_usd": 0.424
+  },
+  {
+    "run_date": "2026-12-12",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.629,
+    "duration_sec": 113.5,
+    "cost_usd": 0.868
+  },
+  {
+    "run_date": "2026-12-12",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.908,
+    "duration_sec": 54.4,
+    "cost_usd": 0.474
+  },
+  {
+    "run_date": "2026-12-12",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.819,
+    "duration_sec": 60.2,
+    "cost_usd": 0.479
+  },
+  {
+    "run_date": "2026-12-14",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.889,
+    "duration_sec": 37.3,
+    "cost_usd": 0.321
+  },
+  {
+    "run_date": "2026-12-14",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.803,
+    "duration_sec": 69.2,
+    "cost_usd": 0.525
+  },
+  {
+    "run_date": "2026-12-14",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.989,
+    "duration_sec": 37,
+    "cost_usd": 0.434
+  },
+  {
+    "run_date": "2026-12-14",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.618,
+    "duration_sec": 112.3,
+    "cost_usd": 0.863
+  },
+  {
+    "run_date": "2026-12-14",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.869,
+    "duration_sec": 50.7,
+    "cost_usd": 0.459
+  },
+  {
+    "run_date": "2026-12-14",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.78,
+    "duration_sec": 57.4,
+    "cost_usd": 0.468
+  },
+  {
+    "run_date": "2026-12-15",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.911,
+    "duration_sec": 38.8,
+    "cost_usd": 0.327
+  },
+  {
+    "run_date": "2026-12-15",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.82,
+    "duration_sec": 71,
+    "cost_usd": 0.532
+  },
+  {
+    "run_date": "2026-12-15",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.988,
+    "duration_sec": 37.5,
+    "cost_usd": 0.436
+  },
+  {
+    "run_date": "2026-12-15",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.601,
+    "duration_sec": 111,
+    "cost_usd": 0.858
+  },
+  {
+    "run_date": "2026-12-15",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.847,
+    "duration_sec": 48.8,
+    "cost_usd": 0.451
+  },
+  {
+    "run_date": "2026-12-15",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.771,
+    "duration_sec": 56.7,
+    "cost_usd": 0.465
+  },
+  {
+    "run_date": "2026-12-16",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.933,
+    "duration_sec": 40.6,
+    "cost_usd": 0.334
+  },
+  {
+    "run_date": "2026-12-16",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.829,
+    "duration_sec": 72.6,
+    "cost_usd": 0.538
+  },
+  {
+    "run_date": "2026-12-16",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.978,
+    "duration_sec": 37.3,
+    "cost_usd": 0.435
+  },
+  {
+    "run_date": "2026-12-16",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.579,
+    "duration_sec": 109.3,
+    "cost_usd": 0.851
+  },
+  {
+    "run_date": "2026-12-16",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.83,
+    "duration_sec": 47.1,
+    "cost_usd": 0.444
+  },
+  {
+    "run_date": "2026-12-16",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.772,
+    "duration_sec": 56.5,
+    "cost_usd": 0.464
+  },
+  {
+    "run_date": "2026-12-17",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.95,
+    "duration_sec": 42.6,
+    "cost_usd": 0.342
+  },
+  {
+    "run_date": "2026-12-17",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.828,
+    "duration_sec": 73.8,
+    "cost_usd": 0.543
+  },
+  {
+    "run_date": "2026-12-17",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.961,
+    "duration_sec": 36.7,
+    "cost_usd": 0.433
+  },
+  {
+    "run_date": "2026-12-17",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.557,
+    "duration_sec": 107.4,
+    "cost_usd": 0.844
+  },
+  {
+    "run_date": "2026-12-17",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.821,
+    "duration_sec": 45.7,
+    "cost_usd": 0.439
+  },
+  {
+    "run_date": "2026-12-17",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.782,
+    "duration_sec": 57,
+    "cost_usd": 0.466
+  },
+  {
+    "run_date": "2026-12-18",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.959,
+    "duration_sec": 44.5,
+    "cost_usd": 0.35
+  },
+  {
+    "run_date": "2026-12-18",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.818,
+    "duration_sec": 74.4,
+    "cost_usd": 0.546
+  },
+  {
+    "run_date": "2026-12-18",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.939,
+    "duration_sec": 35.4,
+    "cost_usd": 0.428
+  },
+  {
+    "run_date": "2026-12-18",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.54,
+    "duration_sec": 105.4,
+    "cost_usd": 0.836
+  },
+  {
+    "run_date": "2026-12-18",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.822,
+    "duration_sec": 44.8,
+    "cost_usd": 0.435
+  },
+  {
+    "run_date": "2026-12-18",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.8,
+    "duration_sec": 57.9,
+    "cost_usd": 0.47
+  },
+  {
+    "run_date": "2026-12-19",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.958,
+    "duration_sec": 46.1,
+    "cost_usd": 0.356
+  },
+  {
+    "run_date": "2026-12-19",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.801,
+    "duration_sec": 74.5,
+    "cost_usd": 0.546
+  },
+  {
+    "run_date": "2026-12-19",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.917,
+    "duration_sec": 33.9,
+    "cost_usd": 0.422
+  },
+  {
+    "run_date": "2026-12-19",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.531,
+    "duration_sec": 103.6,
+    "cost_usd": 0.828
+  },
+  {
+    "run_date": "2026-12-19",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Failed",
+    "score": 0.612,
+    "duration_sec": 62.5,
+    "cost_usd": 0.506
+  },
+  {
+    "run_date": "2026-12-19",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.822,
+    "duration_sec": 59.4,
+    "cost_usd": 0.476
+  },
+  {
+    "run_date": "2026-12-20",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.948,
+    "duration_sec": 47.4,
+    "cost_usd": 0.362
+  },
+  {
+    "run_date": "2026-12-20",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.779,
+    "duration_sec": 73.9,
+    "cost_usd": 0.544
+  },
+  {
+    "run_date": "2026-12-20",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.9,
+    "duration_sec": 32,
+    "cost_usd": 0.414
+  },
+  {
+    "run_date": "2026-12-20",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.532,
+    "duration_sec": 102.1,
+    "cost_usd": 0.822
+  },
+  {
+    "run_date": "2026-12-20",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.85,
+    "duration_sec": 44.7,
+    "cost_usd": 0.435
+  },
+  {
+    "run_date": "2026-12-20",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.843,
+    "duration_sec": 61.1,
+    "cost_usd": 0.482
+  },
+  {
+    "run_date": "2026-12-21",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.931,
+    "duration_sec": 48.2,
+    "cost_usd": 0.365
+  },
+  {
+    "run_date": "2026-12-21",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.757,
+    "duration_sec": 72.9,
+    "cost_usd": 0.54
+  },
+  {
+    "run_date": "2026-12-21",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.891,
+    "duration_sec": 30.1,
+    "cost_usd": 0.406
+  },
+  {
+    "run_date": "2026-12-21",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.542,
+    "duration_sec": 101.1,
+    "cost_usd": 0.818
+  },
+  {
+    "run_date": "2026-12-21",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.872,
+    "duration_sec": 45.5,
+    "cost_usd": 0.438
+  },
+  {
+    "run_date": "2026-12-21",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.86,
+    "duration_sec": 63,
+    "cost_usd": 0.49
+  },
+  {
+    "run_date": "2026-12-23",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.887,
+    "duration_sec": 48.2,
+    "cost_usd": 0.365
+  },
+  {
+    "run_date": "2026-12-23",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.731,
+    "duration_sec": 69.6,
+    "cost_usd": 0.526
+  },
+  {
+    "run_date": "2026-12-23",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.902,
+    "duration_sec": 26.6,
+    "cost_usd": 0.392
+  },
+  {
+    "run_date": "2026-12-23",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.582,
+    "duration_sec": 100.6,
+    "cost_usd": 0.816
+  },
+  {
+    "run_date": "2026-12-23",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.91,
+    "duration_sec": 48.5,
+    "cost_usd": 0.45
+  },
+  {
+    "run_date": "2026-12-23",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.868,
+    "duration_sec": 66.7,
+    "cost_usd": 0.505
+  },
+  {
+    "run_date": "2026-12-24",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.87,
+    "duration_sec": 47.3,
+    "cost_usd": 0.361
+  },
+  {
+    "run_date": "2026-12-24",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.732,
+    "duration_sec": 67.7,
+    "cost_usd": 0.519
+  },
+  {
+    "run_date": "2026-12-24",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.92,
+    "duration_sec": 25.4,
+    "cost_usd": 0.388
+  },
+  {
+    "run_date": "2026-12-24",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.603,
+    "duration_sec": 101.2,
+    "cost_usd": 0.819
+  },
+  {
+    "run_date": "2026-12-24",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.919,
+    "duration_sec": 50.4,
+    "cost_usd": 0.458
+  },
+  {
+    "run_date": "2026-12-24",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.858,
+    "duration_sec": 68.1,
+    "cost_usd": 0.51
+  },
+  {
+    "run_date": "2026-12-25",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Failed",
+    "score": 0.641,
+    "duration_sec": 64,
+    "cost_usd": 0.428
+  },
+  {
+    "run_date": "2026-12-25",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.742,
+    "duration_sec": 65.8,
+    "cost_usd": 0.511
+  },
+  {
+    "run_date": "2026-12-25",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.942,
+    "duration_sec": 24.7,
+    "cost_usd": 0.385
+  },
+  {
+    "run_date": "2026-12-25",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.62,
+    "duration_sec": 102.4,
+    "cost_usd": 0.824
+  },
+  {
+    "run_date": "2026-12-25",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.918,
+    "duration_sec": 52.3,
+    "cost_usd": 0.465
+  },
+  {
+    "run_date": "2026-12-25",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.84,
+    "duration_sec": 69.1,
+    "cost_usd": 0.514
+  },
+  {
+    "run_date": "2026-12-26",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.862,
+    "duration_sec": 44.3,
+    "cost_usd": 0.349
+  },
+  {
+    "run_date": "2026-12-26",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.76,
+    "duration_sec": 64.1,
+    "cost_usd": 0.504
+  },
+  {
+    "run_date": "2026-12-26",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.963,
+    "duration_sec": 24.5,
+    "cost_usd": 0.384
+  },
+  {
+    "run_date": "2026-12-26",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.629,
+    "duration_sec": 103.9,
+    "cost_usd": 0.83
+  },
+  {
+    "run_date": "2026-12-26",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.908,
+    "duration_sec": 54.1,
+    "cost_usd": 0.472
+  },
+  {
+    "run_date": "2026-12-26",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.818,
+    "duration_sec": 69.5,
+    "cost_usd": 0.516
+  },
+  {
+    "run_date": "2026-12-27",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.872,
+    "duration_sec": 42.4,
+    "cost_usd": 0.342
+  },
+  {
+    "run_date": "2026-12-27",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.782,
+    "duration_sec": 62.7,
+    "cost_usd": 0.499
+  },
+  {
+    "run_date": "2026-12-27",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.98,
+    "duration_sec": 25,
+    "cost_usd": 0.386
+  },
+  {
+    "run_date": "2026-12-27",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.628,
+    "duration_sec": 105.7,
+    "cost_usd": 0.837
+  },
+  {
+    "run_date": "2026-12-27",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.89,
+    "duration_sec": 55.7,
+    "cost_usd": 0.479
+  },
+  {
+    "run_date": "2026-12-27",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.796,
+    "duration_sec": 69.3,
+    "cost_usd": 0.515
+  },
+  {
+    "run_date": "2026-12-28",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.89,
+    "duration_sec": 40.4,
+    "cost_usd": 0.334
+  },
+  {
+    "run_date": "2026-12-28",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.803,
+    "duration_sec": 61.8,
+    "cost_usd": 0.495
+  },
+  {
+    "run_date": "2026-12-28",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.989,
+    "duration_sec": 25.9,
+    "cost_usd": 0.39
+  },
+  {
+    "run_date": "2026-12-28",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.42,
+    "duration_sec": 107.7,
+    "cost_usd": 0.845
+  },
+  {
+    "run_date": "2026-12-28",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Accepted",
+    "score": 0.868,
+    "duration_sec": 56.8,
+    "cost_usd": 0.483
+  },
+  {
+    "run_date": "2026-12-28",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.78,
+    "duration_sec": 68.6,
+    "cost_usd": 0.512
+  },
+  {
+    "run_date": "2026-12-29",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.912,
+    "duration_sec": 38.6,
+    "cost_usd": 0.326
+  },
+  {
+    "run_date": "2026-12-29",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.82,
+    "duration_sec": 61.5,
+    "cost_usd": 0.494
+  },
+  {
+    "run_date": "2026-12-29",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.988,
+    "duration_sec": 27.4,
+    "cost_usd": 0.396
+  },
+  {
+    "run_date": "2026-12-29",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.45,
+    "duration_sec": 109.6,
+    "cost_usd": 0.852
+  },
+  {
+    "run_date": "2026-12-29",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.846,
+    "duration_sec": 57.4,
+    "cost_usd": 0.486
+  },
+  {
+    "run_date": "2026-12-29",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.771,
+    "duration_sec": 67.4,
+    "cost_usd": 0.508
+  },
+  {
+    "run_date": "2026-12-30",
+    "case_id": "007",
+    "case_name": "Concrete EPD Preverification",
+    "model": "gemini-pro",
+    "outcome": "Accepted",
+    "score": 0.933,
+    "duration_sec": 37.1,
+    "cost_usd": 0.32
+  },
+  {
+    "run_date": "2026-12-30",
+    "case_id": "014",
+    "case_name": "Steel Mill Inventory Extraction",
+    "model": "gemini-pro",
+    "outcome": "Not accepted",
+    "score": 0.74,
+    "duration_sec": 61.7,
+    "cost_usd": 0.495
+  },
+  {
+    "run_date": "2026-12-30",
+    "case_id": "023",
+    "case_name": "Timber Transport Emissions",
+    "model": "claude-opus",
+    "outcome": "Accepted",
+    "score": 0.978,
+    "duration_sec": 29.1,
+    "cost_usd": 0.402
+  },
+  {
+    "run_date": "2026-12-30",
+    "case_id": "042",
+    "case_name": "Packaging End-of-Life Allocation",
+    "model": "claude-opus",
+    "outcome": "Failed",
+    "score": 0.48,
+    "duration_sec": 111.2,
+    "cost_usd": 0.859
+  },
+  {
+    "run_date": "2026-12-30",
+    "case_id": "051",
+    "case_name": "Glass Kiln Energy Balance",
+    "model": "gpt-astra",
+    "outcome": "Not accepted",
+    "score": 0.83,
+    "duration_sec": 57.4,
+    "cost_usd": 0.486
+  },
+  {
+    "run_date": "2026-12-30",
+    "case_id": "068",
+    "case_name": "Asphalt Mix Lifecycle Table",
+    "model": "gpt-astra",
+    "outcome": "Failed",
+    "score": 0.552,
+    "duration_sec": 83.8,
+    "cost_usd": 0.573
+  }
+]
