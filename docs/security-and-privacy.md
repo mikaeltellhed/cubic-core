@@ -31,7 +31,7 @@ Cubic is architected so you never have to trust a third-party database with your
 
 ## Least-Privilege Permissions
 
-The hosted `cubic-issues` GitHub App requests these permissions on the repositories and organizations you select:
+The hosted `cubic-hq` GitHub App requests these permissions on the repositories and organizations you select:
 
 | Permission | Access | Why |
 |---|---|---|
