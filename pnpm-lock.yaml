@@ -27,8 +27,8 @@ importers:
         specifier: ^0.475.0
         version: 0.475.0(react@19.3.1)
       marked:
-        specifier: ^15.0.7
-        version: 15.0.12
+        specifier: ^18.4.5
+        version: 18.4.5
       react:
         specifier: ^19.0.0
         version: 19.3.1
@@ -1485,9 +1485,9 @@ packages:
   mark.js@8.11.1:
     resolution: {integrity: sha512-1I+1qpDt4idfgLQG+BNWmrqku+7/2bi5nLf4YwF8y8zXvmfiTBY3PV3ZibfrjBueCByROpuBjLLFCajqkgYoLQ==}
 
-  marked@15.0.12:
-    resolution: {integrity: sha512-8dD6FusOQSrpv9Z1rdNMdlSgQOIP880DHqnohobOmYLElGEqAL/JvxvuxZO16r4HtjTlfPRDC1hbvxC9dPN2nA==}
-    engines: {node: '>= 18'}
+  marked@18.4.5:
+    resolution: {integrity: sha512-iabnNqolmUQPpe52I8bWvcPRrqf7Ytl5pxF1Yq3X0A1/+qiCQG0Oj4Pj63WwLuryY0E/Uc6hr852m0VfmKfjlA==}
+    engines: {node: '>= 20'}
     hasBin: true
 
   mdast-util-to-hast@13.2.2:
@@ -3170,7 +3170,7 @@ snapshots:
 
   mark.js@8.11.1: {}
 
-  marked@15.0.12: {}
+  marked@18.4.5: {}
 
   mdast-util-to-hast@13.2.2:
     dependencies:
