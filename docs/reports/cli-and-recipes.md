@@ -24,13 +24,14 @@ pnpm report:check docs/examples/nightly-eval-explorer.md \
   --data results=docs/examples/nightly-eval-results.json \
   --rows case_cards:3
 
-# Simulate interactive clicks end-to-end and headless test-render the resulting state + modal
+# Simulate interactive clicks (including sparkline points via `id[index]`) and headless test-render
 pnpm report:check docs/examples/nightly-eval-explorer.md \
   --data results=docs/examples/nightly-eval-results.json \
   --click eval_cases@007.compare \
   --click eval_cases@042.compare \
   --click eval_cases@007.trends \
   --render
+# Sparkline points can also be targeted by 0-based index, e.g. --click eval_cases@007.duration_bars[1]
 
 # Jump straight to a specific URL/filter state (add --json for CI / coding agents)
 pnpm report:check docs/examples/nightly-eval-explorer.md \

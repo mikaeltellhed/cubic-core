@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Code2 } from 'lucide-react';
 import type { Markish } from '@observablehq/plot';
+import { computeBarBandDomain } from '../../services/reports/chartHelpers';
 import type { ReportChartConfig } from '../../services/reports/parser';
 import { formatReportValue, type SqlQueryResult } from '../../services/reports/sqlEngine';
 
@@ -272,6 +273,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
       const copy: Record<string, unknown> = { ...row, __sourceRow: row };
       if (isHorizontal) {
         copy[config.x] = toFiniteNumberOrNull(row[config.x]);
+        copy[config.y] = row[config.y] == null ? '' : String(row[config.y]);
       } else {
         copy[config.x] = parseXDates
           ? maybeParseDate(row[config.x])
@@ -346,6 +348,13 @@ export const ReportChart: React.FC<ReportChartProps> = ({
         const seriesField = config.series;
         const isHorizontal = config.type === 'bar_horizontal';
         const isVerticalBar = config.type === 'bar' || config.type === 'stacked_bar';
+        // Preserve SQL query row order on categorical band scales instead of sorting lexicographically
+        const verticalBarDomain = isVerticalBar
+          ? computeBarBandDomain(preparedRows, config.x)
+          : undefined;
+        const horizontalBarDomain = isHorizontal
+          ? computeBarBandDomain(preparedRows, config.y)
+          : undefined;
         const includesZero = isVerticalBar || isHorizontal || config.type === 'area';
         const numericField = isHorizontal ? config.x : config.y;
         const effectiveNumericDomain = computeNumericDomain(
@@ -573,7 +582,12 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             tickSize: 0,
             tickPadding: 8,
             grid: isHorizontal ? config.grid !== false : false,
-            ...(isVerticalBar ? { type: 'band' as const } : {}),
+            ...(isVerticalBar
+              ? {
+                  type: 'band' as const,
+                  ...(verticalBarDomain ? { domain: verticalBarDomain } : {}),
+                }
+              : {}),
             ...(isHorizontal
               ? {
                   domain: effectiveNumericDomain,
@@ -587,7 +601,12 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             tickSize: 0,
             tickPadding: 8,
             grid: isHorizontal ? false : config.grid !== false,
-            ...(isHorizontal ? { type: 'band' as const } : {}),
+            ...(isHorizontal
+              ? {
+                  type: 'band' as const,
+                  ...(horizontalBarDomain ? { domain: horizontalBarDomain } : {}),
+                }
+              : {}),
             ...(!isHorizontal
               ? {
                   domain: effectiveNumericDomain,
@@ -646,6 +665,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
             const hovered = (plotEl as unknown as { value?: Record<string, unknown> }).value;
             const sourceRow = hovered?.__sourceRow as Record<string, unknown> | undefined;
             if (sourceRow && onClickRowRef.current) {
+              ev.stopPropagation();
               const targetEl = (ev.target as HTMLElement | null) ?? (plotEl as unknown as HTMLElement);
               onClickRowRef.current(sourceRow, targetEl);
             }
@@ -743,6 +763,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
       <div
         key="plot-host"
         ref={setHostEl}
+        data-no-row-toggle={onClickRow ? 'true' : undefined}
         className={canRenderPlot ? 'w-full overflow-visible' : 'hidden'}
       />
     </div>

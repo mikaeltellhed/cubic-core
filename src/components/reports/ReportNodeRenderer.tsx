@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -103,6 +103,25 @@ const STACK_TONE_CLASS: Record<SemanticTone, string> = {
   warning: 'border-[var(--warning)]/35 bg-[var(--warning-soft)]/60',
   danger: 'border-[var(--danger)]/35 bg-[var(--danger-soft)]/60',
 };
+
+const INTERACTIVE_DESCENDANT_SELECTOR =
+  'a, button, input, select, textarea, summary, [role="button"], [data-no-row-toggle]';
+
+/**
+ * Only ignore clicks originating from interactive descendants *inside* `container`,
+ * never ancestors outside `container` (e.g. a nested repeat inside `expand:` or a clickable stack).
+ */
+function isInteractiveDescendant(target: EventTarget | null, container: HTMLElement): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el) return false;
+  const hit = el.closest(INTERACTIVE_DESCENDANT_SELECTOR);
+  return Boolean(hit && hit !== container && container.contains(hit));
+}
+
+function hasActiveTextSelection(): boolean {
+  if (typeof window === 'undefined') return false;
+  return Boolean(window.getSelection()?.toString().trim());
+}
 
 function openSafeExternalHref(raw: string): void {
   const safe = parseSafeReportHref(raw);
@@ -474,9 +493,20 @@ const ReportRepeatBlock: React.FC<{
   runtime: ReportNodeRuntime;
   evalCtx: ExprEvalContext;
   depth: number;
-  expansionBudget: { remaining: number };
-}> = ({ node, runtime, evalCtx, depth, expansionBudget }) => {
+  maxExpandedItems: number;
+}> = ({ node, runtime, evalCtx, depth, maxExpandedItems }) => {
   const [page, setPage] = useState(0);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+  const repeatUid = useId();
+
+  const toggleExpand = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const { rows, error } = useMemo(() => {
     if (node.query) {
@@ -496,9 +526,10 @@ const ReportRepeatBlock: React.FC<{
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
   const safePage = Math.min(page, totalPages - 1);
   const pageSlice = rows.slice(safePage * pageSize, (safePage + 1) * pageSize);
-  const allowedCount = Math.max(0, Math.min(pageSlice.length, expansionBudget.remaining));
-  expansionBudget.remaining -= allowedCount;
+  // Immutable per-level cap (never mutates during render, safe under StrictMode & local toggles)
+  const allowedCount = Math.max(0, Math.min(pageSlice.length, maxExpandedItems));
   const visibleRows = pageSlice.slice(0, allowedCount);
+  const childMaxExpanded = Math.max(1, Math.floor(maxExpandedItems / Math.max(1, visibleRows.length)));
   const hitExpansionCap = allowedCount < pageSlice.length;
 
   useEffect(() => {
@@ -551,22 +582,37 @@ const ReportRepeatBlock: React.FC<{
 
           const isActive = node.active ? isTruthyValue(evaluateAst(node.active.ast, rowCtx)) : false;
           const hrefVal = node.href ? evaluateTemplateString(node.href, rowCtx) : '';
+          const hasRowAction = Boolean(node.onClick || node.href);
           const clickable = Boolean(node.onClick || hrefVal);
+          const hasExpandConfig = Boolean(node.expand);
+          const expandVisible = Boolean(
+            node.expand && (!node.expand.when || isTruthyValue(evaluateAst(node.expand.when.ast, rowCtx)))
+          );
+          const rowKeyStr =
+            node.rowKey && row[node.rowKey] !== undefined && row[node.rowKey] !== null
+              ? String(row[node.rowKey])
+              : null;
+          const expandKey = rowKeyStr ?? keyVal;
+          const rowLabel = rowKeyStr ?? `#${absIdx + 1}`;
+          const isExpanded = expandVisible && expandedKeys.has(expandKey);
+          const panelId = `${repeatUid}-expand-${absIdx}`;
+          const rowTogglesExpand = expandVisible && !hasRowAction;
 
           return (
             <div
               key={keyVal}
               onClick={
-                clickable
+                clickable || rowTogglesExpand
                   ? (e) => {
-                      if ((e.target as HTMLElement | null)?.closest('a, button, input, summary')) {
-                        return;
-                      }
+                      if (isInteractiveDescendant(e.target, e.currentTarget)) return;
+                      if (rowTogglesExpand && hasActiveTextSelection()) return;
                       e.stopPropagation();
                       if (node.onClick) {
                         runtime.onRunActions(node.onClick, nextRows, e.currentTarget);
                       } else if (hrefVal) {
                         openSafeExternalHref(hrefVal);
+                      } else if (rowTogglesExpand) {
+                        toggleExpand(expandKey);
                       }
                     }
                   : undefined
@@ -581,20 +627,80 @@ const ReportRepeatBlock: React.FC<{
                   : `py-2.5 px-2 -mx-2 rounded-[7px] ${
                       isActive
                         ? 'bg-[var(--bg-selected-row)]'
-                        : clickable
+                        : clickable || rowTogglesExpand
                           ? 'hover:bg-[var(--bg-hover)]/70'
                           : 'hover:bg-[var(--bg-hover)]/45'
                     }`
-              } ${clickable ? 'cursor-pointer' : ''}`}
+              } ${clickable || rowTogglesExpand ? 'cursor-pointer' : ''}`}
             >
-              <ReportNodeRenderer
-                node={node.item}
-                runtime={runtime}
-                evalCtx={rowCtx}
-                depth={depth + 1}
-                inRepeatItem={true}
-                expansionBudget={expansionBudget}
-              />
+              {hasExpandConfig ? (
+                <>
+                  <div className={`flex items-center gap-2 ${node.layout === 'grid' ? 'items-start' : ''}`}>
+                    {expandVisible ? (
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        aria-controls={isExpanded ? panelId : undefined}
+                        aria-label={`${isExpanded ? 'Collapse' : 'Expand'} row ${rowLabel}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleExpand(expandKey);
+                        }}
+                        className="w-6 h-6 -ml-1 flex items-center justify-center rounded-[5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] cursor-pointer shrink-0 transition-colors"
+                      >
+                        <ChevronRight
+                          className={`w-3.5 h-3.5 transition-transform duration-150 motion-reduce:transition-none ${
+                            isExpanded ? 'rotate-90 text-[var(--text-primary)]' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    ) : (
+                      <span className="w-6 h-6 -ml-1 shrink-0" aria-hidden="true" />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <ReportNodeRenderer
+                        node={node.item}
+                        runtime={runtime}
+                        evalCtx={rowCtx}
+                        depth={depth + 1}
+                        inRepeatItem={true}
+                        maxExpandedItems={childMaxExpanded}
+                      />
+                    </div>
+                  </div>
+                  {isExpanded && node.expand && (
+                    <div
+                      id={panelId}
+                      data-no-row-toggle="true"
+                      className={
+                        node.layout === 'grid'
+                          ? 'mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] cursor-default'
+                          : 'ml-7 mt-2.5 pt-2.5 border-t border-[var(--border-subtle)] cursor-default'
+                      }
+                    >
+                      <ReportNodeRenderer
+                        node={node.expand}
+                        runtime={runtime}
+                        evalCtx={rowCtx}
+                        depth={depth + 1}
+                        compactMargin={true}
+                        inRepeatItem={true}
+                        maxExpandedItems={childMaxExpanded}
+                      />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <ReportNodeRenderer
+                  node={node.item}
+                  runtime={runtime}
+                  evalCtx={rowCtx}
+                  depth={depth + 1}
+                  inRepeatItem={true}
+                  maxExpandedItems={childMaxExpanded}
+                />
+              )}
             </div>
           );
         })}
@@ -663,7 +769,7 @@ export const ReportNodeRenderer: React.FC<{
   depth?: number;
   compactMargin?: boolean;
   inRepeatItem?: boolean;
-  expansionBudget?: { remaining: number };
+  maxExpandedItems?: number;
 }> = ({
   node,
   runtime,
@@ -671,9 +777,8 @@ export const ReportNodeRenderer: React.FC<{
   depth = 0,
   compactMargin = false,
   inRepeatItem = false,
-  expansionBudget: incomingBudget,
+  maxExpandedItems = 1500,
 }) => {
-  const expansionBudget = incomingBudget ?? { remaining: 1500 };
   if (depth > 14) return null;
   if (node.when && !isTruthyValue(evaluateAst(node.when.ast, evalCtx))) {
     return null;
@@ -724,7 +829,7 @@ export const ReportNodeRenderer: React.FC<{
               depth={depth + 1}
               compactMargin={true}
               inRepeatItem={inRepeatItem}
-              expansionBudget={expansionBudget}
+              maxExpandedItems={maxExpandedItems}
             />
           ))}
         </div>
@@ -752,7 +857,7 @@ export const ReportNodeRenderer: React.FC<{
           onClick={
             node.onClick
               ? (e) => {
-                  if ((e.target as HTMLElement | null)?.closest('a, button, input, summary')) return;
+                  if (isInteractiveDescendant(e.target, e.currentTarget)) return;
                   e.stopPropagation();
                   runtime.onRunActions(node.onClick!, evalCtx.rows, e.currentTarget);
                 }
@@ -775,7 +880,7 @@ export const ReportNodeRenderer: React.FC<{
               depth={depth + 1}
               compactMargin={true}
               inRepeatItem={inRepeatItem}
-              expansionBudget={expansionBudget}
+              maxExpandedItems={maxExpandedItems}
             />
           ))}
         </div>
@@ -802,7 +907,7 @@ export const ReportNodeRenderer: React.FC<{
                 depth={depth + 1}
                 compactMargin={true}
                 inRepeatItem={inRepeatItem}
-                expansionBudget={expansionBudget}
+                maxExpandedItems={maxExpandedItems}
               />
             </div>
           ))}
@@ -831,7 +936,7 @@ export const ReportNodeRenderer: React.FC<{
                 depth={depth + 1}
                 compactMargin={true}
                 inRepeatItem={inRepeatItem}
-                expansionBudget={expansionBudget}
+                maxExpandedItems={maxExpandedItems}
               />
             ))}
           </div>
@@ -846,7 +951,7 @@ export const ReportNodeRenderer: React.FC<{
           runtime={runtime}
           evalCtx={evalCtx}
           depth={depth}
-          expansionBudget={expansionBudget}
+          maxExpandedItems={maxExpandedItems}
         />
       );
 
@@ -1030,13 +1135,14 @@ export const ReportNodeRenderer: React.FC<{
           : node.weight === 'medium'
             ? 'font-medium'
             : 'font-normal';
-      const toneCls = TONE_TEXT_CLASS[normalizeSemanticTone(node.tone)];
+      const toneStr = node.tone ? evaluateTemplateString(node.tone, evalCtx) : undefined;
+      const toneCls = TONE_TEXT_CLASS[normalizeSemanticTone(toneStr)];
 
       if (node.block) {
         return (
           <pre
             style={node.maxHeight ? { maxHeight: `${node.maxHeight}px` } : undefined}
-            className="p-3 rounded-[8px] bg-[var(--code-bg)] border border-[var(--border-subtle)] text-[12px] font-mono-tabular text-[var(--text-primary)] overflow-auto leading-relaxed whitespace-pre-wrap break-words"
+            className={`p-3 rounded-[8px] bg-[var(--code-bg)] border border-[var(--border-subtle)] text-[12px] font-mono-tabular ${toneCls} overflow-auto leading-relaxed whitespace-pre-wrap break-words`}
           >
             {text}
           </pre>
@@ -1121,16 +1227,45 @@ export const ReportNodeRenderer: React.FC<{
     }
 
     case 'sparkline': {
-      const raw = evaluateAst(node.fromJson.ast, evalCtx);
-      const decoded = decodeSafeJsonArray(raw);
+      let rawValues: unknown[] = [];
+      if (node.query) {
+        const sliced = getSliceResult(runtime, node.query, node.match, evalCtx);
+        if (sliced?.error) {
+          return (
+            <span
+              title={sliced.error}
+              className="inline-flex items-center px-2 py-0.5 rounded bg-[var(--danger-soft)] text-[11px] text-[var(--danger-fg)] max-w-[200px] truncate"
+            >
+              Sparkline error: {sliced.error}
+            </span>
+          );
+        }
+        if (sliced) rawValues = sliced.rows;
+      } else if (node.fromJson) {
+        const raw = evaluateAst(node.fromJson.ast, evalCtx);
+        rawValues = decodeSafeJsonArray(raw).rawValues;
+      }
       const tone = node.tone ? evaluateTemplateString(node.tone, evalCtx) : undefined;
       return (
         <ReportInlineSparkline
-          values={decoded.rawValues}
+          values={rawValues}
+          type={node.type ?? 'line'}
           format={node.format}
           tone={tone}
-          width={typeof node.width === 'number' ? node.width : 104}
+          width={typeof node.width === 'number' ? node.width : undefined}
+          height={node.height}
+          valueField={node.valueField}
+          labelField={node.labelField}
+          toneField={node.toneField}
           nullLabel={node.nullLabel}
+          onClickPoint={
+            node.onClick
+              ? (clickedItem, anchorEl) => {
+                  const nextRows = { ...(evalCtx.rows ?? {}), row: clickedItem };
+                  runtime.onRunActions(node.onClick!, nextRows, anchorEl);
+                }
+              : undefined
+          }
         />
       );
     }

@@ -12,7 +12,7 @@
 2. Write the report Markdown (starting from `docs/examples/nightly-eval-explorer.md` for complex dashboards)
 3. Validate SQL, bindings, and inspect sample rows:
    `pnpm report:check report.md --data results=fixture.json --rows case_cards:3`
-4. Prove interactive clicks and overlays work end-to-end:
+4. Prove interactive clicks and overlays work end-to-end (supports buttons, stacks, and sparkline points via `id[idx]`):
    `pnpm report:check report.md --data results=fixture.json --click eval_cases@007.compare --click eval_cases@007.trends --render`
 5. Visually verify in Light & Dark mode (optional):
    `pnpm report:preview report.md --data results=fixture.json` (opens `http://localhost:5175/__preview`)
@@ -88,7 +88,7 @@ state:
   - `stack: { gap, align, framed: true, divided: true, tone: default|muted|info|success|warning|danger, reveal: always|hover, onClick: ..., children: [...] }`
   - `grid: { columns: 1|2|3|4, gap, children: [...] }`
   - `details: { label: "Show logs", defaultOpen: false, children: [...] }`
-  - `repeat: { id: list_id, query: q, match: { col: row.col }, rowKey: id, as: item_alias, layout: list|grid, columns: 2|3|4, pageSize: 25, emptyText: "...", onClick: ..., item: { ... } }`
+  - `repeat: { id: list_id, query: q, match: { col: row.col }, rowKey: id, as: item_alias, layout: list|grid, columns: 2|3|4, pageSize: 25, emptyText: "...", onClick: ..., item: { ... }, expand: { ... } }` (`expand:` adds a built-in leading chevron; set `rowKey`; expanded state is local, not saved in URL)
 - **Controls:**
   - `select: { bind: model, as: dropdown|segmented, label: Model, optionsQuery: models_list, valueField: model, labelField: model, placeholder: "All", clearable: true }` (binds to `string[]`/`number[]` automatically become multi-select)
   - `search: { bind: search, placeholder: "Filter..." }` (bind must be `string`/`string?`)
@@ -96,13 +96,13 @@ state:
   - `date_range: { bind: [from_date, to_date], label: "Window" }` (or single `date_range` var)
   - `button: { id: trends, icon: chart-line, iconOnly: true, label: "Inspect trends", tooltip: "Open 30d modal", variant: primary|subtle|ghost, reveal: always|hover, active: "expr", onClick: ..., href: "https://..." }`
 - **Display:**
-  - `text: { value: "{{row.name}}", size: xs|sm|md|lg, weight: normal|medium|semibold, tone, mono: true, block: true, maxHeight: 240, href }`
+  - `text: { value: "{{row.name}}", size: xs|sm|md|lg, weight: normal|medium|semibold, tone: "{{row.tone}}"|default|muted|info|success|warning|danger, mono: true, block: true, maxHeight: 240, href }`
   - `markdown: { value: "**{{row.title}}**" }`
   - `badge: { value: "{{row.outcome}}", tone: "{{row.tone}}" }`
   - `progress: { value: "{{row.pass_rate}}", max: 1, label: "30d pass", format: percent, tone: success, width: 110 }`
-  - `sparkline: { fromJson: row.history_json, format: percent, tone: success, nullLabel: "No run", width: 120 }`
+  - `sparkline: { type: line|bar, fromJson: row.runs_json | query: q (+ match, valueField, labelField, toneField), format: duration_s, tone: "{{row.tone}}", nullLabel: "No run", width: 120, height: 30, onClick: ... }` (capped at 500 pts; `fromJson` objects `{ value, label?, tone?, ... }` carry per-point/bar color; in `onClick`, `row` is shadowed by the clicked datum — use `as:` on enclosing `repeat` to also read the repeat row)
   - `kpi: { variant: frameless|cards|minimal, items: [{ query: summary, value: total, label: "Total", format: integer }, { label: "Literal", value: "{{queries.meta.first.score}}", format: percent }] }`
-  - `chart: { query, match, type: line|area|bar|bar_horizontal|scatter|stacked_bar, x, y, series, color, colors, title, yFormat, yPrecision, yDomain, curve: monotone|straight|step, dateGaps: true, height: 240, referenceLines, referenceBands, onClick }`
+  - `chart: { query, match, type: line|area|bar|bar_horizontal|scatter|stacked_bar, x, y, series, color, colors, title, yFormat, yPrecision, yDomain, curve: monotone|straight|step, dateGaps: true, height: 240, referenceLines, referenceBands, onClick }` (bar/stacked_bar/bar_horizontal preserve SQL query order)
   - `table: { query, match, title, subtitle, rightLabel, groupBy, columns, search, pageSize, sortBy, sortDir, rowKey, onRowClick, active }`
 
 ### Curated Icon Names (36, literal-only)

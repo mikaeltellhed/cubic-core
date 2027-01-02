@@ -1,4 +1,5 @@
 import { compileReport, findClosestMatch } from './compiler';
+import { MAX_SPARKLINE_POINTS, normalizeSparklinePoints } from './chartHelpers';
 import {
   evaluateAst,
   evaluateTemplate,
@@ -54,6 +55,7 @@ export interface RenderedNodeSnapshot {
   summary?: string;
   details?: Record<string, unknown>;
   children?: RenderedNodeSnapshot[];
+  expand?: RenderedNodeSnapshot;
 }
 
 export interface RenderedReportSnapshot {
@@ -265,7 +267,17 @@ function renderNodeToSnapshot(
         summary: `${tagStr}[${label}]${active ? ' (active)' : ''}${actionDesc ? ` → ${actionDesc}` : ''}`,
       };
     }
-    case 'text':
+    case 'text': {
+      const val = evaluateTemplateString(node.value, ctx);
+      const tone = node.tone ? evaluateTemplateString(node.tone, ctx) : undefined;
+      return {
+        kind: node.kind,
+        id: node.id,
+        visible: true,
+        summary: val.slice(0, 120),
+        ...(tone ? { details: { tone } } : {}),
+      };
+    }
     case 'markdown': {
       const val = evaluateTemplateString(node.value, ctx);
       return {
@@ -301,19 +313,45 @@ function renderNodeToSnapshot(
       };
     }
     case 'sparkline': {
-      const raw = evaluateAst(node.fromJson.ast, ctx);
-      const decoded = decodeSafeJsonArray(raw);
-      const nums = decoded.rawValues
-        .map((v) => (v === null || v === undefined ? null : Number(v)))
+      const sparkType = node.type ?? 'line';
+      let rawInput: unknown[] = [];
+      if (node.query) {
+        rawInput = resolveMatchedRows(node.query, node.match);
+      } else if (node.fromJson) {
+        rawInput = decodeSafeJsonArray(evaluateAst(node.fromJson.ast, ctx)).rawValues;
+      }
+      const { points, truncated } = normalizeSparklinePoints(rawInput, {
+        valueField: node.valueField,
+        labelField: node.labelField,
+        toneField: node.toneField,
+      });
+      const nums = points
+        .map((p) => p.value)
         .filter((v): v is number => v !== null && Number.isFinite(v));
+      const tones = points
+        .map((p) => p.tone)
+        .filter((t): t is string => t !== null);
+      const tags: string[] = [sparkType];
+      if (node.height) tags.push(`${node.height}px`);
+      if (node.onClick) tags.push('clickable');
+      if (tones.length > 0) tags.push(`tones:${Array.from(new Set(tones)).join('/')}`);
+      if (truncated) tags.push(`capped:${MAX_SPARKLINE_POINTS}`);
       return {
         kind: 'sparkline',
         id: node.id,
         visible: true,
         summary:
           nums.length > 0
-            ? `${decoded.rawValues.length} pts (min=${Math.min(...nums)}, max=${Math.max(...nums)})`
-            : `${decoded.rawValues.length} pts (empty)`,
+            ? `${tags.join(', ')} — ${points.length} pts (min=${Math.min(...nums)}, max=${Math.max(...nums)})`
+            : `${tags.join(', ')} — ${points.length} pts (empty)`,
+        details: {
+          type: sparkType,
+          pointCount: points.length,
+          clickable: Boolean(node.onClick),
+          ...(truncated ? { truncated: true } : {}),
+          ...(node.query ? { query: node.query } : {}),
+          ...(node.height ? { height: node.height } : {}),
+        },
       };
     }
     case 'chart': {
@@ -396,17 +434,21 @@ function renderNodeToSnapshot(
           results,
           depth + 1
         );
+        const expandSnap = node.expand
+          ? renderNodeToSnapshot(node.expand, { ...ctx, rows: nextRows }, results, depth + 1)
+          : undefined;
         sampleChildren.push({
           ...itemSnap,
           id: `${node.id}[${i}]`,
+          ...(expandSnap ? { expand: expandSnap } : {}),
         });
       }
       return {
         kind: 'repeat',
         id: node.id,
         visible: true,
-        summary: `${node.query ?? 'fromJson'} (${node.layout}) — ${rows.length} items (showing first ${sampleCount})`,
-        details: { totalItems: rows.length, layout: node.layout },
+        summary: `${node.query ?? 'fromJson'} (${node.layout}${node.expand ? ', expandable' : ''}) — ${rows.length} items (showing first ${sampleCount})`,
+        details: { totalItems: rows.length, layout: node.layout, ...(node.expand ? { expandable: true } : {}) },
         children: sampleChildren,
       };
     }
@@ -445,6 +487,10 @@ export function formatRenderSnapshotText(snapshot: RenderedReportSnapshot): stri
         printNode(child, `${indent}  `);
       }
     }
+    if (node.expand) {
+      lines.push(`${indent}  ▸ expand:`);
+      printNode(node.expand, `${indent}    `);
+    }
   };
 
   for (const n of snapshot.nodes) printNode(n, '  ');
@@ -482,12 +528,58 @@ function findClickTarget(
   const querySnapshots = buildQuerySnapshots(results);
   const rootCtx: ExprEvalContext = { state: activeState, queries: querySnapshots };
 
-  // Parse optional repeat prefix: `eval_cases@007.Trends` or `eval_cases[0].Trends`
+  // Parse optional repeat prefix: `eval_cases@007.Trends`, `eval_cases[0].Trends`, or sparkline point `eval_cases@007.bars[1]` / `bars[1]`
   const repeatMatch = selector.match(/^([a-zA-Z0-9_-]+)(?:@([^.]+)|\[(\d+)\])(?:\.(.+))?$/);
   const wantRepeatId = repeatMatch?.[1];
   const wantRowKey = repeatMatch?.[2];
   const wantRowIdx = repeatMatch?.[3] !== undefined ? Number(repeatMatch[3]) : undefined;
   const wantChildTarget = repeatMatch ? repeatMatch[4] : selector;
+
+  const parseSparklineTarget = (needle: string): { baseId: string; pointIdx: number } => {
+    const m = needle.match(/^(.+)\[(\d+)\]$/);
+    if (m) return { baseId: m[1], pointIdx: Number(m[2]) };
+    return { baseId: needle, pointIdx: 0 };
+  };
+
+  const resolveSparklineClick = (
+    node: Extract<ReportNode, { kind: 'sparkline' }>,
+    ctx: ExprEvalContext,
+    pointIdx: number
+  ): { id: string; label: string; actions: StateAction[]; evalCtx: ExprEvalContext } | null => {
+    if (!node.onClick) return null;
+    let rawInput: unknown[] = [];
+    if (node.query) {
+      const res = results[node.query];
+      if (res && !res.error) {
+        if (node.match) {
+          const mv: Record<string, unknown> = {};
+          for (const [col, ex] of Object.entries(node.match)) mv[col] = evaluateAst(ex.ast, ctx);
+          rawInput = lookupPartitionRows(buildRowPartitionMap(res.rows, Object.keys(mv)), mv);
+        } else {
+          rawInput = res.rows;
+        }
+      }
+    } else if (node.fromJson) {
+      rawInput = decodeSafeJsonArray(evaluateAst(node.fromJson.ast, ctx)).rawValues;
+    }
+    const { points } = normalizeSparklinePoints(rawInput, {
+      valueField: node.valueField,
+      labelField: node.labelField,
+      toneField: node.toneField,
+    });
+    if (pointIdx < 0 || pointIdx >= points.length) return null;
+    const pt = points[pointIdx];
+    const nextRows: Record<string, Record<string, unknown>> = {
+      ...(ctx.rows ?? {}),
+      row: pt.rawItem,
+    };
+    return {
+      id: `${node.id}[${pointIdx}]`,
+      label: `${node.id}[${pointIdx}] (${pt.label})`,
+      actions: node.onClick,
+      evalCtx: { ...ctx, rows: nextRows },
+    };
+  };
 
   const matchesLabelOrId = (node: ReportNode, ctx: ExprEvalContext, needle: string): string | null => {
     if (node.id.toLowerCase() === needle.toLowerCase()) {
@@ -550,6 +642,10 @@ function findClickTarget(
           }
           const hit = searchNodes([n.item], rowCtx, true);
           if (hit) return hit;
+          if (n.expand) {
+            const expandHit = searchNodes([n.expand], rowCtx, true);
+            if (expandHit) return expandHit;
+          }
         }
         continue;
       }
@@ -560,6 +656,20 @@ function findClickTarget(
           if (matchedLbl !== null) {
             return { id: n.id, label: matchedLbl, actions: n.onClick, evalCtx: ctx };
           }
+        }
+        if (n.kind === 'sparkline' && n.onClick) {
+          const parsed = parseSparklineTarget(wantChildTarget);
+          if (n.id.toLowerCase() === parsed.baseId.toLowerCase()) {
+            const hit = resolveSparklineClick(n, ctx, parsed.pointIdx);
+            if (hit) return hit;
+          }
+        }
+      }
+      // Also allow standalone top-level sparkline selector `sparkId[idx]` (which matched `repeatMatch` above with no dot)
+      if (!inSelectedRepeat && wantRepeatId && wantRowIdx !== undefined && !wantChildTarget && n.kind === 'sparkline' && n.onClick) {
+        if (n.id.toLowerCase() === wantRepeatId.toLowerCase()) {
+          const hit = resolveSparklineClick(n, ctx, wantRowIdx);
+          if (hit) return hit;
         }
       }
 
@@ -977,6 +1087,9 @@ export async function validateReportDocument(
       case 'text':
       case 'markdown':
         checkExprRowCols(extractTemplateDependencies(node.value, aliases), rowScopeQueries, node.id, node.line);
+        if (node.kind === 'text' && node.tone) {
+          checkExprRowCols(extractTemplateDependencies(node.tone, aliases), rowScopeQueries, node.id, node.line);
+        }
         if (node.kind === 'text' && node.href) {
           checkExprRowCols(extractTemplateDependencies(node.href, aliases), rowScopeQueries, node.id, node.line);
         }
@@ -990,10 +1103,97 @@ export async function validateReportDocument(
         if (node.label) checkExprRowCols(extractTemplateDependencies(node.label, aliases), rowScopeQueries, node.id, node.line);
         if (node.tone) checkExprRowCols(extractTemplateDependencies(node.tone, aliases), rowScopeQueries, node.id, node.line);
         break;
-      case 'sparkline':
-        checkExprRowCols(extractAstDependencies(node.fromJson.ast, aliases), rowScopeQueries, node.id, node.line);
+      case 'sparkline': {
+        if (node.fromJson) {
+          checkExprRowCols(extractAstDependencies(node.fromJson.ast, aliases), rowScopeQueries, node.id, node.line);
+        }
+        if (node.query) {
+          const effectiveValField = node.valueField ?? 'value';
+          checkColumn(
+            node.id,
+            node.query,
+            node.valueField ? 'valueField' : 'value (default)',
+            effectiveValField,
+            node.line
+          );
+          checkColumn(node.id, node.query, 'labelField', node.labelField, node.line);
+          checkColumn(node.id, node.query, 'toneField', node.toneField, node.line);
+          if (node.match) {
+            for (const [mCol, expr] of Object.entries(node.match)) {
+              checkColumn(node.id, node.query, `match.${mCol}`, mCol, node.line);
+              checkExprRowCols(extractAstDependencies(expr.ast, aliases), rowScopeQueries, node.id, node.line);
+            }
+          }
+        }
         if (node.tone) checkExprRowCols(extractTemplateDependencies(node.tone, aliases), rowScopeQueries, node.id, node.line);
+        if (node.onClick) {
+          const pointScope = { ...rowScopeQueries };
+          if (node.query) pointScope.row = node.query;
+          else delete pointScope.row;
+          checkActionCols(node.onClick, pointScope, node.id, node.line);
+        }
+        // Validate explicit fields & `onClick` `row.*` keys against decoded sample JSON objects when fixture rows exist
+        if (node.fromJson && node.fromJson.ast.kind === 'path' && node.fromJson.ast.segments.length >= 2) {
+          const [rootAlias, colName] = node.fromJson.ast.segments;
+          const srcQuery = rowScopeQueries[rootAlias];
+          const srcRows = srcQuery ? results[srcQuery]?.rows : undefined;
+          if (srcRows && srcRows.length > 0) {
+            const sampleKeys = new Set<string>();
+            let sawObjectItem = false;
+            for (const r of srcRows.slice(0, 10)) {
+              const decoded = decodeSafeJsonArray(r[colName]);
+              for (const rawItem of decoded.rawValues.slice(0, 20)) {
+                if (rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem)) {
+                  sawObjectItem = true;
+                  for (const k of Object.keys(rawItem as Record<string, unknown>)) sampleKeys.add(k);
+                }
+              }
+            }
+            if (sawObjectItem) {
+              const checkJsonKey = (role: string, key: string | undefined) => {
+                if (!key || sampleKeys.has(key)) return;
+                warnings.push({
+                  severity: 'warning',
+                  block: node.id,
+                  code: 'UNKNOWN_SPARKLINE_FIELD',
+                  line: node.line,
+                  message: `${role} "${key}" was not found in decoded JSON items (available keys: [${Array.from(sampleKeys).join(', ')}]).`,
+                  suggestion: findClosestMatch(key, Array.from(sampleKeys)),
+                  available: Array.from(sampleKeys),
+                });
+              };
+              checkJsonKey('valueField', node.valueField);
+              checkJsonKey('labelField', node.labelField);
+              checkJsonKey('toneField', node.toneField);
+
+              const enclosingQuery = rowScopeQueries.row;
+              const enclosingCols = enclosingQuery ? results[enclosingQuery]?.columns ?? [] : [];
+              for (const act of node.onClick ?? []) {
+                if (act.kind !== 'set' && act.kind !== 'toggle') continue;
+                for (const expr of Object.values(act.values)) {
+                  const deps = extractAstDependencies(expr.ast, new Set(['row']));
+                  for (const ref of deps.rowRefs) {
+                    if (ref.alias !== 'row' || sampleKeys.has(ref.column)) continue;
+                    const shadowed = enclosingCols.includes(ref.column);
+                    warnings.push({
+                      severity: 'warning',
+                      block: node.id,
+                      code: 'UNKNOWN_SPARKLINE_CLICK_FIELD',
+                      line: node.line,
+                      message: shadowed
+                        ? `sparkline.onClick references "row.${ref.column}", which is not in the clicked JSON item [${Array.from(sampleKeys).join(', ')}]. "row" is shadowed by the clicked datum here — use an "as:" alias on the enclosing repeat to read the repeat row.`
+                        : `sparkline.onClick references "row.${ref.column}", which was not found in decoded JSON items [${Array.from(sampleKeys).join(', ')}].`,
+                      suggestion: findClosestMatch(ref.column, Array.from(sampleKeys)),
+                      available: Array.from(sampleKeys),
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
         break;
+      }
       case 'button':
         checkExprRowCols(extractTemplateDependencies(node.label, aliases), rowScopeQueries, node.id, node.line);
         if (node.tooltip) checkExprRowCols(extractTemplateDependencies(node.tooltip, aliases), rowScopeQueries, node.id, node.line);
@@ -1127,6 +1327,7 @@ export async function validateReportDocument(
         }
         checkActionCols(node.onClick, nextScope, node.id, node.line);
         walkNode(node.item, nextScope);
+        if (node.expand) walkNode(node.expand, nextScope);
         break;
       }
       case 'prose':

@@ -41,6 +41,7 @@ import {
 } from 'lucide-react';
 import { renderMarkdownToHtml } from '../../utils/markdown';
 import { safeSetHTML } from '../../utils/sanitize';
+import { normalizeSparklinePoints } from '../../services/reports/chartHelpers';
 import {
   evaluateTemplateString,
   parseTemplate,
@@ -320,157 +321,435 @@ export const ReportProgressBar: React.FC<{
 };
 
 /**
- * Shared frameless interactive sparkline with dialog-aware tooltip portal
- * so hover tooltips render cleanly both inline and inside `<dialog>` overlays.
+ * Shared frameless interactive line or bar sparkline with per-point/bar semantic tones,
+ * roving-tabindex keyboard navigation, and a dialog-aware tooltip portal so hover/focus
+ * tooltips render cleanly both inline and inside `<dialog>` overlays.
  */
 export const ReportInlineSparkline: React.FC<{
   values: unknown[];
+  type?: 'line' | 'bar';
   format?: ReportValueFormat;
   tone?: string | null;
   width?: number;
+  height?: number;
+  valueField?: string;
+  labelField?: string;
+  toneField?: string;
   nullLabel?: string;
-}> = ({ values, format, tone, width = 104, nullLabel = 'No run' }) => {
+  onClickPoint?: (item: Record<string, unknown>, anchorEl: HTMLElement | null) => void;
+}> = ({
+  values,
+  type = 'line',
+  format,
+  tone,
+  width,
+  height,
+  valueField = 'value',
+  labelField = 'label',
+  toneField = 'tone',
+  nullLabel = 'No run',
+  onClickPoint,
+}) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const itemRefs = useRef<(SVGRectElement | null)[]>([]);
+  const pointerDownRef = useRef(false);
+  const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const [focusedIdx, setFocusedIdx] = useState<number | null>(null);
+  const [rovingIdx, setRovingIdx] = useState(0);
   const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number; below: boolean } | null>(
     null
   );
 
-  const points = useMemo(
-    () =>
-      values.map((raw, idx) => {
-        if (raw === null || raw === undefined || raw === '') {
-          return { value: null as number | null, label: `#${idx + 1}` };
-        }
-        if (typeof raw === 'object' && !Array.isArray(raw)) {
-          const o = raw as Record<string, unknown>;
-          const num = o.value === null || o.value === undefined ? null : Number(o.value);
-          return {
-            value: num !== null && Number.isFinite(num) ? num : null,
-            label: typeof o.label === 'string' ? o.label : `#${idx + 1}`,
-          };
-        }
-        const num = Number(raw);
-        return {
-          value: Number.isFinite(num) ? num : null,
-          label: `#${idx + 1}`,
-        };
-      }),
-    [values]
+  const isBar = type === 'bar';
+  const svgWidth = width ?? (isBar ? 120 : 104);
+  const svgHeight = height ?? (isBar ? 30 : 22);
+  const baseTone = normalizeSemanticTone(tone);
+  const baseColor = TONE_BAR_COLOR[baseTone];
+  const interactive = Boolean(onClickPoint);
+
+  const { points } = useMemo(
+    () => normalizeSparklinePoints(values, { valueField, labelField, toneField }),
+    [values, valueField, labelField, toneField]
   );
 
-  const h = 22;
-  const padX = 3;
-  const padY = 3;
   const valid = points.map((p) => p.value).filter((v): v is number => v !== null);
-
   if (points.length === 0 || valid.length === 0) {
     return <span className="text-[11px] text-[var(--text-faint)]">—</span>;
   }
 
-  const min = Math.min(...valid);
-  const max = Math.max(...valid);
-  const span = max - min || 1;
-  const stepX = points.length > 1 ? (width - padX * 2) / (points.length - 1) : 0;
+  const safeRovingIdx = Math.max(0, Math.min(points.length - 1, rovingIdx));
+  const hasPerPointTone = points.some((p) => p.tone !== null);
+  const fmtVal = (v: number | null) =>
+    v === null ? nullLabel : formatReportValue(v, format ?? 'number');
 
-  const coords = points.map((pt, i) => ({
-    x: padX + i * stepX,
-    y:
+  // Shared coordinate geometry for both `line` and `bar`
+  const padX = isBar ? 1 : 3;
+  const padY = isBar ? 2 : 3;
+  const plotW = Math.max(4, svgWidth - padX * 2);
+  const plotH = Math.max(6, svgHeight - padY * 2);
+
+  // Line geometry
+  const lineMin = Math.min(...valid);
+  const lineMax = Math.max(...valid);
+  const lineSpan = lineMax - lineMin || 1;
+  const stepX = points.length > 1 ? plotW / (points.length - 1) : 0;
+
+  // Bar geometry (anchored at zero; all-zero series sits on the bottom baseline)
+  const barMin = Math.min(0, ...valid);
+  const barMax = Math.max(0, ...valid);
+  const barSpan = barMax - barMin || 1;
+  const baselineY = barMax === barMin ? svgHeight - padY : padY + (barMax / barSpan) * plotH;
+  const slotW = plotW / Math.max(1, points.length);
+  const barGap = slotW > 6 ? 2 : slotW > 3 ? 1 : 0.5;
+  const barW = Math.max(1.5, slotW - barGap);
+  const barRx = barW >= 4 ? 1.5 : 0.5;
+
+  const coords = points.map((pt, i) => {
+    const resolvedTone = pt.tone ? normalizeSemanticTone(pt.tone) : baseTone;
+    const color = TONE_BAR_COLOR[resolvedTone];
+    if (isBar) {
+      const slotX = padX + i * slotW;
+      const x = slotX + (slotW - barW) / 2;
+      const cx = x + barW / 2;
+      let y: number | null = null;
+      let barH = 0;
+      if (pt.value !== null) {
+        const rawH = (Math.abs(pt.value) / barSpan) * plotH;
+        barH = pt.value === 0 ? 2 : Math.max(3, rawH);
+        y =
+          pt.value >= 0
+            ? Math.max(padY, baselineY - barH)
+            : Math.min(svgHeight - padY - barH, baselineY);
+      }
+      return { ...pt, x, slotX, hitW: slotW, cx, y, barH, color, resolvedTone };
+    }
+    const cx = points.length > 1 ? padX + i * stepX : svgWidth / 2;
+    const slotLeft = points.length <= 1 ? 0 : i === 0 ? 0 : cx - stepX / 2;
+    const slotRight = points.length <= 1 ? svgWidth : i === points.length - 1 ? svgWidth : cx + stepX / 2;
+    const y =
       pt.value === null
         ? null
-        : padY + (1 - (pt.value - min) / span) * (h - padY * 2),
-    ...pt,
-  }));
+        : padY + (1 - (pt.value - lineMin) / lineSpan) * plotH;
+    return {
+      ...pt,
+      x: cx,
+      slotX: slotLeft,
+      hitW: Math.max(1, slotRight - slotLeft),
+      cx,
+      y,
+      barH: 0,
+      color,
+      resolvedTone,
+    };
+  });
 
   const segments: string[] = [];
-  const singletonDots: { x: number; y: number }[] = [];
-  let current = '';
-  let currentPoints: { x: number; y: number }[] = [];
-  const flushSegment = () => {
-    if (currentPoints.length === 1) {
-      singletonDots.push(currentPoints[0]);
-    } else if (current) {
-      segments.push(current);
+  const singletonDots: { x: number; y: number; color: string }[] = [];
+  if (!isBar) {
+    let current = '';
+    let currentPoints: { x: number; y: number; color: string }[] = [];
+    const flushSegment = () => {
+      if (currentPoints.length === 1) {
+        singletonDots.push(currentPoints[0]);
+      } else if (current) {
+        segments.push(current);
+      }
+      current = '';
+      currentPoints = [];
+    };
+    for (const c of coords) {
+      if (c.y === null) {
+        flushSegment();
+        continue;
+      }
+      currentPoints.push({ x: c.cx, y: c.y, color: c.color });
+      current += current
+        ? ` L ${c.cx.toFixed(1)} ${c.y.toFixed(1)}`
+        : `M ${c.cx.toFixed(1)} ${c.y.toFixed(1)}`;
     }
-    current = '';
-    currentPoints = [];
-  };
-  for (const c of coords) {
-    if (c.y === null) {
-      flushSegment();
-      continue;
-    }
-    currentPoints.push({ x: c.x, y: c.y });
-    current += current
-      ? ` L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`
-      : `M ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
+    flushSegment();
   }
-  flushSegment();
 
-  const strokeColor = TONE_BAR_COLOR[normalizeSemanticTone(tone)];
-  const hovered = hoverIdx !== null ? coords[hoverIdx] : null;
+  const updateTooltip = (idx: number) => {
+    const svgEl = svgRef.current;
+    if (!svgEl) return;
+    const rect = svgEl.getBoundingClientRect();
+    if (rect.width === 0) return;
+    const pt = coords[idx];
+    if (!pt) return;
+    const scaleX = svgWidth > 0 ? rect.width / svgWidth : 1;
+    const below = rect.top < 44;
+    setActiveIdx(idx);
+    setTooltipPos({
+      left: Math.max(64, Math.min(window.innerWidth - 64, rect.left + pt.cx * scaleX)),
+      top: below ? rect.bottom + 6 : rect.top - 6,
+      below,
+    });
+  };
+
+  const hideTooltip = () => {
+    setActiveIdx(null);
+    setFocusedIdx(null);
+    setTooltipPos(null);
+  };
+
+  const triggerClick = (idx: number, anchorEl: HTMLElement | null) => {
+    if (!onClickPoint) return;
+    const pt = coords[idx];
+    if (!pt) return;
+    onClickPoint(pt.rawItem, anchorEl);
+  };
+
+  const moveFocusTo = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(points.length - 1, nextIdx));
+    setRovingIdx(clamped);
+    const el = itemRefs.current[clamped];
+    if (el) {
+      pointerDownRef.current = false;
+      el.focus();
+    }
+  };
+
+  const hovered = activeIdx !== null ? coords[activeIdx] : null;
   const portalTarget =
     (svgRef.current?.closest('dialog') as HTMLElement | null) ??
     (typeof document !== 'undefined' ? document.body : null);
 
   return (
-    <span className="inline-flex items-center shrink-0">
+    <span
+      className="inline-flex items-center shrink-0"
+      data-no-row-toggle={interactive ? 'true' : undefined}
+    >
       <svg
         ref={svgRef}
-        width={width}
-        height={h}
-        viewBox={`0 0 ${width} ${h}`}
-        className="overflow-visible cursor-crosshair"
+        width={svgWidth}
+        height={svgHeight}
+        viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+        role={interactive ? 'group' : 'img'}
+        aria-label={`${isBar ? 'Bar' : 'Line'} sparkline with ${points.length} ${points.length === 1 ? 'point' : 'points'}`}
+        className={`overflow-visible ${interactive ? 'cursor-pointer' : 'cursor-crosshair'}`}
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
-          const relX = e.clientX - rect.left;
-          const idx =
-            points.length <= 1
-              ? 0
-              : Math.max(0, Math.min(points.length - 1, Math.round((relX - padX) / stepX)));
-          setHoverIdx(idx);
-          const below = rect.top < 44;
-          setTooltipPos({
-            left: rect.left + coords[idx].x,
-            top: below ? rect.bottom + 6 : rect.top - 6,
-            below,
-          });
+          const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * svgWidth;
+          let idx = 0;
+          if (isBar) {
+            idx = Math.max(
+              0,
+              Math.min(points.length - 1, Math.floor((relX - padX) / Math.max(0.001, slotW)))
+            );
+          } else {
+            idx =
+              points.length <= 1
+                ? 0
+                : Math.max(0, Math.min(points.length - 1, Math.round((relX - padX) / Math.max(0.001, stepX))));
+          }
+          updateTooltip(idx);
         }}
         onMouseLeave={() => {
-          setHoverIdx(null);
-          setTooltipPos(null);
+          if (focusedIdx === null) hideTooltip();
+          else updateTooltip(focusedIdx);
         }}
       >
-        {segments.map((d, idx) => (
-          <path
-            key={idx}
-            d={d}
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        ))}
-        {singletonDots.map((dot, idx) => (
-          <circle
-            key={`dot-${idx}`}
-            cx={dot.x}
-            cy={dot.y}
-            r={2}
-            fill={strokeColor}
-          />
-        ))}
-        {hovered && hovered.y !== null && (
-          <circle
-            cx={hovered.x}
-            cy={hovered.y}
-            r={2.8}
-            fill="var(--bg-canvas)"
-            stroke={strokeColor}
-            strokeWidth={1.8}
-          />
+        {isBar ? (
+          <>
+            <line
+              x1={padX}
+              x2={svgWidth - padX}
+              y1={baselineY}
+              y2={baselineY}
+              stroke="var(--border-subtle)"
+              strokeWidth={1}
+            />
+            {coords.map((c, idx) => {
+              const isHighlighted = activeIdx === idx || focusedIdx === idx;
+              // Keep full opacity (1) at rest for WCAG 1.4.11 >= 3:1 contrast in Light mode; dim non-hovered siblings on hover
+              const barOpacity = activeIdx === null || isHighlighted ? 1 : 0.45;
+              const isFocused = focusedIdx === idx;
+              return (
+                <g key={idx}>
+                  {c.y !== null ? (
+                    <rect
+                      x={c.x}
+                      y={c.y}
+                      width={barW}
+                      height={c.barH}
+                      rx={barRx}
+                      fill={c.color}
+                      opacity={barOpacity}
+                      stroke={isFocused ? 'var(--text-primary)' : undefined}
+                      strokeWidth={isFocused ? 1.25 : undefined}
+                      className="transition-opacity duration-100 motion-reduce:transition-none"
+                    />
+                  ) : (
+                    <>
+                      <rect
+                        x={c.x}
+                        y={baselineY - 1.5}
+                        width={barW}
+                        height={1.5}
+                        rx={0.5}
+                        fill="var(--border-default)"
+                        opacity={isHighlighted ? 1 : 0.7}
+                      />
+                      {isFocused && (
+                        <rect
+                          x={c.slotX + 0.5}
+                          y={1}
+                          width={Math.max(2, c.hitW - 1)}
+                          height={svgHeight - 2}
+                          rx={1.5}
+                          fill="none"
+                          stroke="var(--text-primary)"
+                          strokeWidth={1.25}
+                        />
+                      )}
+                    </>
+                  )}
+                </g>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            {segments.map((d, idx) => (
+              <path
+                key={idx}
+                d={d}
+                fill="none"
+                stroke={baseColor}
+                strokeWidth={1.6}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            ))}
+            {hasPerPointTone
+              ? coords.map((c, idx) => {
+                  if (c.y === null) return null;
+                  const isHighlighted = activeIdx === idx || focusedIdx === idx;
+                  const isAccentPoint = c.tone !== null && c.resolvedTone !== baseTone;
+                  return (
+                    <circle
+                      key={`pt-${idx}`}
+                      cx={c.cx}
+                      cy={c.y}
+                      r={isHighlighted ? 3.2 : isAccentPoint ? 2.6 : 2}
+                      fill={c.color}
+                      stroke="var(--bg-canvas)"
+                      strokeWidth={isHighlighted ? 1.4 : 0.9}
+                    />
+                  );
+                })
+              : singletonDots.map((dot, idx) => (
+                  <circle
+                    key={`dot-${idx}`}
+                    cx={dot.x}
+                    cy={dot.y}
+                    r={2}
+                    fill={dot.color}
+                  />
+                ))}
+            {hovered && (hovered.y !== null || focusedIdx === activeIdx) && (
+              <circle
+                cx={hovered.cx}
+                cy={hovered.y ?? svgHeight / 2}
+                r={3.2}
+                fill={
+                  hovered.y === null
+                    ? 'transparent'
+                    : hasPerPointTone
+                      ? hovered.color
+                      : 'var(--bg-canvas)'
+                }
+                stroke={
+                  hovered.y === null || hasPerPointTone ? 'var(--text-primary)' : hovered.color
+                }
+                strokeWidth={1.6}
+                pointerEvents="none"
+              />
+            )}
+          </>
         )}
+
+        {/* Non-overlapping per-slot interactive hit targets with roving tabindex & direct click handlers */}
+        {interactive &&
+          coords.map((c, idx) => {
+            const toneSuffix = c.tone ? ` (${c.resolvedTone})` : '';
+            const ariaLabel = `${c.label}: ${fmtVal(c.value)}${toneSuffix}`;
+            return (
+              <rect
+                key={`hit-${idx}`}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
+                x={c.slotX}
+                y={0}
+                width={c.hitW}
+                height={svgHeight}
+                fill="transparent"
+                role="button"
+                tabIndex={idx === safeRovingIdx ? 0 : -1}
+                aria-label={ariaLabel}
+                data-no-row-toggle="true"
+                className="outline-none"
+                onPointerDown={() => {
+                  pointerDownRef.current = true;
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRovingIdx(idx);
+                  triggerClick(idx, e.currentTarget as unknown as HTMLElement);
+                }}
+                onFocus={() => {
+                  setRovingIdx(idx);
+                  // Pointer clicks shouldn't lock keyboard focus tooltip after mouseLeave
+                  if (pointerDownRef.current) {
+                    pointerDownRef.current = false;
+                    return;
+                  }
+                  setFocusedIdx(idx);
+                  updateTooltip(idx);
+                }}
+                onBlur={() => {
+                  setFocusedIdx((cur) => (cur === idx ? null : cur));
+                  setActiveIdx((cur) => (cur === idx ? null : cur));
+                  setTooltipPos(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'ArrowRight') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    moveFocusTo(idx + 1);
+                  } else if (e.key === 'ArrowLeft') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    moveFocusTo(idx - 1);
+                  } else if (e.key === 'Home') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    moveFocusTo(0);
+                  } else if (e.key === 'End') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    moveFocusTo(points.length - 1);
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    triggerClick(idx, e.currentTarget as unknown as HTMLElement);
+                  } else if (e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    triggerClick(idx, e.currentTarget as unknown as HTMLElement);
+                  }
+                }}
+              />
+            );
+          })}
       </svg>
 
       {hovered &&
@@ -486,11 +765,16 @@ export const ReportInlineSparkline: React.FC<{
             }}
             className="pointer-events-none z-[140] px-2 py-1 rounded-md border border-[var(--border-popover)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[11.5px] whitespace-nowrap flex items-center gap-1.5"
           >
+            {(hasPerPointTone || hovered.tone !== null) && hovered.value !== null && (
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: hovered.color }}
+                aria-hidden="true"
+              />
+            )}
             <span className="text-[var(--text-muted)]">{hovered.label}</span>
             <span className="font-semibold tabular-nums text-[var(--text-primary)]">
-              {hovered.value === null
-                ? nullLabel
-                : formatReportValue(hovered.value, format ?? 'number')}
+              {fmtVal(hovered.value)}
             </span>
           </div>,
           portalTarget

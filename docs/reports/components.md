@@ -10,18 +10,18 @@ Every visual element in a Cubic Report is declared as a fenced YAML block (or ne
 | | `stack` | Vertical flex container (`framed`, `divided`, `tone`, `onClick`, `reveal`) |
 | | `grid` | Responsive 1–4 column grid (`columns: 1 \| 2 \| 3 \| 4`) |
 | | `details` | Collapsible disclosure section (`label`, `defaultOpen`) |
-| | `repeat` | Data-driven `list` or `grid` repeater (`query` / `fromJson`, `as`, `rowKey`, `pageSize`) |
+| | `repeat` | Data-driven `list` or `grid` repeater (`query` / `fromJson`, `as`, `rowKey`, `pageSize`, inline `expand`) |
 | **Overlay** *(1)* | `overlay` | Unified `<dialog>` popup (`presentation: modal \| drawer \| popover`, `size: sm..xl`) |
 | **Controls** *(5)* | `select` | `dropdown`, `segmented`, or automatic multi-select (when bound to `string[]` / `number[]`) |
 | | `search` | Debounced text filter bound to `string` / `string?` |
 | | `toggle` | Boolean switch bound to `boolean` / `boolean?` |
 | | `date_range` | Start/end date picker bound to `date_range` or `[fromVar, toVar]` |
 | | `button` | Action or link button (`primary \| subtle \| ghost`, `icon`, `iconOnly`, `tooltip`, `reveal`) |
-| **Display** *(8)* | `text` | Inline text, monospace `<pre>` block (`block: true`, `maxHeight`), or link |
+| **Display** *(8)* | `text` | Inline text (static or dynamic `tone`), monospace `<pre>` block (`block: true`, `maxHeight`), or link |
 | | `markdown` | Sanitized GFM Markdown with post-parse text-node interpolation |
 | | `badge` | Semantic status pill (`default \| muted \| info \| success \| warning \| danger`) |
 | | `progress` | Compact horizontal progress bar with formatted label |
-| | `sparkline` | Inline SVG trend line decoded from a JSON array column (`fromJson:`) |
+| | `sparkline` | Compact inline SVG `line` or `bar` chart (`fromJson:` or `query:` + `match:`, per-point `tone`, tooltip, `onClick`) |
 | | `kpi` | `frameless`, `minimal`, or `cards` metric strip (query-backed, literal, or mixed) |
 | | `chart` | 6 Observable Plot SVG chart types (`line`, `area`, `bar`, `bar_horizontal`, `stacked_bar`, `scatter`) |
 | | `table` | Searchable, sortable, paginated, or `groupBy` analytical scorecard |
@@ -93,7 +93,7 @@ items:
 
 ## Charts *(Observable Plot)*
 
-The `chart` block renders responsive, light/dark-themed **Observable Plot** SVG charts with pointer tooltips. ISO date columns (`YYYY-MM-DD`) automatically use a time axis, and `null` values leave clean gaps instead of dropping to zero.
+The `chart` block renders responsive, light/dark-themed **Observable Plot** SVG charts with pointer tooltips. ISO date columns (`YYYY-MM-DD`) automatically use a time axis, and `null` values leave clean gaps instead of dropping to zero. Categorical `bar`, `stacked_bar`, and `bar_horizontal` charts **preserve your SQL query's row order** instead of sorting labels alphabetically (so `12-31` stays before `01-02`).
 
 | Option | Type | Description |
 |---|---|---|
@@ -265,13 +265,24 @@ Quick YAML copy snippets for interactive controls and inline display nodes:
 - button: { id: trends, icon: chart-line, iconOnly: true, label: "Inspect trends", tooltip: "Open 30d modal", variant: primary, onClick: { set: { selected_case: row.case_id } } }
 
 # Display & layout primitives inside repeat / overlay / view
-- text: { value: "{{row.name}}", size: md, weight: semibold, tone: default, mono: false }
+- text: { value: "{{row.name}}", size: md, weight: semibold, tone: "{{row.tone}}", mono: false }
 - markdown: { value: "**{{row.title}}** — see details below" }
 - badge: { value: "{{row.outcome}}", tone: "{{row.outcome_tone}}" }
 - progress: { value: "{{row.pass_rate}}", max: 1, label: "30d pass", format: percent, tone: success, width: 110 }
-- sparkline: { fromJson: row.score_history, format: percent, tone: success, nullLabel: "No run", width: 120 }
+- sparkline: { type: bar, fromJson: row.runs_json, format: duration_s, width: 120, height: 30, nullLabel: "No run", onClick: { set: { selected_run: row.run_id } } }
+- sparkline: { type: line, query: case_runs, match: { case_id: row.case_id }, valueField: duration_s, labelField: run_date, toneField: status_tone, format: duration_s, height: 28, onClick: { set: { selected_run: row.run_id } } }
 - details: { label: "Show raw trace", defaultOpen: false, children: [ { text: { value: "{{row.log}}", block: true, maxHeight: 240 } } ] }
 ```
+
+### Compact Inline Bars & Interactive Sparklines
+
+`sparkline` supports both `line` (default, `22px` tall) and `bar` (`30px` tall) modes with zero axes, legends, or titles — ideal inside `repeat` rows for nightly test-case scorecards:
+
+- **Data source (mutually exclusive, capped at 500 points):** `fromJson:` accepts scalar arrays (`[1.2, null, 2.4]`, wrapped as `{ value, index }` with 0-based `index` and `#1`-based default tooltip labels) or object arrays (`[{ value, label?, tone?, ... }]`), or use `query:` + optional `match:` with `valueField` (default `value`), `labelField` (default `label`), and `toneField` (default `tone`).
+- **Per-point/bar colors:** Set `tone` (or `toneField`) on each datum (semantic names like `success`/`danger`/`warning`/`info`/`muted` or color aliases like `green`/`red`/`amber`/`blue`/`gray`). Line sparklines automatically render colored dots when points carry per-point tones.
+- **Click & keyboard actions:** Add `onClick` to receive the clicked datum as `row` (note: `row` is shadowed by the clicked datum — set `as:` on any enclosing `repeat` if you also need the repeat row). Points use a roving `tabIndex` (`ArrowLeft`/`ArrowRight`/`Home`/`End`, `Enter`/`Space`) with dialog-aware hover/focus tooltips.
+- **Dynamic `text` tone:** `text` accepts template expressions for `tone` (e.g. <code v-pre>tone: "{{row.tone}}"</code>) normalized at runtime while keeping strict validation on static literals.
+- **Inline row expansion:** Add `expand:` directly on a `repeat` block (recommended with `rowKey`) to render a built-in leading chevron toggle on each row. Clicking the row toggles expansion unless `repeat` defines `onClick` or `href`; expanded state is local UI state and is not persisted in the URL.
 
 ### Curated Icon Names (36)
 

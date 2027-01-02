@@ -80,6 +80,7 @@ const VALID_TEXT_SIZES = new Set<string>(['xs', 'sm', 'md', 'lg']);
 const VALID_TEXT_WEIGHTS = new Set<string>(['normal', 'medium', 'semibold']);
 const VALID_SELECT_AS = new Set<string>(['dropdown', 'segmented']);
 const VALID_REPEAT_LAYOUTS = new Set<string>(['list', 'grid']);
+const VALID_SPARKLINE_TYPES = new Set<string>(['line', 'bar']);
 const VALID_TABLE_COL_TYPES = new Set<string>(['text', 'sparkline', 'badge']);
 const VALID_TABLE_COL_ALIGN = new Set<string>(['left', 'right', 'center']);
 const VALID_TABLE_COL_KEYS = [
@@ -1474,7 +1475,7 @@ function compileNode(
           'id', 'when', 'active', 'width', 'grow',
           'query', 'match', 'fromJson', 'as', 'rowKey',
           'layout', 'columns', 'gap', 'divided', 'pageSize', 'emptyText',
-          'onClick', 'href', 'item',
+          'onClick', 'href', 'item', 'expand',
         ],
         nodePath,
         line
@@ -1543,6 +1544,11 @@ function compileNode(
       const itemNode = compileNode(ctx, obj.item, `${nodePath}.item`, depth + 1, nextAliases, activeOverlayBind, line);
       if (!itemNode) return null;
 
+      const expandNode =
+        obj.expand !== undefined
+          ? (compileNode(ctx, obj.expand, `${nodePath}.expand`, depth + 1, nextAliases, activeOverlayBind, line) ?? undefined)
+          : undefined;
+
       // Re-compile active / onClick / href using `nextAliases` (they evaluate per repeated row!)
       const rowActive = compileExprField(ctx, obj.active, `${nodePath}.active`, nextAliases, activeOverlayBind, { line });
       const rowOnClick = compileActions(ctx, obj.onClick, `${nodePath}.onClick`, nextAliases, activeOverlayBind, line);
@@ -1576,6 +1582,17 @@ function compileNode(
       }
       const safeCols: 2 | 3 | 4 = validCols ? (cols as 2 | 3 | 4) : 2;
 
+      const rowKey = typeof obj.rowKey === 'string' && obj.rowKey.trim() ? obj.rowKey.trim() : undefined;
+      if (expandNode && !rowKey) {
+        addDiag(ctx, {
+          severity: 'warning',
+          code: 'EXPAND_WITHOUT_ROW_KEY',
+          line,
+          path: `${nodePath}.expand`,
+          message: `Repeat with "expand" should set "rowKey" so expanded state stays attached to the same item when filtered or sorted.`,
+        });
+      }
+
       return {
         ...base,
         active: rowActive,
@@ -1584,7 +1601,7 @@ function compileNode(
         match,
         fromJson,
         as: asAlias,
-        rowKey: typeof obj.rowKey === 'string' && obj.rowKey.trim() ? obj.rowKey.trim() : undefined,
+        rowKey,
         layout,
         columns: layout === 'grid' ? safeCols : undefined,
         gap: parseGap(obj.gap, `${nodePath}.gap`),
@@ -1597,6 +1614,7 @@ function compileNode(
         onClick: rowOnClick,
         href: rowHref,
         item: itemNode,
+        expand: expandNode,
       } satisfies RepeatNode;
     }
 
@@ -2025,13 +2043,25 @@ function compileNode(
     case 'text': {
       checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'value', 'size', 'weight', 'tone', 'mono', 'block', 'maxHeight', 'href'], nodePath, line);
       const value = compileTemplateField(ctx, obj.value ?? '', `${nodePath}.value`, rowAliases, activeOverlayBind, line);
+      const tone = compileTemplateField(ctx, obj.tone, `${nodePath}.tone`, rowAliases, activeOverlayBind, line);
+      if (tone && tone.kind === 'literal' && !VALID_TONES.has(tone.raw)) {
+        addDiag(ctx, {
+          severity: ctx.strict ? 'error' : 'warning',
+          code: 'INVALID_ENUM_VALUE',
+          line,
+          path: `${nodePath}.tone`,
+          message: `Invalid value "${tone.raw}" at ${nodePath}.tone.`,
+          suggestion: findClosestMatch(tone.raw, Array.from(VALID_TONES)),
+          available: Array.from(VALID_TONES),
+        });
+      }
       return {
         ...base,
         kind: 'text',
         value: value ?? { kind: 'literal', raw: '' },
         size: parseEnum<'xs' | 'sm' | 'md' | 'lg'>(obj.size, VALID_TEXT_SIZES, `${nodePath}.size`),
         weight: parseEnum<'normal' | 'medium' | 'semibold'>(obj.weight, VALID_TEXT_WEIGHTS, `${nodePath}.weight`),
-        tone: parseEnum<SemanticTone>(obj.tone, VALID_TONES, `${nodePath}.tone`),
+        tone,
         mono: obj.mono === true ? true : undefined,
         block: obj.block === true ? true : undefined,
         maxHeight: typeof obj.maxHeight === 'number' ? obj.maxHeight : undefined,
@@ -2078,25 +2108,114 @@ function compileNode(
     }
 
     case 'sparkline': {
-      checkUnknownKeys(ctx, obj, ['id', 'when', 'active', 'width', 'grow', 'fromJson', 'format', 'tone', 'nullLabel'], nodePath, line);
+      checkUnknownKeys(
+        ctx,
+        obj,
+        [
+          'id', 'when', 'active', 'width', 'grow',
+          'type', 'fromJson', 'query', 'match', 'valueField', 'labelField', 'toneField',
+          'format', 'tone', 'nullLabel', 'height', 'onClick',
+        ],
+        nodePath,
+        line
+      );
+      const sparkType =
+        obj.type === undefined
+          ? 'line'
+          : (parseEnum<'line' | 'bar'>(obj.type, VALID_SPARKLINE_TYPES, `${nodePath}.type`) ?? 'line');
+      const query = typeof obj.query === 'string' && obj.query.trim() ? obj.query.trim() : undefined;
       const fromJson = compileExprField(ctx, obj.fromJson, `${nodePath}.fromJson`, rowAliases, activeOverlayBind, { line });
-      if (!fromJson) {
+      const match = compileMatch(ctx, obj.match, `${nodePath}.match`, rowAliases, activeOverlayBind, line);
+
+      if ((query && fromJson) || (!query && !fromJson)) {
         addDiag(ctx, {
           severity: 'error',
-          code: 'MISSING_REQUIRED_FIELD',
+          code: 'SPARKLINE_DATA_SOURCE',
           line,
-          path: `${nodePath}.fromJson`,
-          message: `Sparkline requires "fromJson" referencing a JSON-array column (e.g. row.sparkline_json).`,
+          path: nodePath,
+          message: `Sparkline must specify exactly one of "fromJson" or "query".`,
         });
         return null;
       }
+      if (fromJson && match) {
+        addDiag(ctx, {
+          severity: ctx.strict ? 'error' : 'warning',
+          code: 'INVALID_MATCH_WITH_FROM_JSON',
+          line,
+          path: `${nodePath}.match`,
+          message: `"match" can only be used with "query", not "fromJson".`,
+        });
+      }
+      if (query) {
+        if (!ctx.sqlNames.has(query)) {
+          const available = Array.from(ctx.sqlNames);
+          addDiag(ctx, {
+            severity: 'error',
+            code: 'UNKNOWN_QUERY',
+            line,
+            path: `${nodePath}.query`,
+            message: `Sparkline references unknown query "${query}".`,
+            suggestion: findClosestMatch(query, available),
+            available,
+          });
+        } else {
+          const u = ensureQueryUsage(ctx, query);
+          if (activeOverlayBind) u.overlayBinds.add(activeOverlayBind);
+          else u.usedInTopLevel = true;
+          if (match) u.usedWithMatch = true;
+        }
+        if (rowAliases.size > 0 && !match) {
+          addDiag(ctx, {
+            severity: 'warning',
+            code: 'UNMATCHED_QUERY_IN_REPEAT',
+            line,
+            path: `${nodePath}.query`,
+            message: `Query-backed sparkline "${query}" inside a repeat has no "match:", so every row renders all rows of "${query}". Add "match: { ... }" to partition per row.`,
+          });
+        }
+      }
+
+      let height: number | undefined;
+      if (obj.height !== undefined) {
+        if (typeof obj.height === 'number' && Number.isFinite(obj.height)) {
+          if (obj.height < 16 || obj.height > 120) {
+            addDiag(ctx, {
+              severity: ctx.strict ? 'error' : 'warning',
+              code: 'INVALID_HEIGHT',
+              line,
+              path: `${nodePath}.height`,
+              message: `Sparkline "height" (${obj.height}) must be between 16 and 120 px.`,
+            });
+          }
+          height = Math.max(16, Math.min(120, Math.round(obj.height)));
+        } else {
+          addDiag(ctx, {
+            severity: ctx.strict ? 'error' : 'warning',
+            code: 'INVALID_HEIGHT',
+            line,
+            path: `${nodePath}.height`,
+            message: `Sparkline "height" must be a finite number (16..120 px).`,
+          });
+        }
+      }
+
+      const clickAliases = new Set(rowAliases);
+      clickAliases.add('row');
       return {
         ...base,
         kind: 'sparkline',
+        type: sparkType,
         fromJson,
+        query,
+        match,
+        valueField: typeof obj.valueField === 'string' && obj.valueField.trim() ? obj.valueField.trim() : undefined,
+        labelField: typeof obj.labelField === 'string' && obj.labelField.trim() ? obj.labelField.trim() : undefined,
+        toneField: typeof obj.toneField === 'string' && obj.toneField.trim() ? obj.toneField.trim() : undefined,
         format: parseFormat(ctx, obj.format, `${nodePath}.format`, line),
         tone: compileTemplateField(ctx, obj.tone, `${nodePath}.tone`, rowAliases, activeOverlayBind, line),
         nullLabel: typeof obj.nullLabel === 'string' ? obj.nullLabel : undefined,
+        height,
+        onClick: compileActions(ctx, obj.onClick, `${nodePath}.onClick`, clickAliases, activeOverlayBind, line),
       };
     }
 

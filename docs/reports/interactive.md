@@ -48,7 +48,7 @@ Alongside `sql`, `kpi`, `chart`, and `table`, v2 adds four top-level fenced bloc
 | Fence | Top-Level Shape & Purpose |
 |---|---|
 | ```` ```controls ```` | YAML list of toolbar controls (`- select:`, `- search:`, `- toggle:`, `- date_range:`, `- button:`) |
-| ```` ```repeat ```` | Data-driven repeater (`list` or `grid`) rendering any nested node tree per row (`query:` or `fromJson:`, `as:` alias, `rowKey:`, `pageSize:`) |
+| ```` ```repeat ```` | Data-driven repeater (`list` or `grid`) rendering any nested node tree per row (`query:` or `fromJson:`, `as:` alias, `rowKey:`, `pageSize:`, optional inline `expand:` with built-in row chevron) |
 | ```` ```overlay ```` | Unified `<dialog>` popup (`presentation: modal \| drawer \| popover`, `size: sm \| md \| lg \| xl`, `bind: <stateVar>`) with native Escape & deep-link support |
 | ```` ```view ```` | Conditional or nested layout container (`when:`, plus one name-as-key root node like `stack:`, `row:`, `grid:`, `details:`) |
 

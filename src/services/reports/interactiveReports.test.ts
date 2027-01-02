@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { compileReport } from './compiler';
-import type { StateVarSpec } from './schema';
+import {
+  computeBarBandDomain,
+  MAX_SPARKLINE_POINTS,
+  normalizeSparklinePoints,
+} from './chartHelpers';
+import { getReportSchemaDoc, type StateVarSpec } from './schema';
 import {
   evaluateAst,
   evaluateTemplate,
@@ -700,5 +705,277 @@ children:
     const controlsRow = compiledHard.nodes.find((n) => n.kind === 'row');
     const btn = controlsRow?.kind === 'row' ? controlsRow.children[0] : null;
     expect(btn?.kind === 'button' ? btn.onClick : 'bad').toBeUndefined();
+  });
+
+  it('supports compact bar/line sparklines with per-point tone + onClick, dynamic text tone, and repeat expand:', async () => {
+    const scorecardMd = `---
+reportVersion: 2
+title: Nightly Test Scorecard
+state:
+  selected_run: { type: "string?", default: null, url: run }
+---
+
+\`\`\`sql test_cases
+SELECT
+  'TC-01' AS case_id,
+  'Checkout flow' AS name,
+  'danger' AS row_tone,
+  'Timeout at step 3' AS error_log,
+  '[{"value":12.4,"label":"12-30","tone":"success","run_id":"r1"},{"value":45.0,"label":"12-31","tone":"danger","run_id":"r2"},{"value":11.8,"label":"01-02","tone":"success","run_id":"r3"}]' AS runs_json
+UNION ALL
+SELECT
+  'TC-02' AS case_id,
+  'Login flow' AS name,
+  'success' AS row_tone,
+  '' AS error_log,
+  '[{"value":4.2,"label":"12-30","tone":"success","run_id":"r4"},{"value":4.5,"label":"12-31","tone":"success","run_id":"r5"}]' AS runs_json
+\`\`\`
+
+\`\`\`sql test_runs
+SELECT 'TC-01' AS case_id, '12-31' AS run_date, 45.0 AS duration_s, 'danger' AS status_tone, 'r2' AS run_id
+UNION ALL
+SELECT 'TC-01' AS case_id, '01-02' AS run_date, 11.8 AS duration_s, 'success' AS status_tone, 'r3' AS run_id
+\`\`\`
+
+\`\`\`repeat
+id: cases
+query: test_cases
+rowKey: case_id
+as: tc
+item:
+  row:
+    justify: between
+    gap: md
+    children:
+      - text: { value: "{{tc.name}}", weight: semibold, tone: "{{tc.row_tone}}" }
+      - sparkline:
+          id: duration_bars
+          type: bar
+          fromJson: tc.runs_json
+          format: duration_s
+          width: 120
+          height: 30
+          onClick:
+            set: { selected_run: row.run_id }
+      - sparkline:
+          id: duration_line
+          type: line
+          query: test_runs
+          match: { case_id: tc.case_id }
+          valueField: duration_s
+          labelField: run_date
+          toneField: status_tone
+          format: duration_s
+          height: 28
+          onClick:
+            set: { selected_run: row.run_id }
+expand:
+  stack:
+    gap: xs
+    children:
+      - text: { value: "Log: {{tc.error_log}}", size: sm, mono: true, tone: "{{tc.row_tone}}" }
+      - button:
+          id: open_latest
+          label: Inspect latest
+          onClick:
+            set: { selected_run: "'r2'" }
+\`\`\`
+
+\`\`\`overlay
+bind: selected_run
+presentation: modal
+title: "Run {{state.selected_run}}"
+children:
+  - text: "Details for {{state.selected_run}}"
+\`\`\`
+`;
+
+    const ok = await validateReportDocument(
+      scorecardMd,
+      {},
+      {
+        clicks: ['cases@TC-01.duration_bars[1]'],
+        render: true,
+      }
+    );
+    expect(ok.ok).toBe(true);
+    expect(ok.errors).toEqual([]);
+    // Clicking bar index 1 (r2) via --click sets state from clicked datum and opens modal
+    expect(ok.clickTrace?.[0].stateDiff.selected_run?.after).toBe('r2');
+    expect(ok.render?.overlays[0]?.open).toBe(true);
+
+    // Clicking query-backed line sparkline point index 1 (r3) and expand button independently
+    const okLine = await validateReportDocument(
+      scorecardMd,
+      {},
+      { clicks: ['cases@TC-01.duration_line[1]'], render: true }
+    );
+    expect(okLine.ok).toBe(true);
+    expect(okLine.clickTrace?.[0].stateDiff.selected_run?.after).toBe('r3');
+
+    const okExpandBtn = await validateReportDocument(
+      scorecardMd,
+      {},
+      { clicks: ['cases@TC-01.open_latest'], render: true }
+    );
+    expect(okExpandBtn.ok).toBe(true);
+    expect(okExpandBtn.clickTrace?.[0].stateDiff.selected_run?.after).toBe('r2');
+
+    const repeatNode = ok.render?.nodes.find((n) => n.kind === 'repeat');
+    expect(repeatNode?.details?.expandable).toBe(true);
+    expect(repeatNode?.children?.[0]?.expand?.kind).toBe('stack');
+
+    const rowChildren = repeatNode?.children?.[0]?.children ?? [];
+    expect(rowChildren[0]?.details?.tone).toBe('danger');
+    expect(rowChildren[1]?.details?.type).toBe('bar');
+    expect(rowChildren[1]?.details?.height).toBe(30);
+    expect(rowChildren[1]?.details?.clickable).toBe(true);
+    expect(rowChildren[2]?.details?.type).toBe('line');
+    expect(rowChildren[2]?.details?.query).toBe('test_runs');
+    expect(rowChildren[2]?.details?.pointCount).toBe(2);
+
+    // Schema docs expose new props cleanly & keep stack.tone as static enum (H3)
+    const sparkSchema = getReportSchemaDoc('sparkline') as { props: Record<string, unknown> };
+    expect(sparkSchema.props).toHaveProperty('type');
+    expect(sparkSchema.props).toHaveProperty('query');
+    expect(sparkSchema.props).toHaveProperty('match');
+    expect(sparkSchema.props).toHaveProperty('valueField');
+    expect(sparkSchema.props).toHaveProperty('labelField');
+    expect(sparkSchema.props).toHaveProperty('toneField');
+    expect(sparkSchema.props).toHaveProperty('height');
+    expect(sparkSchema.props).toHaveProperty('onClick');
+    const repeatSchema = getReportSchemaDoc('repeat') as { props: Record<string, unknown> };
+    expect(repeatSchema.props).toHaveProperty('expand');
+    const textSchema = getReportSchemaDoc('text') as { props: Record<string, unknown> };
+    expect(String(textSchema.props.tone)).toContain('dynamic templates');
+    const stackSchema = getReportSchemaDoc('stack') as { props: { tone: { enum?: string[] } } };
+    expect(Array.isArray(stackSchema.props.tone?.enum)).toBe(true);
+
+    // M1: --render agrees with browser on fromJson + custom valueField/labelField/toneField
+    const customFieldMd = `---
+reportVersion: 2
+state:
+  run: { type: "string?", default: null }
+---
+\`\`\`sql q
+SELECT '[{"dur":10,"day":"12-31","st":"danger","id":"r1"}]' AS arr, 'tc1' AS case_id
+\`\`\`
+\`\`\`repeat
+id: r
+query: q
+item:
+  sparkline:
+    id: sp
+    type: bar
+    fromJson: row.arr
+    valueField: dur
+    labelField: day
+    toneField: st
+    onClick:
+      set: { run: row.case_id }
+expand:
+  text: "details"
+\`\`\`
+`;
+    const customRes = await validateReportDocument(customFieldMd, {}, { render: true });
+    expect(customRes.ok).toBe(true);
+    const customSpark = customRes.render?.nodes.find((n) => n.kind === 'repeat')?.children?.[0];
+    expect(customSpark?.summary).toContain('min=10, max=10');
+    expect(customSpark?.summary).toContain('tones:danger');
+    // M3: warns when sparkline.onClick references shadowed enclosing row column
+    expect(
+      customRes.warnings.some((w) => w.code === 'UNKNOWN_SPARKLINE_CLICK_FIELD' && w.message.includes('shadowed'))
+    ).toBe(true);
+    // M9: warns when expand is used without rowKey
+    expect(customRes.warnings.some((w) => w.code === 'EXPAND_WITHOUT_ROW_KEY')).toBe(true);
+
+    // Negative compiler & validator checks: invalid static text tone, sparkline dual source, match+fromJson,
+    // out-of-range height, bad type, missing default `value` column on query sparkline, unmatched query in repeat
+    const badMd = `---
+reportVersion: 2
+state:
+  run: { type: "string?", default: null }
+---
+
+\`\`\`sql q
+SELECT 1 AS a, '[]' AS arr
+\`\`\`
+
+\`\`\`view
+stack:
+  children:
+    - text: { value: "oops", tone: neon }
+    - sparkline: { fromJson: queries.q.first.arr, query: q }
+    - sparkline: { fromJson: queries.q.first.arr, match: { a: 1 } }
+    - sparkline: { type: pie, fromJson: queries.q.first.arr, height: 900 }
+    - sparkline: { type: bar, query: q }
+    - sparkline: { type: bar, query: q, valueField: missing_val, labelField: missing_lbl, toneField: missing_tone, onClick: { set: { run: row.missing_id } } }
+    - repeat:
+        query: q
+        item:
+          sparkline: { query: q, valueField: a }
+\`\`\`
+`;
+    const bad = await validateReportDocument(badMd);
+    expect(bad.ok).toBe(false);
+    expect(bad.errors.some((e) => e.code === 'INVALID_ENUM_VALUE' && e.block.endsWith('.tone'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'SPARKLINE_DATA_SOURCE')).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_MATCH_WITH_FROM_JSON')).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_ENUM_VALUE' && e.block.endsWith('.type'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_HEIGHT')).toBe(true);
+    // H4: default `value` column is verified when valueField is omitted
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('value (default)'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('missing_val'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('missing_lbl'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('missing_tone'))).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('missing_id'))).toBe(true);
+    // M5: warns when query-backed sparkline inside repeat has no match:
+    expect(bad.warnings.some((w) => w.code === 'UNMATCHED_QUERY_IN_REPEAT')).toBe(true);
+  });
+
+  it('preserves SQL query order in bar band domains and normalizes sparkline points consistently', () => {
+    // Feature #3: chronological year-boundary labels stay in query order, not lexicographical
+    const yearBoundaryRows = [
+      { day: '12-30', n: 3 },
+      { day: '12-31', n: 5 },
+      { day: '01-01', n: 4 },
+      { day: '01-02', n: 6 },
+      { day: '12-31', n: 2 }, // duplicate preserves first-seen position
+      { day: null, n: 1 },
+    ];
+    expect(computeBarBandDomain(yearBoundaryRows, 'day')).toEqual([
+      '12-30',
+      '12-31',
+      '01-01',
+      '01-02',
+      '',
+    ]);
+    expect(computeBarBandDomain([], 'day')).toBeUndefined();
+    // bar_horizontal categorical y-axis preserves order too
+    expect(
+      computeBarBandDomain([{ status: 'Blocked' }, { status: 'In Progress' }, { status: 'Done' }], 'status')
+    ).toEqual(['Blocked', 'In Progress', 'Done']);
+
+    // Shared sparkline point normalization: custom fields, scalars, nulls, negative values, 500-pt cap
+    const norm = normalizeSparklinePoints(
+      [
+        { dur: 0, day: '12-31', st: 'danger', run_id: 'r0' },
+        { dur: -5, day: '01-01', st: 'warning', run_id: 'r1' },
+        { dur: null, day: '01-02', st: null, run_id: 'r2' },
+      ],
+      { valueField: 'dur', labelField: 'day', toneField: 'st' }
+    );
+    expect(norm.truncated).toBe(false);
+    expect(norm.points.map((p) => p.value)).toEqual([0, -5, null]);
+    expect(norm.points.map((p) => p.label)).toEqual(['12-31', '01-01', '01-02']);
+    expect(norm.points.map((p) => p.tone)).toEqual(['danger', 'warning', null]);
+
+    const scalars = normalizeSparklinePoints([1.5, null, 2.5]);
+    expect(scalars.points[0]).toEqual({ value: 1.5, label: '#1', tone: null, rawItem: { value: 1.5, index: 0 } });
+    expect(scalars.points[1]).toEqual({ value: null, label: '#2', tone: null, rawItem: { value: null, index: 1 } });
+
+    const capped = normalizeSparklinePoints(Array.from({ length: MAX_SPARKLINE_POINTS + 25 }, (_, i) => i));
+    expect(capped.truncated).toBe(true);
+    expect(capped.points).toHaveLength(MAX_SPARKLINE_POINTS);
   });
 });

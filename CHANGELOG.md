@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Interactive Reports Compact Bars, Per-Point Sparklines, Dynamic Text Tone & Row Expansion**:
+  - Extended `sparkline` with `type: line | bar` (default `30px` height for bars, zero axes/legends/titles), `fromJson` object arrays or `query` + `match:` (`valueField`, `labelField`, `toneField`), per-point/bar semantic tones, dialog-aware hover/focus tooltips, roving-tabindex keyboard navigation, and `onClick` (testable headlessly via `pnpm report:check --click <id>[<idx>]`).
+  - Allowed dynamic template expressions on `text.tone` (e.g. `tone: "{{row.tone}}"`) while keeping strict validation on static literals.
+  - Added inline `expand:` support on `repeat` rows with a built-in leading chevron toggle, click-row-to-expand, lazy panel mounting, and keyboard/ARIA support.
+
+### Changed
+- **Bar Chart Axis Ordering**: Categorical `bar`, `stacked_bar`, and `bar_horizontal` charts now preserve SQL query row order by default (so chronological labels like `12-31` stay before `01-02`) instead of sorting labels alphabetically. Existing reports relying on implicit alphabetical sorting or `ORDER BY ... DESC` should add an explicit `ORDER BY` in the desired display order.
+
+### Fixed
+- Added a Light-mode `--warning: #d97706` token for WCAG non-text contrast on warning bars, dots, and progress bars, and replaced mutable render-time repeater expansion budgets with an immutable per-level cap.
+
 ## [0.4.0] - 2027-01-02
 
 ### Added

@@ -216,6 +216,8 @@ export interface RepeatNode extends ReportNodeBase {
   onClick?: StateAction[];
   href?: ParsedTemplate;
   item: ReportNode;
+  /** Optional inline expandable detail node toggled by a built-in row chevron */
+  expand?: ReportNode;
 }
 
 export interface OverlayNode extends ReportNodeBase {
@@ -278,7 +280,7 @@ export interface TextNode extends ReportNodeBase {
   value: ParsedTemplate;
   size?: 'xs' | 'sm' | 'md' | 'lg';
   weight?: 'normal' | 'medium' | 'semibold';
-  tone?: SemanticTone;
+  tone?: ParsedTemplate;
   mono?: boolean;
   block?: boolean;
   maxHeight?: number;
@@ -307,10 +309,18 @@ export interface ProgressNode extends ReportNodeBase {
 
 export interface SparklineNode extends ReportNodeBase {
   kind: 'sparkline';
-  fromJson: ParsedExpression;
+  type?: 'line' | 'bar';
+  fromJson?: ParsedExpression;
+  query?: string;
+  match?: Record<string, ParsedExpression>;
+  valueField?: string;
+  labelField?: string;
+  toneField?: string;
   format?: ReportValueFormat;
   tone?: ParsedTemplate;
   nullLabel?: string;
+  height?: number;
+  onClick?: StateAction[];
 }
 
 export interface ChartNode extends ReportNodeBase {
@@ -533,10 +543,11 @@ const SCHEMA_NODES_SPEC: Record<string, Record<string, unknown>> = {
       active: 'expression',
       href: 'template (https://)',
       item: 'ReportNode (required)',
+      expand: 'ReportNode (optional inline detail toggled by a built-in chevron on the row itself; clicking the row toggles unless repeat onClick/href is set. Recommended with rowKey; expanded state is local UI state and not saved in the URL)',
       when: 'expression',
       id: 'string',
     },
-    example: 'repeat: { query: case_cards, rowKey: case_id, as: c, layout: list, item: { row: { ... } } }',
+    example: 'repeat: { query: case_cards, rowKey: case_id, as: c, layout: list, item: { row: { ... } }, expand: { text: "{{c.error_log}}", block: true } }',
   },
   overlay: {
     category: 'overlay',
@@ -632,7 +643,7 @@ const SCHEMA_NODES_SPEC: Record<string, Record<string, unknown>> = {
       value: 'template (or shorthand: `text: "{{row.name}}"`)',
       size: { enum: ['xs', 'sm', 'md', 'lg'], default: 'md' },
       weight: { enum: ['normal', 'medium', 'semibold'], default: 'normal' },
-      tone: { enum: ['default', 'muted', 'info', 'success', 'warning', 'danger'], default: 'default' },
+      tone: 'template resolving to default|muted|info|success|warning|danger (static literals are validated strictly; dynamic templates e.g. "{{row.tone}}" normalize at runtime)',
       mono: { type: 'boolean', default: false },
       block: { type: 'boolean', default: false, note: 'Renders scrollable <pre> block' },
       maxHeight: 'number (px, used with block: true)',
@@ -681,21 +692,29 @@ const SCHEMA_NODES_SPEC: Record<string, Record<string, unknown>> = {
   },
   sparkline: {
     category: 'display',
-    description: 'Inline SVG sparkline decoded from a JSON array column (e.g. `json_group_array(...)`).',
+    description: 'Compact inline SVG line or bar sparkline (capped at 500 points) from `fromJson` (scalar array -> `{ value, index }` or `{ value, label?, tone?, ... }` objects) or `query` (+ optional `match:`), with per-point/bar tone, hover/focus tooltip, and optional `onClick`.',
     props: {
-      fromJson: 'expression referencing a JSON-array column (required)',
+      type: { enum: ['line', 'bar'], default: 'line' },
+      fromJson: 'expression resolving to a JSON array of numbers/nulls or `{ value, label?, tone?, ... }` objects (required unless `query` is set)',
+      query: 'sql query name (required unless `fromJson` is set; supports `match:` for O(1) partitioning)',
+      match: 'Record<columnName, expression> (used with `query` for small multiples inside repeat)',
+      valueField: 'column/object key for bar/point numeric value (default "value")',
+      labelField: 'column/object key for hover tooltip label (default "label")',
+      toneField: 'column/object key for per-point/bar semantic tone (default "tone")',
       format: { enum: VALID_VALUE_FORMATS },
-      tone: 'template resolving to semantic tone',
-      nullLabel: { type: 'string', default: 'No data' },
-      width: { type: 'number (px)', default: 96 },
+      tone: 'template resolving to default/fallback semantic tone (used when an item has no per-point tone)',
+      nullLabel: { type: 'string', default: 'No run' },
+      width: { type: 'number (px)', default: '104 (line) | 120 (bar)' },
+      height: { type: 'integer (px)', default: '22 (line) | 30 (bar)', range: '16..120' },
+      onClick: 'StateAction | StateAction[] (`row` is shadowed by the clicked datum object; use `as:` on enclosing `repeat` to also read the repeat row)',
       when: 'expression',
       id: 'string',
     },
-    example: 'sparkline: { fromJson: row.score_history, format: percent, tone: "{{row.tone}}", width: 120 }',
+    example: 'sparkline: { type: bar, fromJson: row.runs_json, format: duration_s, width: 120, height: 30, onClick: { set: { selected_run: row.run_id } } }',
   },
   chart: {
     category: 'display',
-    description: 'Observable Plot SVG chart with interactive tooltips and optional click-to-crossfilter.',
+    description: 'Observable Plot SVG chart with interactive tooltips and optional click-to-crossfilter. Categorical bar, stacked_bar, and bar_horizontal charts preserve SQL query row order by default.',
     props: {
       query: 'sql query name (required)',
       match: 'Record<columnName, expression> (for small multiples inside repeat)',
