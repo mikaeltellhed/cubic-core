@@ -45,12 +45,12 @@ git clone https://github.com/<your-org>/cubic-issues.git
 cd cubic-issues
 git remote add upstream https://github.com/mikaeltellhed/cubic-issues.git
 git fetch upstream --tags
-git checkout -b release v0.4.0
+git checkout -b release v0.4.1
 git push -u origin release
 ```
 
 ```bash [Option B: Direct CLI deploy (No fork)]
-git clone --depth 1 --branch v0.4.0 https://github.com/mikaeltellhed/cubic-issues.git
+git clone --depth 1 --branch v0.4.1 https://github.com/mikaeltellhed/cubic-issues.git
 cd cubic-issues
 pnpm install
 VITE_GITHUB_APP_SLUG=<your-github-app-slug> pnpm build
@@ -63,7 +63,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Upstream release tag (e.g. v0.4.0)'
+        description: 'Upstream release tag (e.g. v0.4.1)'
         required: true
         type: string
 
@@ -135,7 +135,7 @@ Double-check that your GitHub App's **Callback URL** matches `https://cubic.your
 ## OAuth-Only Mode (Disable Personal Access Tokens)
 
 ::: info Version requirement
-`DISABLE_PAT` and `VITE_DISABLE_PAT` require **`main`** (or release **`v0.5.0+`** once tagged). Checking out `v0.4.0` from Step 2 does not include OAuth-only mode and will ignore these variables.
+`DISABLE_PAT` and `VITE_DISABLE_PAT` require **`v0.4.1+`** (or `main`). Earlier releases (`v0.4.0` and older) do not include OAuth-only mode and will silently ignore these variables.
 :::
 
 By default, Cubic allows signing in with a Personal Access Token (PAT) and attaching per-repo Fine-Grained PATs for private [Cubic Reports](/reports/) data repositories. For self-hosted organization deployments where you want **GitHub App OAuth only** — with **no PATs accepted anywhere** (neither for sign-in nor for report data sources) — enable `DISABLE_PAT`:

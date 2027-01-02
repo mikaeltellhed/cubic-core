@@ -22,7 +22,7 @@ export default defineConfig({
         content: 'Open-source, local-first command center for AI-driven development on GitHub.',
       },
     ],
-    ['meta', { property: 'og:image', content: 'https://docs.cubicissues.dev/og-image.png' }],
+    ['meta', { property: 'og:image', content: 'https://docs.cubichq.dev/og-image.png' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
   ],
 
@@ -55,7 +55,7 @@ export default defineConfig({
       },
       {
         text: 'Open Cubic',
-        link: 'https://cubicissues.dev',
+        link: 'https://cubichq.dev',
       },
     ],
 
@@ -94,8 +94,8 @@ export default defineConfig({
         collapsed: false,
         items: [
           { text: 'Keyboard Shortcuts', link: '/keyboard-shortcuts' },
-          { text: 'llms.txt (Core Model)', link: 'https://docs.cubicissues.dev/llms.txt' },
-          { text: 'llms-reports.txt (Reports v2)', link: 'https://docs.cubicissues.dev/llms-reports.txt' },
+          { text: 'llms.txt (Core Model)', link: 'https://docs.cubichq.dev/llms.txt' },
+          { text: 'llms-reports.txt (Reports v2)', link: 'https://docs.cubichq.dev/llms-reports.txt' },
         ],
       },
     ],

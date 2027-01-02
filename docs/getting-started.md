@@ -4,7 +4,7 @@ Cubic is a fast, local-first command center for AI-driven development built dire
 
 ## Connecting to GitHub
 
-Open [cubicissues.dev](https://cubicissues.dev) and choose one of three ways to connect:
+Open [cubichq.dev](https://cubichq.dev) and choose one of three ways to connect:
 
 1. **Continue with GitHub *(Recommended)***
    - Uses the least-privilege `cubic-issues` GitHub App (`Issues`, `Discussions`, `Projects`, and `Issue Fields`: Read & write; `Pull requests` and `Metadata`: Read-only — never repository source `Contents`). See [Security & Privacy](/security-and-privacy#least-privilege-permissions) for the full table.
@@ -28,11 +28,11 @@ Every view in Cubic has a clean, shareable URL:
 
 | Resource | URL Format |
 |---|---|
-| Issue | `https://cubicissues.dev/<owner>/<repo>/issues/<number>` |
-| Pull Request | `https://cubicissues.dev/<owner>/<repo>/pull/<number>` |
-| Milestone | `https://cubicissues.dev/<owner>/<repo>/milestones/<number>` |
-| Project (v2) | `https://cubicissues.dev/projects/<owner>/<number>` |
-| Report | `https://cubicissues.dev/<owner>/<repo>/reports/<number>` |
+| Issue | `https://cubichq.dev/<owner>/<repo>/issues/<number>` |
+| Pull Request | `https://cubichq.dev/<owner>/<repo>/pull/<number>` |
+| Milestone | `https://cubichq.dev/<owner>/<repo>/milestones/<number>` |
+| Project (v2) | `https://cubichq.dev/projects/<owner>/<number>` |
+| Report | `https://cubichq.dev/<owner>/<repo>/reports/<number>` |
 
 ::: tip Privacy-preserving link previews
 When you paste a Cubic link into Slack, Discord, or chat tools, the preview card is generated purely from the URL segments (e.g. `Issue #42 · owner/repo`). Cubic never fetches private issue titles or content on a server.

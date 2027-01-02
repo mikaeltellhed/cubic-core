@@ -496,7 +496,7 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
           </div>
 
           <a
-            href="https://docs.cubicissues.dev/reports"
+            href="https://docs.cubichq.dev/reports"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"

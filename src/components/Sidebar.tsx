@@ -924,7 +924,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </button>
 
           <a
-            href="https://docs.cubicissues.dev"
+            href="https://docs.cubichq.dev"
             target="_blank"
             rel="noopener noreferrer"
             title="Documentation"

@@ -60,7 +60,7 @@ describe('Auth Broker Worker crypto & security primitives', () => {
 describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () => {
   it('rejects weak or short SESSION_SECRET in /api/auth/config', async () => {
     const enabledRes = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/config'),
+      new Request('https://cubichq.dev/api/auth/config'),
       TEST_ENV
     );
     expect(await enabledRes.json()).toEqual({
@@ -70,7 +70,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     });
 
     const shortSecret = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/config'),
+      new Request('https://cubichq.dev/api/auth/config'),
       { ...TEST_ENV, SESSION_SECRET: 'too-short-16-chr' }
     );
     expect(await shortSecret.json()).toEqual({
@@ -80,7 +80,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     });
 
     const lowEntropy = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/config'),
+      new Request('https://cubichq.dev/api/auth/config'),
       { ...TEST_ENV, SESSION_SECRET: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
     );
     expect(await lowEntropy.json()).toEqual({
@@ -147,10 +147,10 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     );
 
     const res = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/token', {
+      new Request('https://cubichq.dev/api/auth/token', {
         method: 'POST',
         headers: {
-          Origin: 'https://cubicissues.dev',
+          Origin: 'https://cubichq.dev',
           Cookie: `cubic_session=${expiredSession}`,
         },
       }),
@@ -162,7 +162,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
   it('sets HttpOnly Secure state+PKCE cookie on /api/auth/login and rejects mismatched state', async () => {
     const loginRes = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/login'),
+      new Request('https://cubichq.dev/api/auth/login'),
       TEST_ENV
     );
     expect(loginRes.status).toBe(302);
@@ -170,7 +170,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     expect(location.origin).toBe('https://github.com');
     expect(location.pathname).toBe('/login/oauth/authorize');
     expect(location.searchParams.get('client_id')).toBe(TEST_ENV.GITHUB_CLIENT_ID);
-    expect(location.searchParams.get('redirect_uri')).toBe('https://cubicissues.dev/api/auth/callback');
+    expect(location.searchParams.get('redirect_uri')).toBe('https://cubichq.dev/api/auth/callback');
     expect(location.searchParams.get('code_challenge_method')).toBe('S256');
     const state = location.searchParams.get('state')!;
     const challenge = location.searchParams.get('code_challenge')!;
@@ -190,7 +190,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // Mismatched state is rejected without hitting GitHub
     const badCb = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/callback?code=abc&state=wrong', {
+      new Request('https://cubichq.dev/api/auth/callback?code=abc&state=wrong', {
         headers: { Cookie: `cubic_oauth_state=${cookieVal}` },
       }),
       TEST_ENV
@@ -227,7 +227,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // 1. Callback with valid state.verifier
     const cbRes = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/callback?code=gh_code_1&state=valid-state-xyz', {
+      new Request('https://cubichq.dev/api/auth/callback?code=gh_code_1&state=valid-state-xyz', {
         headers: { Cookie: 'cubic_oauth_state=valid-state-xyz.my-pkce-verifier-123' },
       }),
       TEST_ENV
@@ -254,7 +254,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // 2. Cross-origin POST /api/auth/token is blocked with 403
     const evilRes = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/token', {
+      new Request('https://cubichq.dev/api/auth/token', {
         method: 'POST',
         headers: {
           Origin: 'https://evil.example',
@@ -267,10 +267,10 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // 3. Same-origin POST /api/auth/token transparently refreshes near-expiry token & rotates cookie
     const tokenRes = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/token', {
+      new Request('https://cubichq.dev/api/auth/token', {
         method: 'POST',
         headers: {
-          Origin: 'https://cubicissues.dev',
+          Origin: 'https://cubichq.dev',
           'Sec-Fetch-Site': 'same-origin',
           Cookie: cookiePair,
         },
@@ -297,10 +297,10 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     );
 
     const res = await handleRequest(
-      new Request('https://cubicissues.dev/api/auth/token', {
+      new Request('https://cubichq.dev/api/auth/token', {
         method: 'POST',
         headers: {
-          Origin: 'https://cubicissues.dev',
+          Origin: 'https://cubichq.dev',
           'Sec-Fetch-Site': 'same-origin',
           Cookie: `cubic_session=${expiredMax}`,
         },
@@ -315,9 +315,9 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
   it('disables Device Flow proxy when OAuth is configured, and strictly validates it otherwise', async () => {
     // Disabled when OAuth is active
     const disabledWhenOAuth = await handleRequest(
-      new Request('https://cubicissues.dev/api/github-device/code', {
+      new Request('https://cubichq.dev/api/github-device/code', {
         method: 'POST',
-        headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
+        headers: { Origin: 'https://cubichq.dev', 'Content-Type': 'application/json' },
         body: JSON.stringify({ client_id: TEST_ENV.GITHUB_CLIENT_ID }),
       }),
       TEST_ENV
@@ -326,7 +326,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // Rejects cross-origin when enabled
     const crossOrigin = await handleRequest(
-      new Request('https://cubicissues.dev/api/github-device/code', {
+      new Request('https://cubichq.dev/api/github-device/code', {
         method: 'POST',
         headers: { Origin: 'https://attacker.test', 'Content-Type': 'application/json' },
         body: JSON.stringify({ client_id: DEVICE_ONLY_ENV.GITHUB_CLIENT_ID }),
@@ -337,9 +337,9 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // Rejects JSON null without throwing
     const nullBody = await handleRequest(
-      new Request('https://cubicissues.dev/api/github-device/code', {
+      new Request('https://cubichq.dev/api/github-device/code', {
         method: 'POST',
-        headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
+        headers: { Origin: 'https://cubichq.dev', 'Content-Type': 'application/json' },
         body: 'null',
       }),
       DEVICE_ONLY_ENV
@@ -348,9 +348,9 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // Rejects unauthorized client_id
     const badClient = await handleRequest(
-      new Request('https://cubicissues.dev/api/github-device/code', {
+      new Request('https://cubichq.dev/api/github-device/code', {
         method: 'POST',
-        headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
+        headers: { Origin: 'https://cubichq.dev', 'Content-Type': 'application/json' },
         body: JSON.stringify({ client_id: 'Iv_someone_elses_app' }),
       }),
       DEVICE_ONLY_ENV
@@ -359,9 +359,9 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
 
     // Rejects oversized payloads via streaming limit
     const huge = await handleRequest(
-      new Request('https://cubicissues.dev/api/github-device/code', {
+      new Request('https://cubichq.dev/api/github-device/code', {
         method: 'POST',
-        headers: { Origin: 'https://cubicissues.dev', 'Content-Type': 'application/json' },
+        headers: { Origin: 'https://cubichq.dev', 'Content-Type': 'application/json' },
         body: 'x'.repeat(3000),
       }),
       DEVICE_ONLY_ENV
@@ -375,66 +375,66 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
 <html>
   <head>
     <meta name="description" content="Default desc" />
-    <meta property="og:url" content="https://cubicissues.dev/" />
+    <meta property="og:url" content="https://cubichq.dev/" />
     <meta property="og:title" content="Cubic — Local-First GitHub Issue Tracker" />
     <meta property="og:description" content="Default OG desc" />
-    <meta property="og:image" content="https://cubicissues.dev/og-image.png" />
+    <meta property="og:image" content="https://cubichq.dev/og-image.png" />
     <meta property="og:image:width" content="1280" />
     <meta property="og:image:height" content="640" />
     <meta property="og:image:alt" content="Cubic" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Cubic" />
     <meta name="twitter:description" content="Default Twitter desc" />
-    <meta name="twitter:image" content="https://cubicissues.dev/og-image.png" />
+    <meta name="twitter:image" content="https://cubichq.dev/og-image.png" />
     <title>Cubic — Local-First GitHub Issue Tracker</title>
   </head>
   <body></body>
 </html>`;
 
   it('derives compact OG metadata for milestones, issues, and projects without GitHub API calls', () => {
-    const ms = buildOpenGraphMeta(new URL('https://cubicissues.dev/madetrail/madetrail-core/milestones/2'));
+    const ms = buildOpenGraphMeta(new URL('https://cubichq.dev/madetrail/madetrail-core/milestones/2'));
     expect(ms).toMatchObject({
       ogTitle: 'Milestone #2 · madetrail/madetrail-core',
       ogDescription: 'Open Milestone #2 in madetrail/madetrail-core on Cubic.',
-      ogImage: 'https://cubicissues.dev/icon-512.png',
+      ogImage: 'https://cubichq.dev/icon-512.png',
       twitterCard: 'summary',
     });
 
-    const issue = buildOpenGraphMeta(new URL('https://cubicissues.dev/acme/app/issues/42'));
+    const issue = buildOpenGraphMeta(new URL('https://cubichq.dev/acme/app/issues/42'));
     expect(issue).toMatchObject({
       ogTitle: 'Issue #42 · acme/app',
       ogDescription: 'Open issue #42 in acme/app on Cubic.',
       twitterCard: 'summary',
     });
 
-    const pr = buildOpenGraphMeta(new URL('https://cubicissues.dev/acme/app/pull/53'));
+    const pr = buildOpenGraphMeta(new URL('https://cubichq.dev/acme/app/pull/53'));
     expect(pr).toMatchObject({
       ogTitle: 'Pull request #53 · acme/app',
       ogDescription: 'Open pull request #53 in acme/app on Cubic.',
       twitterCard: 'summary',
     });
 
-    const pulls = buildOpenGraphMeta(new URL('https://cubicissues.dev/acme/app/pulls'));
+    const pulls = buildOpenGraphMeta(new URL('https://cubichq.dev/acme/app/pulls'));
     expect(pulls).toMatchObject({
       ogTitle: 'Pull requests · acme/app',
       ogDescription: 'Browse pull requests in acme/app on Cubic.',
       twitterCard: 'summary',
     });
 
-    const report = buildOpenGraphMeta(new URL('https://cubicissues.dev/madetrail/madetrail-core/reports/7'));
+    const report = buildOpenGraphMeta(new URL('https://cubichq.dev/madetrail/madetrail-core/reports/7'));
     expect(report).toMatchObject({
       ogTitle: 'Report #7 · madetrail/madetrail-core',
       ogDescription: 'Open live report #7 in madetrail/madetrail-core on Cubic.',
       twitterCard: 'summary',
     });
 
-    const reports = buildOpenGraphMeta(new URL('https://cubicissues.dev/reports'));
+    const reports = buildOpenGraphMeta(new URL('https://cubichq.dev/reports'));
     expect(reports).toMatchObject({
       ogTitle: 'Reports',
       twitterCard: 'summary',
     });
 
-    const proj = buildOpenGraphMeta(new URL('https://cubicissues.dev/projects/madetrail/4'));
+    const proj = buildOpenGraphMeta(new URL('https://cubichq.dev/projects/madetrail/4'));
     expect(proj).toMatchObject({
       ogTitle: 'Project #4 · madetrail',
       ogDescription: 'Open Project #4 for madetrail on Cubic.',
@@ -442,9 +442,9 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
     });
 
     // Homepage keeps default hero OG tags
-    expect(buildOpenGraphMeta(new URL('https://cubicissues.dev/'))).toBeNull();
+    expect(buildOpenGraphMeta(new URL('https://cubichq.dev/'))).toBeNull();
     // Rejects unsafe/script-like path segments
-    expect(buildOpenGraphMeta(new URL('https://cubicissues.dev/%3Cscript%3E/repo/issues/1'))).toBeNull();
+    expect(buildOpenGraphMeta(new URL('https://cubichq.dev/%3Cscript%3E/repo/issues/1'))).toBeNull();
   });
 
   it('rewrites SPA HTML meta tags via ASSETS binding while preserving security headers', async () => {
@@ -461,7 +461,7 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
     };
 
     const res = await handleRequest(
-      new Request('https://cubicissues.dev/madetrail/madetrail-core/milestones/2', {
+      new Request('https://cubichq.dev/madetrail/madetrail-core/milestones/2', {
         headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0)' },
       }),
       { ...TEST_ENV, ASSETS: mockAssets }
@@ -473,12 +473,12 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
     expect(html).toContain('<title>Milestone #2 · madetrail/madetrail-core — Cubic</title>');
     expect(html).toContain('<meta property="og:title" content="Milestone #2 · madetrail/madetrail-core" />');
     expect(html).toContain('<meta name="twitter:card" content="summary" />');
-    expect(html).toContain('<meta property="og:image" content="https://cubicissues.dev/icon-512.png" />');
+    expect(html).toContain('<meta property="og:image" content="https://cubichq.dev/icon-512.png" />');
     expect(html).not.toContain('og-image.png');
 
     // Verify homepage passes through hero banner untouched
     const homeRes = await handleRequest(
-      new Request('https://cubicissues.dev/'),
+      new Request('https://cubichq.dev/'),
       { ...TEST_ENV, ASSETS: mockAssets }
     );
     const homeHtml = await homeRes.text();
@@ -490,8 +490,8 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
       title: 'Test "quoted" <tag>',
       ogTitle: 'Test "quoted" <tag>',
       ogDescription: 'Desc & <more>',
-      ogUrl: 'https://cubicissues.dev/',
-      ogImage: 'https://cubicissues.dev/icon-512.png',
+      ogUrl: 'https://cubichq.dev/',
+      ogImage: 'https://cubichq.dev/icon-512.png',
       ogImageWidth: '512',
       ogImageHeight: '512',
       twitterCard: 'summary',
@@ -504,8 +504,8 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
       title: "Report $' $& $$",
       ogTitle: "Report $' $&",
       ogDescription: "Cost $100 & $'",
-      ogUrl: "https://cubicissues.dev/acme/app/reports/130?q=$'",
-      ogImage: 'https://cubicissues.dev/icon-512.png',
+      ogUrl: "https://cubichq.dev/acme/app/reports/130?q=$'",
+      ogImage: 'https://cubichq.dev/icon-512.png',
       ogImageWidth: '512',
       ogImageHeight: '512',
       twitterCard: 'summary',
@@ -530,7 +530,7 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
 
     // Missing JS/CSS bundle must return 404 text/plain with Cache-Control: no-store
     const missingJs = await handleRequest(
-      new Request('https://cubicissues.dev/assets/vendor-icons-OLDHASH.js'),
+      new Request('https://cubichq.dev/assets/vendor-icons-OLDHASH.js'),
       { ...TEST_ENV, ASSETS: mockAssets }
     );
     expect(missingJs.status).toBe(404);
@@ -538,7 +538,7 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
     expect(missingJs.headers.get('Cache-Control')).toBe('no-store');
 
     const missingCss = await handleRequest(
-      new Request('https://cubicissues.dev/assets/index-OLDHASH.css'),
+      new Request('https://cubichq.dev/assets/index-OLDHASH.css'),
       { ...TEST_ENV, ASSETS: mockAssets }
     );
     expect(missingCss.status).toBe(404);
@@ -546,7 +546,7 @@ describe('Worker URL-aware Open Graph previews (Discord / Slack / iMessage)', ()
 
     // SPA deep link falls back to root HTML shell via '/' and rewrites OG metadata
     const spaRes = await handleRequest(
-      new Request('https://cubicissues.dev/acme/app/pull/53'),
+      new Request('https://cubichq.dev/acme/app/pull/53'),
       { ...TEST_ENV, ASSETS: mockAssets }
     );
     expect(spaRes.status).toBe(200);

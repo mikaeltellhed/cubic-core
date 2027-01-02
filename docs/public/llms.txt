@@ -1,6 +1,6 @@
 # Cubic — Native GitHub Issues, Projects v2 & Interactive Reports
 
-> Cubic (https://cubicissues.dev) is an open-source, local-first command center for AI-driven development on GitHub (Issues, PRs, Projects v2, and Interactive Reports). Full documentation: https://docs.cubicissues.dev
+> Cubic (https://cubichq.dev) is an open-source, local-first command center for AI-driven development on GitHub (Issues, PRs, Projects v2, and Interactive Reports). Full documentation: https://docs.cubichq.dev
 
 ## 100% Native GitHub Primitives (Zero Label Hacks)
 
@@ -21,23 +21,23 @@ Cubic uses 100% native GitHub data structures and invents zero proprietary `stat
 3. Close finished issues with `gh issue close <n> --reason completed` and canceled issues with `gh issue close <n> --reason "not planned"`.
 4. Use native Issue Types and Issue Fields when configured on the organization.
 5. Publish nightly evals, harvester runs, or engineering metrics as **Cubic Interactive Reports** in GitHub Discussions:
-   - Read the compact agent spec: https://docs.cubicissues.dev/llms-reports.txt
+   - Read the compact agent spec: https://docs.cubichq.dev/llms-reports.txt
    - Inspect live grammar: `pnpm report:check --schema` (or `--schema button`)
    - Validate, inspect rows, simulate clicks & render: `pnpm report:check report.md --data results=fixture.json --rows q:3 --click list@007.trends --render`
    - Visual preview: `pnpm report:preview report.md --data results=fixture.json`
 
 ## Documentation Links
 
-- Full Docs: https://docs.cubicissues.dev
-- Getting Started: https://docs.cubicissues.dev/getting-started
-- Native GitHub Model & Agents Guide: https://docs.cubicissues.dev/workflow-conventions
-- Projects, Milestones & PRs: https://docs.cubicissues.dev/organization
-- Reports & Dashboards Overview: https://docs.cubicissues.dev/reports/
-- Reports — Data Sources & SQL: https://docs.cubicissues.dev/reports/data-and-sql
-- Reports — Interactive Reports (v2): https://docs.cubicissues.dev/reports/interactive
-- Reports — Components & Catalog: https://docs.cubicissues.dev/reports/components
-- Reports — CLI, Sync & Recipes: https://docs.cubicissues.dev/reports/cli-and-recipes
-- Reports v2 Compact Agent Reference: https://docs.cubicissues.dev/llms-reports.txt
-- Live Sync & Rate Limits: https://docs.cubicissues.dev/live-sync
-- Security & Privacy: https://docs.cubicissues.dev/security-and-privacy
-- Self-Hosting: https://docs.cubicissues.dev/self-hosting
+- Full Docs: https://docs.cubichq.dev
+- Getting Started: https://docs.cubichq.dev/getting-started
+- Native GitHub Model & Agents Guide: https://docs.cubichq.dev/workflow-conventions
+- Projects, Milestones & PRs: https://docs.cubichq.dev/organization
+- Reports & Dashboards Overview: https://docs.cubichq.dev/reports/
+- Reports — Data Sources & SQL: https://docs.cubichq.dev/reports/data-and-sql
+- Reports — Interactive Reports (v2): https://docs.cubichq.dev/reports/interactive
+- Reports — Components & Catalog: https://docs.cubichq.dev/reports/components
+- Reports — CLI, Sync & Recipes: https://docs.cubichq.dev/reports/cli-and-recipes
+- Reports v2 Compact Agent Reference: https://docs.cubichq.dev/llms-reports.txt
+- Live Sync & Rate Limits: https://docs.cubichq.dev/live-sync
+- Security & Privacy: https://docs.cubichq.dev/security-and-privacy
+- Self-Hosting: https://docs.cubichq.dev/self-hosting

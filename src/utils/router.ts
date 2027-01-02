@@ -534,7 +534,7 @@ export function buildAppUrl(params: {
 }
 
 export function buildIssueShareUrl(issue: { repoFullName: string; number: number }): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubichq.dev';
   if (issue.number > 0) {
     return `${origin}/${issue.repoFullName}/issues/${issue.number}`;
   }
@@ -542,7 +542,7 @@ export function buildIssueShareUrl(issue: { repoFullName: string; number: number
 }
 
 export function buildPullRequestShareUrl(pr: { repoFullName: string; number: number }): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubichq.dev';
   if (pr.number > 0) {
     return `${origin}/${pr.repoFullName}/pull/${pr.number}`;
   }
@@ -554,7 +554,7 @@ export function buildProjectShareUrl(project: {
   ownerLogin: string;
   number: number;
 }): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubichq.dev';
   if (project.ownerLogin && project.number > 0) {
     return `${origin}/projects/${encodeURIComponent(project.ownerLogin)}/${project.number}`;
   }
@@ -565,7 +565,7 @@ export function buildMilestoneShareUrl(milestone: {
   repoFullName: string;
   number: number;
 }): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubichq.dev';
   if (milestone.repoFullName && milestone.number > 0) {
     return `${origin}/${milestone.repoFullName}/milestones/${milestone.number}`;
   }
@@ -577,7 +577,7 @@ export function buildReportShareUrl(
   number: number,
   reportStateSearch?: string
 ): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubichq.dev';
   if (repoFullName && number > 0) {
     const cleanSearch = reportStateSearch ? extractReportStateSearch(reportStateSearch) : '';
     return `${origin}/${repoFullName}/reports/${number}${cleanSearch}`;

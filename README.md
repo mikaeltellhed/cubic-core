@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://cubicissues.dev">
+  <a href="https://cubichq.dev">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="public/logo-dark.svg" />
       <source media="(prefers-color-scheme: light)" srcset="public/logo-light.svg" />
@@ -16,22 +16,22 @@
 </p>
 
 <p align="center">
-  <a href="https://cubicissues.dev"><strong>Try it live at cubicissues.dev →</strong></a>
+  <a href="https://cubichq.dev"><strong>Try it live at cubichq.dev →</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://docs.cubicissues.dev"><strong>Read the Docs →</strong></a>
+  <a href="https://docs.cubichq.dev"><strong>Read the Docs →</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://docs.cubicissues.dev/reports/"><strong>Interactive Reports →</strong></a>
+  <a href="https://docs.cubichq.dev/reports/"><strong>Interactive Reports →</strong></a>
 </p>
 
 <p align="center">
-  <a href="https://cubicissues.dev"><img src="https://img.shields.io/badge/Live-cubicissues.dev-5e6ad2?style=flat-square" alt="Live at cubicissues.dev" /></a>
-  <a href="https://docs.cubicissues.dev"><img src="https://img.shields.io/badge/Docs-docs.cubicissues.dev-5e6ad2?style=flat-square" alt="Docs at docs.cubicissues.dev" /></a>
+  <a href="https://cubichq.dev"><img src="https://img.shields.io/badge/Live-cubichq.dev-5e6ad2?style=flat-square" alt="Live at cubichq.dev" /></a>
+  <a href="https://docs.cubichq.dev"><img src="https://img.shields.io/badge/Docs-docs.cubichq.dev-5e6ad2?style=flat-square" alt="Docs at docs.cubichq.dev" /></a>
   <a href="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml"><img src="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-5e6ad2?style=flat-square" alt="License: MIT" /></a>
 </p>
 
 <p align="center">
-  <a href="https://cubicissues.dev">
+  <a href="https://cubichq.dev">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/cubic-dark.png" />
       <source media="(prefers-color-scheme: light)" srcset="docs/public/images/cubic-light.png" />
@@ -86,7 +86,7 @@ flowchart LR
 Turn **GitHub Discussions** into live, browser-executed **SQLite (`sql.js`) + Observable Plot** dashboards — ideal for nightly evals, harvester runs, scheduled agent summaries, and engineering metrics — without running a backend or `eval`.
 
 <p align="center">
-  <a href="https://docs.cubicissues.dev/reports/">
+  <a href="https://docs.cubichq.dev/reports/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/reports/interactive-explorer-dark.png" />
       <source media="(prefers-color-scheme: light)" srcset="docs/public/images/reports/interactive-explorer-light.png" />
@@ -103,7 +103,7 @@ Turn **GitHub Discussions** into live, browser-executed **SQLite (`sql.js`) + Ob
   - `pnpm report:check <file.md> --data ... --rows ... --click ... --render` — validate SQL, inspect rows, and simulate clicks headlessly
   - `pnpm report:preview <file.md> --data ...` — live-reloading local browser preview with Light/Dark toggle
 
-See the runnable flagship example at [docs/examples/nightly-eval-explorer.md](docs/examples/nightly-eval-explorer.md) and the full guide at **[docs.cubicissues.dev/reports/](https://docs.cubicissues.dev/reports/)** (compact agent spec: [docs.cubicissues.dev/llms-reports.txt](https://docs.cubicissues.dev/llms-reports.txt)).
+See the runnable flagship example at [docs/examples/nightly-eval-explorer.md](docs/examples/nightly-eval-explorer.md) and the full guide at **[docs.cubichq.dev/reports/](https://docs.cubichq.dev/reports/)** (compact agent spec: [docs.cubichq.dev/llms-reports.txt](https://docs.cubichq.dev/llms-reports.txt)).
 
 ## Core Features
 
@@ -129,8 +129,8 @@ See the runnable flagship example at [docs/examples/nightly-eval-explorer.md](do
 
 Because Cubic maps 1:1 onto native GitHub data structures, teammates on GitHub.com and AI coding agents using the `gh` CLI stay aligned with zero lock-in:
 
-- **Core workflow & `AGENTS.md` snippet:** [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions)
-- **Machine-readable agent specs:** [docs.cubicissues.dev/llms.txt](https://docs.cubicissues.dev/llms.txt) · [docs.cubicissues.dev/llms-reports.txt](https://docs.cubicissues.dev/llms-reports.txt)
+- **Core workflow & `AGENTS.md` snippet:** [docs.cubichq.dev/workflow-conventions](https://docs.cubichq.dev/workflow-conventions)
+- **Machine-readable agent specs:** [docs.cubichq.dev/llms.txt](https://docs.cubichq.dev/llms.txt) · [docs.cubichq.dev/llms-reports.txt](https://docs.cubichq.dev/llms-reports.txt)
 
 ## Run Locally
 
@@ -151,12 +151,12 @@ Cubic ships with [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/inde
 
 1. **Create a GitHub App** with Homepage `https://cubic.yourdomain.com`, Callback `https://cubic.yourdomain.com/api/auth/callback`, and **User-to-server token expiration** enabled. Grant **Issues (Read & write)**, **Metadata (Read-only)**, **Organization Projects (Read & write)**, and optionally **Pull requests (Read-only)**, **Discussions (Read-only / Read & write)**, **Issue fields (Read & write)**, and **Contents (Read-only)** on private report data repos for zero-click team report sharing.
 2. **Deploy pinned to a release tag** (no need to track `main`):
-   - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch at any tag (e.g. `v0.4.0`), set build command `pnpm build`, deploy command `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git fetch upstream --tags && git merge --ff-only v0.5.0 && git push`.
-   - **Or direct CLI deploy:** `git clone --depth 1 --branch v0.4.0 https://github.com/mikaeltellhed/cubic-issues.git && cd cubic-issues && pnpm install && VITE_GITHUB_APP_SLUG=<slug> pnpm build && npx wrangler deploy --var GITHUB_CLIENT_ID:<client-id>`.
+   - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch at any tag (e.g. `v0.4.1`), set build command `pnpm build`, deploy command `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git fetch upstream --tags && git merge --ff-only v0.5.0 && git push`.
+   - **Or direct CLI deploy:** `git clone --depth 1 --branch v0.4.1 https://github.com/mikaeltellhed/cubic-issues.git && cd cubic-issues && pnpm install && VITE_GITHUB_APP_SLUG=<slug> pnpm build && npx wrangler deploy --var GITHUB_CLIENT_ID:<client-id>`.
 3. **Add runtime secrets** in **Worker → Settings → Variables and Secrets** (`GITHUB_CLIENT_SECRET` and `SESSION_SECRET` from `openssl rand -base64 32`).
 4. **Attach `cubic.yourdomain.com`** under **Worker → Settings → Domains & Routes → + Add → Custom Domain**.
 
-Full step-by-step guide (including GitHub Actions tag deploys and docs hosting): **[docs.cubicissues.dev/self-hosting](https://docs.cubicissues.dev/self-hosting)**.
+Full step-by-step guide (including GitHub Actions tag deploys and docs hosting): **[docs.cubichq.dev/self-hosting](https://docs.cubichq.dev/self-hosting)**.
 
 ## Scripts
 
@@ -172,14 +172,14 @@ Full step-by-step guide (including GitHub Actions tag deploys and docs hosting):
 
 | Topic | Link |
 |---|---|
-| Getting Started | [docs.cubicissues.dev/getting-started](https://docs.cubicissues.dev/getting-started) |
-| Native GitHub Model & Agents | [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions) |
-| Projects, Milestones & PRs | [docs.cubicissues.dev/organization](https://docs.cubicissues.dev/organization) |
-| Reports & Interactive Dashboards (v2) | [docs.cubicissues.dev/reports/](https://docs.cubicissues.dev/reports/) |
-| Live Sync & Rate Limits | [docs.cubicissues.dev/live-sync](https://docs.cubicissues.dev/live-sync) |
-| Security & Privacy | [docs.cubicissues.dev/security-and-privacy](https://docs.cubicissues.dev/security-and-privacy) |
-| Self-Hosting on Cloudflare Workers | [docs.cubicissues.dev/self-hosting](https://docs.cubicissues.dev/self-hosting) |
-| Keyboard Shortcuts | [docs.cubicissues.dev/keyboard-shortcuts](https://docs.cubicissues.dev/keyboard-shortcuts) |
+| Getting Started | [docs.cubichq.dev/getting-started](https://docs.cubichq.dev/getting-started) |
+| Native GitHub Model & Agents | [docs.cubichq.dev/workflow-conventions](https://docs.cubichq.dev/workflow-conventions) |
+| Projects, Milestones & PRs | [docs.cubichq.dev/organization](https://docs.cubichq.dev/organization) |
+| Reports & Interactive Dashboards (v2) | [docs.cubichq.dev/reports/](https://docs.cubichq.dev/reports/) |
+| Live Sync & Rate Limits | [docs.cubichq.dev/live-sync](https://docs.cubichq.dev/live-sync) |
+| Security & Privacy | [docs.cubichq.dev/security-and-privacy](https://docs.cubichq.dev/security-and-privacy) |
+| Self-Hosting on Cloudflare Workers | [docs.cubichq.dev/self-hosting](https://docs.cubichq.dev/self-hosting) |
+| Keyboard Shortcuts | [docs.cubichq.dev/keyboard-shortcuts](https://docs.cubichq.dev/keyboard-shortcuts) |
 
 ## Contributing, Changelog & Security
 

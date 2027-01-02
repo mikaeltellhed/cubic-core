@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are applied to the `main` branch and automatically deployed to [cubicissues.dev](https://cubicissues.dev).
+Security fixes are applied to the `main` branch and automatically deployed to [cubichq.dev](https://cubichq.dev).
 
 ## Reporting a Vulnerability
 

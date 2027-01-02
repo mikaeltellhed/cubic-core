@@ -15,7 +15,7 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Open cubicissues.dev
+        1. Open cubichq.dev
         2. ...
     validations:
       required: true
@@ -29,7 +29,7 @@ body:
     attributes:
       label: Environment
       options:
-        - Hosted (cubicissues.dev)
+        - Hosted (cubichq.dev)
         - Self-hosted (Cloudflare Workers)
         - Local dev (pnpm dev)
     validations:

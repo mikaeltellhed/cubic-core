@@ -1,7 +1,7 @@
 # Cubic Interactive Reports v2 — Coding Agent Reference
 
 > Authoritative compact reference for coding agents building, validating, and iterating on Cubic Interactive Reports (stored in GitHub Discussions or `.cubic/reports/*.md`).
-> Full docs: https://docs.cubicissues.dev/reports (`data-and-sql`, `interactive`, `components`, `cli-and-recipes`)
+> Full docs: https://docs.cubichq.dev/reports (`data-and-sql`, `interactive`, `components`, `cli-and-recipes`)
 
 ## 1. Mental Model & Authoring Workflow
 
@@ -130,8 +130,8 @@ state:
   6. **Overlay closing:** Overlays close when their bound state is `null`, `""`, `false`, or `[]`.
 
 ## 6. Deep-Dive Docs
-- Overview: https://docs.cubicissues.dev/reports
-- Data Sources & SQL: https://docs.cubicissues.dev/reports/data-and-sql
-- Interactive Reports (v2): https://docs.cubicissues.dev/reports/interactive
-- Components & Catalog: https://docs.cubicissues.dev/reports/components
-- CLI, Sync & Recipes: https://docs.cubicissues.dev/reports/cli-and-recipes
+- Overview: https://docs.cubichq.dev/reports
+- Data Sources & SQL: https://docs.cubichq.dev/reports/data-and-sql
+- Interactive Reports (v2): https://docs.cubichq.dev/reports/interactive
+- Components & Catalog: https://docs.cubichq.dev/reports/components
+- CLI, Sync & Recipes: https://docs.cubichq.dev/reports/cli-and-recipes

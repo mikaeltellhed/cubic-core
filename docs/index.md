@@ -18,7 +18,7 @@ hero:
       link: /reports/
     - theme: alt
       text: Launch Cubic ↗
-      link: https://cubicissues.dev
+      link: https://cubichq.dev
 
 features:
   - title: 0ms Local-First UX
@@ -38,7 +38,7 @@ features:
 <div class="cubic-showcase">
   <div class="cubic-showcase-bar">
     <span class="cubic-showcase-dots" aria-hidden="true"><span></span><span></span><span></span></span>
-    <span class="cubic-showcase-url">cubicissues.dev/issues/all</span>
+    <span class="cubic-showcase-url">cubichq.dev/issues/all</span>
     <span class="cubic-showcase-badge">Light &amp; Dark</span>
   </div>
   <img class="light-only" src="/images/cubic-light.png" alt="Cubic workspace in light mode showing grouped issues, nested sub-issue trees, priority icons, labels, and milestones" width="2880" height="1800" loading="eager" decoding="async" />

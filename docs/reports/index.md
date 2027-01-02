@@ -64,7 +64,7 @@ Cubic Reports turn **GitHub Discussions** into live, browser-executed analytical
 </div>
 
 ::: tip Building reports with a coding agent?
-Point your agent straight to [`/llms-reports.txt`](https://docs.cubicissues.dev/llms-reports.txt) for the compact v2 grammar, and use `pnpm report:check --schema` to inspect live prop definitions.
+Point your agent straight to [`/llms-reports.txt`](https://docs.cubichq.dev/llms-reports.txt) for the compact v2 grammar, and use `pnpm report:check --schema` to inspect live prop definitions.
 :::
 
 ## Permissions & Security Model

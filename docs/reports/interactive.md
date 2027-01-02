@@ -148,5 +148,5 @@ Keys inside a single `set` / `toggle` object share a snapshot; ordered array ste
 ## Complete Flagship Example
 
 - Runnable v2 dashboard: [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-issues/blob/main/docs/examples/nightly-eval-explorer.md) *(paired with `docs/examples/nightly-eval-results.json`)*
-- Compact coding-agent grammar: [`/llms-reports.txt`](https://docs.cubicissues.dev/llms-reports.txt)
+- Compact coding-agent grammar: [`/llms-reports.txt`](https://docs.cubichq.dev/llms-reports.txt)
 - Test clicks & overlays headlessly: [CLI, Sync & Recipes](/reports/cli-and-recipes)

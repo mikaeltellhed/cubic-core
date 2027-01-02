@@ -5,7 +5,7 @@ Cubic stores **zero issue data on its own servers** and invents **zero proprieta
 Because everything uses standard GitHub Issues & Projects v2 APIs, teammates on GitHub.com, GitHub's built-in PR automations, and AI coding agents using the `gh` CLI stay 100% in sync with Cubic automatically.
 
 ::: tip Machine-readable agent reference
-Point coding agents directly to [`/llms.txt`](https://docs.cubicissues.dev/llms.txt) for the core GitHub workflow spec and [`/llms-reports.txt`](https://docs.cubicissues.dev/llms-reports.txt) for building Interactive Reports.
+Point coding agents directly to [`/llms.txt`](https://docs.cubichq.dev/llms.txt) for the core GitHub workflow spec and [`/llms-reports.txt`](https://docs.cubichq.dev/llms-reports.txt) for building Interactive Reports.
 :::
 
 ## Native GitHub Issues Model

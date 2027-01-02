@@ -530,7 +530,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
       {/* Subtle Open Source Footer */}
       <footer className="pb-5 flex items-center justify-center gap-5">
         <a
-          href="https://docs.cubicissues.dev"
+          href="https://docs.cubichq.dev"
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"

@@ -1,6 +1,6 @@
 # Contributing to Cubic
 
-Thank you for your interest in contributing to **Cubic**! Cubic is MIT-licensed open-source software built as a fast, local-first frontend on top of GitHub Issues (hosted live at [cubicissues.dev](https://cubicissues.dev)).
+Thank you for your interest in contributing to **Cubic**! Cubic is MIT-licensed open-source software built as a fast, local-first frontend on top of GitHub Issues (hosted live at [cubichq.dev](https://cubichq.dev)).
 
 ## Local Development
 

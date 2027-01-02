@@ -571,7 +571,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div className="flex items-center gap-2">
                     <a
-                      href="https://docs.cubicissues.dev/workflow-conventions"
+                      href="https://docs.cubichq.dev/workflow-conventions"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
@@ -580,7 +580,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <ExternalLink className="w-3 h-3" />
                     </a>
                     <a
-                      href="https://docs.cubicissues.dev"
+                      href="https://docs.cubichq.dev"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] inline-flex items-center gap-1.5"

@@ -167,11 +167,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'act-docs',
         group: 'Actions',
         title: 'Open documentation',
-        subtitle: 'docs.cubicissues.dev',
+        subtitle: 'docs.cubichq.dev',
         icon: <BookOpen className="w-3.5 h-3.5 text-[var(--text-secondary)]" />,
         onSelect: () => {
           onClose();
-          window.open('https://docs.cubicissues.dev', '_blank', 'noopener,noreferrer');
+          window.open('https://docs.cubichq.dev', '_blank', 'noopener,noreferrer');
         },
       },
     ];
