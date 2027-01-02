@@ -1,40 +1,47 @@
 # Keyboard Shortcuts
 
-Cubic is designed to be operated end-to-end from the keyboard. Press `?` anywhere in the app to open the interactive shortcuts modal.
+Cubic is designed to be operated end-to-end from the keyboard. Press <kbd>?</kbd> anywhere in the app to open the interactive shortcuts modal.
 
 ## General
 
 | Shortcut | Action |
 |---|---|
-| `⌘K` / `Ctrl+K` | Open command palette & fuzzy search |
-| `C` | Create new issue (with IndexedDB draft persistence) |
-| `F` | Add filter |
-| `/` | Focus issue search / filter input |
-| `V` | Toggle List / Kanban Board layout |
-| `?` | Show keyboard shortcuts modal |
-| `Esc` | Go back / close modal / clear multi-selection |
+| <kbd>⌘</kbd><kbd>K</kbd> / <kbd>Ctrl</kbd><kbd>K</kbd> | Open command palette &amp; fuzzy search |
+| <kbd>C</kbd> | Create new issue (with IndexedDB draft persistence) |
+| <kbd>F</kbd> | Add filter |
+| <kbd>/</kbd> | Focus issue search / filter input |
+| <kbd>V</kbd> | Toggle List / Kanban Board layout |
+| <kbd>?</kbd> | Show keyboard shortcuts modal |
+| <kbd>Esc</kbd> | Go back / close modal / clear multi-selection |
 
 ## List Navigation & Bulk Selection
 
 | Shortcut | Action |
 |---|---|
-| `J` or `↓` | Move focus down |
-| `K` or `↑` | Move focus up |
-| `Enter` | Open focused issue |
-| `X` | Select / deselect focused issue for bulk actions |
+| <kbd>J</kbd> or <kbd>↓</kbd> | Move focus down |
+| <kbd>K</kbd> or <kbd>↑</kbd> | Move focus up |
+| <kbd>Enter</kbd> | Open focused issue |
+| <kbd>X</kbd> | Select / deselect focused issue for bulk actions |
+
+## Issue Detail
+
+| Shortcut | Action |
+|---|---|
+| <kbd>T</kbd> | Edit native Issue Type |
+| <kbd>P</kbd> | Edit native Priority |
 
 ## Navigation Chords
 
-Press `G` followed by a second key to jump directly to any workspace view:
+Press <kbd>G</kbd> followed by a second key to jump directly to any workspace view:
 
 | Shortcut | Destination |
 |---|---|
-| `G` then `I` | Inbox |
-| `G` then `M` | My Issues |
-| `G` then `A` | All Issues |
-| `G` then `R` | Pull Requests |
-| `G` then `D` | Reports |
-| `G` then `P` | Projects |
-| `G` then `O` | Milestones |
-| `G` then `L` | Labels |
-| `G` then `S` | Settings |
+| <kbd>G</kbd> then <kbd>I</kbd> | Inbox |
+| <kbd>G</kbd> then <kbd>M</kbd> | My Issues |
+| <kbd>G</kbd> then <kbd>A</kbd> | All Issues |
+| <kbd>G</kbd> then <kbd>R</kbd> | Pull Requests |
+| <kbd>G</kbd> then <kbd>D</kbd> | Reports |
+| <kbd>G</kbd> then <kbd>P</kbd> | Projects |
+| <kbd>G</kbd> then <kbd>O</kbd> | Milestones |
+| <kbd>G</kbd> then <kbd>L</kbd> | Labels |
+| <kbd>G</kbd> then <kbd>S</kbd> | Settings |

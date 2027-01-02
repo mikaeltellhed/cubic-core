@@ -4,7 +4,9 @@ Cubic stores **zero issue data on its own servers** and invents **zero proprieta
 
 Because everything uses standard GitHub Issues & Projects v2 APIs, teammates on GitHub.com, GitHub's built-in PR automations, and AI coding agents using the `gh` CLI stay 100% in sync with Cubic automatically.
 
----
+::: tip Machine-readable agent reference
+Point coding agents directly to [`/llms.txt`](https://docs.cubicissues.dev/llms.txt) for the core GitHub workflow spec and [`/llms-reports.txt`](https://docs.cubicissues.dev/llms-reports.txt) for building Interactive Reports.
+:::
 
 ## Native GitHub Issues Model
 
@@ -21,7 +23,7 @@ GitHub natively tracks workflow status directly on each issue via its `.status` 
 | **Done** | `Done` | `closed` | `completed` |
 | **Not planned** | `Not planned` | `closed` | `not_planned` |
 
-**Built-in GitHub Automations:**
+**Built-in GitHub automations:**
 - Linking a **draft pull request** moves the issue to **In progress**.
 - Marking the pull request **Ready for review** (or linking an open PR) moves the issue to **In review**.
 - Closing the issue sets **Done** (or **Not planned**).
@@ -30,30 +32,31 @@ GitHub natively tracks workflow status directly on each issue via its `.status` 
 ### 2. GitHub Projects v2 (`Status` Sync)
 
 - Inside any Project view in Cubic, issue rows and board columns group directly by that Project's native **Status** single-select field via GitHub's GraphQL API (`updateProjectV2ItemFieldValue`).
-- Tip: Enable **"Sync with issue status"** in your GitHub Project settings so moving an issue on a Project board updates the issue's own native GitHub Status (and vice versa) — keeping every repository view, milestone view, and project board 100% aligned.
+- Enable **"Sync with issue status"** in your GitHub Project settings so moving an issue on a Project board updates the issue's own native GitHub Status (and vice versa), keeping repository, milestone, and project views aligned.
 
-### 3. Issue Types (Native)
+### 3. Issue Types *(Native)*
 
 GitHub Organization **Issue Types** (`Bug`, `Feature`, `Task`, or custom org types) sync natively via `GET /orgs/{org}/issue-types` and the issue `type` field.
 
-- Shown as clean pills on issue rows, groupable via **Display → Grouping → Type**, filterable in the Filter menu, and editable in Issue Detail (`T` shortcut) and the New Issue modal.
+- Shown as clean pills on issue rows, groupable via **Display → Grouping → Type**, filterable in the Filter menu, and editable in Issue Detail (<kbd>T</kbd>) and the New Issue modal.
 
-### 4. Issue Fields (Native — Priority, Effort, Dates & Custom Fields)
+### 4. Issue Fields *(Native — Priority, Effort, Dates & Custom Fields)*
 
 GitHub's native **Issue Fields** (`Priority`, `Effort`, `Start date`, `Target date`, plus custom single-select, text, number, and date fields) sync via the `2026-03-10` GitHub REST API:
 
-- Schema: `GET /orgs/{org}/issue-fields` (and `GET /user/issue-fields`)
-- Values: Returned inline on `GET /repos/{owner}/{repo}/issues` and updated via `POST /repos/{owner}/{repo}/issues/{number}/issue-field-values`
-- When your organization defines a **Priority** field, Cubic automatically lights up priority icons (`P` shortcut), quick-pickers, filtering, and sorting across lists and boards.
+- **Schema:** `GET /orgs/{org}/issue-fields` (and `GET /user/issue-fields`)
+- **Values:** Returned inline on `GET /repos/{owner}/{repo}/issues` and updated via `POST /repos/{owner}/{repo}/issues/{number}/issue-field-values`
+- When your organization defines a **Priority** field, Cubic automatically activates priority icons (<kbd>P</kbd>), quick-pickers, filtering, and sorting across lists and boards.
 - All other custom fields appear in the **Fields** section of the Issue Detail sidebar.
-- *Permission note:* On GitHub App installations, enable **Issue Fields: Read and write** (and approve the updated permission in your organization's installation settings) to sync native Issue Fields. Cubic degrades gracefully when this permission is not enabled.
+
+::: info Permission note
+On GitHub App installations, enable **Issue Fields: Read and write** (and approve the updated permission in your organization's installation settings) to sync native Issue Fields. Cubic degrades gracefully when this permission is not enabled.
+:::
 
 ### 5. Labels & Sub-issues
 
 - **Labels:** Every repository label is displayed as-is — Cubic never reserves, creates, or hides special labels.
 - **Sub-issues:** Sync natively via GitHub's Sub-issues REST API (`parent_issue_url`, `sub_issues_summary`, `/sub_issues`).
-
----
 
 ## `gh` CLI Quick Reference
 
@@ -76,8 +79,6 @@ gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" \
   /repos/{owner}/{repo}/issues/42/issue-field-values \
   --input - <<< '{"issue_field_values":[{"field_id":123,"value":"High"}]}'
 ```
-
----
 
 ## Snippet for AI Coding Agents (`AGENTS.md` / `CLAUDE.md`)
 

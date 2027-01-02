@@ -2,7 +2,8 @@ import { defineConfig } from 'vitepress';
 
 export default defineConfig({
   title: 'Cubic',
-  description: 'Documentation for Cubic — local-first, high-speed issue tracker built directly on top of GitHub Issues.',
+  description:
+    'Documentation for Cubic — open-source, local-first command center for AI-driven development on GitHub.',
   lang: 'en-US',
   cleanUrls: true,
   lastUpdated: true,
@@ -18,7 +19,7 @@ export default defineConfig({
       'meta',
       {
         property: 'og:description',
-        content: 'Local-first, high-speed issue tracker built directly on top of GitHub Issues.',
+        content: 'Open-source, local-first command center for AI-driven development on GitHub.',
       },
     ],
     ['meta', { property: 'og:image', content: 'https://docs.cubicissues.dev/og-image.png' }],
@@ -33,24 +34,55 @@ export default defineConfig({
     },
 
     nav: [
-      { text: 'Guide', link: '/getting-started' },
-      { text: 'Workflows & Agents', link: '/workflow-conventions' },
-      { text: 'Self-Hosting', link: '/self-hosting' },
-      { text: 'Open Cubic ↗', link: 'https://cubicissues.dev' },
+      {
+        text: 'Guide',
+        link: '/getting-started',
+        activeMatch: '^/(getting-started|workflow-conventions|organization|keyboard-shortcuts)',
+      },
+      {
+        text: 'Reports',
+        link: '/reports/',
+        activeMatch: '^/reports',
+      },
+      {
+        text: 'Agents',
+        link: '/workflow-conventions',
+      },
+      {
+        text: 'Self-Hosting',
+        link: '/self-hosting',
+        activeMatch: '^/(live-sync|security-and-privacy|self-hosting)',
+      },
+      {
+        text: 'Open Cubic',
+        link: 'https://cubicissues.dev',
+      },
     ],
 
     sidebar: [
       {
-        text: 'Introduction',
+        text: 'Guide',
+        collapsed: false,
         items: [
           { text: 'Getting Started', link: '/getting-started' },
-          { text: 'Workflow Statuses & Agents', link: '/workflow-conventions' },
-          { text: 'Projects, Milestones & Sub-issues', link: '/organization' },
-          { text: 'Reports & Dashboards', link: '/reports' },
+          { text: 'Native GitHub Model & Agents', link: '/workflow-conventions' },
+          { text: 'Projects, Milestones & PRs', link: '/organization' },
         ],
       },
       {
-        text: 'Architecture & Operations',
+        text: 'Reports & Dashboards',
+        collapsed: false,
+        items: [
+          { text: 'Overview', link: '/reports/' },
+          { text: 'Data Sources & SQL', link: '/reports/data-and-sql' },
+          { text: 'Interactive Reports (v2)', link: '/reports/interactive' },
+          { text: 'Components & Catalog', link: '/reports/components' },
+          { text: 'CLI, Sync & Recipes', link: '/reports/cli-and-recipes' },
+        ],
+      },
+      {
+        text: 'Operations',
+        collapsed: false,
         items: [
           { text: 'Live Sync & Rate Limits', link: '/live-sync' },
           { text: 'Security & Privacy', link: '/security-and-privacy' },
@@ -59,16 +91,25 @@ export default defineConfig({
       },
       {
         text: 'Reference',
-        items: [{ text: 'Keyboard Shortcuts', link: '/keyboard-shortcuts' }],
+        collapsed: false,
+        items: [
+          { text: 'Keyboard Shortcuts', link: '/keyboard-shortcuts' },
+          { text: 'llms.txt (Core Model)', link: 'https://docs.cubicissues.dev/llms.txt' },
+          { text: 'llms-reports.txt (Reports v2)', link: 'https://docs.cubicissues.dev/llms-reports.txt' },
+        ],
       },
     ],
 
     search: {
       provider: 'local',
+      options: {
+        detailedView: true,
+      },
     },
 
     outline: {
       level: [2, 3],
+      label: 'On this page',
     },
 
     socialLinks: [{ icon: 'github', link: 'https://github.com/mikaeltellhed/cubic-issues' }],
@@ -78,9 +119,18 @@ export default defineConfig({
       text: 'Edit this page on GitHub',
     },
 
+    lastUpdated: {
+      text: 'Updated',
+    },
+
+    docFooter: {
+      prev: 'Previous',
+      next: 'Next',
+    },
+
     footer: {
       message: 'Released under the MIT License.',
-      copyright: 'Cubic — Open-source GitHub Issues client',
+      copyright: 'Cubic — Open-source, local-first command center for GitHub',
     },
   },
 });

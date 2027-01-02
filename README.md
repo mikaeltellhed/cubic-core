@@ -11,13 +11,16 @@
 <h1 align="center">Cubic</h1>
 
 <p align="center">
-  Open-source, local-first, high-speed issue tracker built directly on top of <strong>GitHub Issues</strong>.
+  Open-source, local-first <strong>command center for AI-driven development</strong> on GitHub —<br />
+  uniting Issues, Pull Requests, Projects v2, and interactive SQLite Reports in one 0ms workspace.
 </p>
 
 <p align="center">
   <a href="https://cubicissues.dev"><strong>Try it live at cubicissues.dev →</strong></a>
   &nbsp;·&nbsp;
   <a href="https://docs.cubicissues.dev"><strong>Read the Docs →</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://docs.cubicissues.dev/reports"><strong>Interactive Reports →</strong></a>
 </p>
 
 <p align="center">
@@ -39,19 +42,22 @@
 
 ---
 
-Cubic preloads and caches your repositories, issues, comments, labels, milestones, and timeline events inside **IndexedDB**—so opening issues, searching across repos, filtering, toggling Markdown checkboxes, and dragging cards on a Kanban board happen instantaneously, while a persistent background outbox syncs every change directly to GitHub behind the scenes.
+**Mission control for teams shipping with humans and AI coding agents.** Cubic caches your repositories, issues, pull requests, comments, sub-issues, milestones, labels, Discussions, and Projects v2 directly inside **IndexedDB** — so triaging work, watching coding agents move PRs through review, and inspecting nightly eval dashboards happen at 0ms speed, while every change syncs directly to `api.github.com` with zero server storage and zero proprietary label hacks.
 
 ## Architecture — Why It's Instant & Private
 
 ```mermaid
 flowchart LR
   subgraph Browser["Your Browser (0ms Local-First)"]
-    UI["React UI<br/>(List · Board · Inbox · Detail)"]
-    IDB[("IndexedDB Cache<br/>(Issues · Comments · Labels · Outbox)")]
+    UI["React UI<br/>(Issues · PRs · Projects · Reports)"]
+    IDB[("IndexedDB Cache<br/>(Issues · PRs · Discussions · Outbox · Blobs)")]
+    SQL["sql.js Web Worker<br/>(Read-only SQLite-WASM for Reports)"]
     MEM["In-Memory OAuth Token<br/>(Never persisted to disk)"]
-    SYNC["Background Sync Engine<br/>(Coalescing · ETag 304 · Offline Queue)"]
+    SYNC["Smart Live Sync Engine<br/>(ETag 304 · 1-pt GraphQL · Offline Queue)"]
     UI <-->|"0ms reads & optimistic writes"| IDB
+    UI <-->|"1–5ms reactive queries"| SQL
     IDB <--> SYNC
+    IDB --> SQL
     MEM --> SYNC
   end
 
@@ -60,55 +66,70 @@ flowchart LR
   end
 
   subgraph GH["GitHub"]
-    API["api.github.com<br/>(REST Issues & Sub-issues · GraphQL Projects v2)"]
+    API["api.github.com<br/>(REST Issues, PRs & Sub-issues · GraphQL Projects v2 & Discussions)"]
     OAUTH["github.com/login/oauth"]
   end
 
   MEM <-->|"Login & 8h silent refresh only"| AUTH
   AUTH <-->|"Code exchange & refresh"| OAUTH
-  SYNC <-->|"100% of issue data goes direct"| API
+  SYNC <-->|"100% of repository data goes direct"| API
 ```
 
-- **Zero repository data on our servers:** 100% of GitHub Issues API traffic flows directly between your browser and `https://api.github.com`.
-- **Tiny Auth Broker only:** The Cloudflare Worker ([worker/index.ts](worker/index.ts)) handles only the GitHub OAuth handshake (with S256 PKCE + CSRF `state`) and silent token refresh via an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie (`Path=/api/auth`).
-- **In-memory OAuth tokens & logout isolation:** The short-lived access token lives strictly in JavaScript memory (never written to `localStorage` or `IndexedDB`). Signing out wipes all locally cached private repo data and syncs logout across tabs.
-- **Least-privilege GitHub App permissions:** `cubic-issues` requests only **Issues (Read & write)**, **Organization Projects (Read & write)**, and **Metadata (Read-only)** on the repositories you explicitly choose, revocable anytime in GitHub settings.
-- **Defense in depth:** Served with a strict Content Security Policy ([public/_headers](public/_headers)) locking scripts to `'self'`, images to GitHub hosts, and connections to `'self'` + `https://api.github.com`, plus HTML escaping and sanitization on all rendered GitHub Markdown.
+- **Zero repository data on our servers:** 100% of GitHub API traffic flows directly between your browser and `https://api.github.com`.
+- **Minimal Auth Broker only:** The Cloudflare Worker ([worker/index.ts](worker/index.ts)) handles only the GitHub OAuth handshake (S256 PKCE + CSRF `state`) and silent 8-hour token refresh via an AES-256-GCM encrypted `HttpOnly; Secure; SameSite=Lax` cookie (`Path=/api/auth`).
+- **In-memory OAuth tokens & logout isolation:** Short-lived access tokens live strictly in JavaScript memory (never `localStorage` or `IndexedDB`). Signing out wipes all local IndexedDB tables and broadcasts logout across open tabs.
+- **Least-privilege permissions:** The hosted `cubic-issues` GitHub App requests **Issues (Read & write)**, **Organization Projects (Read & write)**, **Metadata (Read-only)**, and optional **Pull requests (Read-only)** & **Discussions (Read-only)** — never repository `Contents` (source code).
+- **Defense in depth:** Strict Content Security Policy ([public/_headers](public/_headers)) locking `script-src` to `'self' 'wasm-unsafe-eval'` (for self-hosted `sql.js` — never `'unsafe-eval'`), `worker-src 'self'`, `connect-src` to `'self'` + `https://api.github.com`, DOMPurify Markdown sanitization, and URL-only private link previews.
 
-## Features
+## Interactive Reports & Dashboards (v2)
 
-- **Instant Local-First Architecture (IndexedDB)**: Zero-spinner navigation, hover/focus pre-warming of issue comments & timeline events, and instant full-text search across all connected repositories.
-- **Transparent Background Sync**: Every edit commits locally first and syncs directly to `api.github.com` asynchronously with rapid-edit coalescing, temporary-to-canonical `#number` remapping, exponential backoff, and offline queueing.
-- **Smart Adaptive Live Sync (0-Cost ETag Polling)**: Keeps issues, comments, sub-issues, and GitHub Projects v2 updating in near-realtime as teammates or coding agents interact with GitHub — without burning your 5,000 req/hr quota. Uses stable-URL `ETag` (`If-None-Match`) probes with `cache: 'no-store'` (`304 Not Modified` = 0 primary quota), automatic multi-page ascending catch-up when >50 issues change, a 1-point GraphQL heartbeat across up to 50 background repos, 5-state adaptive cadence (`Burst` / `Active` / `Idle` / `Hidden` / `Offline`), single-leader cross-tab coordination (`navigator.locks` + `BroadcastChannel`), separate REST & GraphQL quota budgets with 25% reserve headroom + secondary rate-limit backoff, and transactional field-level rebase so live updates never clobber local drafts or pending edits.
-- **Complete Native GitHub Issues Parity (Zero Label Hacks)**:
-  - **Native GitHub Issue Statuses**: Full `Backlog`, `Todo`, `In progress`, `In review`, `Done`, and `Not planned` directly on GitHub's native issue `status` field (in sync with GitHub PR automations and Projects v2 "Sync with issue status") — zero invented `status:*` / `priority:*` label conventions, every repository label displayed as-is
-  - **Native GitHub Issue Types**: Syncs organization Issue Types (`Bug`, `Feature`, `Task`, custom types) with pill badges, grouping, filtering, and instant editing
-  - **Native GitHub Issue Fields**: Syncs organization & account Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, custom text/number/date/single-select fields) directly via the `2026-03-10` GitHub REST API
-  - Multi-repository workspaces & unified views
-  - **Native GitHub Sub-issues**: Nested parent/child issue trees with curved connectors, dimmed context parents across status groups, interactive circular progress pills (`◐ done/total`), collapsible Sub-issues section with 0ms inline creation and existing-issue linking, clickable parent breadcrumbs, and instant live progress recomputation
-  - **GitHub Projects v2**: Direct browser-to-GitHub GraphQL sync for user, org, and repo-linked Projects v2 — dedicated Projects table, Project Detail (`Overview` & `Issues` tabs) grouped by Project Status with drag-and-drop status updates, nested sub-issues, collapsible `Properties` & `Progress` breakdown (`Scope` vs `Completed` by Assignees & Labels), project pills on issue rows, and project assignment in Issue Detail & Create Issue modal
-  - List view with collapsible groups & Drag-and-Drop Kanban Board view
-  - Segmented filter bar & pinned Custom Views
-  - Multi-select bulk actions (`X` key or checkboxes)
-  - GitHub-Flavored Markdown with interactive `- [ ]` task list checkboxes, tables, `#123` cross-reference navigation, and XSS-safe rendering
-  - Full Comments CRUD (create, edit, delete, quote reply) & Emoji Reactions (`+1`, `-1`, `laugh`, `hooray`, `confused`, `heart`, `rocket`, `eyes`)
-  - Chronological timeline events (`labeled`, `assigned`, `milestoned`, `closed`, `reopened`, `locked`, `cross-referenced`)
-  - Conversation Lock / Unlock with GitHub lock reasons (`resolved`, `off-topic`, `too heated`, `spam`)
-  - Labels & Milestones management (create, edit, close/reopen, delete, progress bars, due dates)
-  - Split-pane Inbox with unread tracking
-  - Light, Dark, and System themes + installable PWA (`manifest.webmanifest`)
-- **Keyboard-First Workflow**:
-  - `⌘K` / `Ctrl+K` — Command palette & fuzzy search
-  - `C` — Create new issue (with IndexedDB draft persistence)
-  - `J` / `K` or `↑` / `↓` — Move selection · `Enter` — Open issue · `X` — Select for bulk actions
-  - `V` — Switch List / Board layout · `/` — Focus filter · `?` — Keyboard shortcuts
-  - `G` then `I` / `M` / `A` / `P` / `O` / `L` / `S` — Quick navigation chords (Inbox, My Issues, All Issues, Projects, Milestones, Labels, Settings)
+Turn **GitHub Discussions** into live, browser-executed **SQLite (`sql.js`) + Observable Plot** dashboards — ideal for nightly evals, harvester runs, scheduled agent summaries, and engineering metrics — with zero backend servers and zero `eval`.
 
-## 100% Native GitHub Model & Coding Agents
+<p align="center">
+  <a href="https://docs.cubicissues.dev/reports">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/reports/interactive-explorer-dark.png" />
+      <source media="(prefers-color-scheme: light)" srcset="docs/public/images/reports/interactive-explorer-light.png" />
+      <img src="docs/public/images/reports/interactive-explorer-light.png" alt="Cubic Interactive Reports v2 dashboard showing reactive filter controls, KPI strip, multi-case comparison chart, and repeater rows with progress bars and sparklines" width="100%" />
+    </picture>
+  </a>
+</p>
 
-Because Cubic stores zero issue data on its own servers, it maps directly onto **native GitHub primitives** — **native Issue Statuses** (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`), **native Issue Types**, **native Issue Fields** (Priority, Effort, Dates), **native Sub-issues**, and **GitHub Projects v2** `Status` columns — without inventing or hiding any custom labels.
+- **Data sources & built-in tables:** Query `.json`, `.jsonl`/`.ndjson`, or `.csv` files (or directories like `runs/`) from any GitHub repo — cached by immutable Git blob SHA in IndexedDB (50 MB LRU) — alongside built-in `cubic_issues` and `cubic_pull_requests` tables.
+- **Reactive state & shareable URLs (`?r.*`):** Declare typed frontmatter `state:` with `url: true | alias`, parameterize pure standard SQLite queries with `$var` & `json_each($list)`, and share filtered views or opened overlays via **Copy link**.
+- **19 composable primitives:** Combine `controls` (`select`, `search`, `toggle`, `date_range`, `button` with 36 curated icons & hover-reveal), `repeat`, unified `<dialog>` `overlay` (`modal | drawer | popover`), `view`, frameless KPIs, 6 Observable Plot chart types, and grouped scorecards with inline hover sparklines.
+- **Built-in CLI & visual preview for humans and agents:**
+  - `pnpm report:check --schema` — machine-readable v2 grammar
+  - `pnpm report:check <file.md> --data ... --rows ... --click ... --render` — validate SQL, inspect rows, and simulate clicks headlessly
+  - `pnpm report:preview <file.md> --data ...` — live-reloading local browser preview with Light/Dark toggle
 
-Teammates on GitHub.com and AI coding agents using `gh` stay 100% in sync with zero lock-in — see [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions) (or [docs/workflow-conventions.md](docs/workflow-conventions.md)) for the full API reference, `gh` CLI commands, and a ready-to-paste `AGENTS.md` / `CLAUDE.md` snippet (also published at `https://cubicissues.dev/llms.txt`).
+See the runnable flagship example at [docs/examples/nightly-eval-explorer.md](docs/examples/nightly-eval-explorer.md) and the full guide at **[docs.cubicissues.dev/reports](https://docs.cubicissues.dev/reports)** (compact agent spec: [docs.cubicissues.dev/llms-reports.txt](https://docs.cubicissues.dev/llms-reports.txt)).
+
+## Core Features
+
+### Native GitHub Issues & Planning (Zero Label Hacks)
+- **Native Issue Statuses:** Reads and writes GitHub's native `.status` field (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`) — staying in sync with GitHub PR automations and Projects v2 "Sync with issue status" without inventing synthetic `status:*` labels.
+- **Native Issue Types & Issue Fields:** Syncs org Issue Types (`Bug`, `Feature`, `Task`, custom types) and Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, custom fields) via the `2026-03-10` REST API.
+- **Native Sub-issues:** Nested parent/child trees with curved connectors, dimmed context parents across groups, circular progress pills (`done/total`), 0ms inline child creation/linking, and parent breadcrumbs.
+- **GitHub Projects v2 & Milestones:** Direct GraphQL sync for user, org, and repo Projects v2 (`Overview`, `Activity`, `Issues` tabs, drag-and-drop Project Status boards, Scope vs. Completed breakdowns) alongside full Milestones CRUD.
+- **Native Pull Requests Workspace:** Open / Merged / Closed tabs, author/assignee/reviewer/label/draft filters, linked PR badges on issues & boards, and full PR detail views (`/:owner/:repo/pull/:number`).
+
+### Local-First UX & Smart Adaptive Live Sync
+- **0ms Workspace UX:** Virtualized lists, drag-and-drop Kanban boards, split-pane Inbox, saved Custom Views, customizable sidebar sections (`···` hover popout), bulk multi-select (`X`), GFM Markdown with interactive task checklists & `#123` chips, Comments CRUD, Emoji Reactions, Lock/Unlock, Light/Dark/System themes, and installable PWA.
+- **Smart 0-Cost Live Sync:** Conditional `ETag` (`304 Not Modified` = 0 REST quota) probes, 1-point GraphQL heartbeats across up to 50 background repos, adaptive cadence (`Burst` / `Active` / `Idle` / `Slow` / `Sleeping` / `Hidden` / `Offline` — dropping to 0 req/hr after 60m untouched), single-leader multi-tab locking (`navigator.locks` + `BroadcastChannel`), 25% quota reserve headroom, and transactional field-level rebase.
+
+### Keyboard-First Workflow
+- `⌘K` / `Ctrl+K` — Command palette & fuzzy search · `C` — Create issue (drafts persisted in IndexedDB)
+- `J` / `K` or `↑` / `↓` — Move focus · `Enter` — Open · `X` — Select for bulk actions
+- `F` — Add filter · `/` — Focus search · `V` — Toggle List / Board · `T` / `P` — Edit Type / Priority · `?` — All shortcuts
+- `G` then `I` / `M` / `A` / `R` / `D` / `P` / `O` / `L` / `S` — Jump to Inbox, My Issues, All Issues, Pull Requests, Reports, Projects, Milestones, Labels, or Settings
+
+## Built for Humans & AI Coding Agents
+
+Because Cubic maps 1:1 onto native GitHub data structures, teammates on GitHub.com and AI coding agents using the `gh` CLI stay aligned with zero lock-in:
+
+- **Core workflow & `AGENTS.md` snippet:** [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions)
+- **Machine-readable agent specs:** [docs.cubicissues.dev/llms.txt](https://docs.cubicissues.dev/llms.txt) · [docs.cubicissues.dev/llms-reports.txt](https://docs.cubicissues.dev/llms-reports.txt)
 
 ## Run Locally
 
@@ -117,32 +138,47 @@ pnpm install
 pnpm dev
 ```
 
-During local development (`pnpm dev`), Cubic requires **zero secrets** and supports:
+During local development, Cubic requires **zero secrets** and supports:
 
 1. **Fine-Grained Personal Access Token (PAT)** — stored locally in your browser and sent directly to `api.github.com`
-2. **Public Repositories (Read-Only)** — load any public `owner/repo` immediately without signing in
-3. **Optional GitHub OAuth Device Flow** — set `VITE_GITHUB_CLIENT_ID` to your own development GitHub App with Device Flow enabled
+2. **Public Repositories (Read-Only)** — enter any public `owner/repo` without signing in
+3. **Optional GitHub OAuth Device Flow** — set `VITE_GITHUB_CLIENT_ID` to a dev GitHub App with Device Flow enabled
 
 ## Self-Hosting at `cubic.yourdomain.com` (Cloudflare Workers)
 
-Cubic ships with a unified [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/index.ts), and strict CSP headers in [public/_headers](public/_headers). No account IDs or secrets are committed to Git:
+Cubic ships with [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/index.ts), and strict CSP headers in [public/_headers](public/_headers) — zero account IDs or secrets committed to Git:
 
-1. **Create a GitHub App** with Homepage `https://cubic.yourdomain.com` and Callback URL `https://cubic.yourdomain.com/api/auth/callback`, keep **User-to-server token expiration** enabled, and grant **Issues (Read & write)**, **Metadata (Read-only)**, **Organization Projects (Read & write)**, and optionally **Pull requests (Read-only)** & **Issue fields (Read & write)**.
-2. **Deploy pinned to a release tag** (no need to track `main`!):
-   - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch in your fork at any release tag (e.g. `v0.2.0`), set **Build command** `pnpm build`, **Deploy command** `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git merge --ff-only v0.3.0 && git push`.
-   - **Or direct CLI deploy (no fork):** `git clone --depth 1 --branch v0.2.0 https://github.com/mikaeltellhed/cubic-issues.git`, `pnpm install && pnpm build`, `npx wrangler deploy --var GITHUB_CLIENT_ID:<your-client-id>`.
+1. **Create a GitHub App** with Homepage `https://cubic.yourdomain.com`, Callback `https://cubic.yourdomain.com/api/auth/callback`, and **User-to-server token expiration** enabled. Grant **Issues (Read & write)**, **Metadata (Read-only)**, **Organization Projects (Read & write)**, and optionally **Pull requests (Read-only)**, **Discussions (Read-only / Read & write)**, **Issue fields (Read & write)**, and **Contents (Read-only)** on private report data repos for zero-click team report sharing.
+2. **Deploy pinned to a release tag** (no need to track `main`):
+   - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch at any tag (e.g. `v0.4.0`), set build command `pnpm build`, deploy command `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git merge --ff-only v0.5.0 && git push`.
+   - **Or direct CLI deploy:** `git clone --depth 1 --branch v0.4.0 https://github.com/mikaeltellhed/cubic-issues.git && cd cubic-issues && pnpm install && VITE_GITHUB_APP_SLUG=<slug> pnpm build && npx wrangler deploy --var GITHUB_CLIENT_ID:<client-id>`.
 3. **Add runtime secrets** in **Worker → Settings → Variables and Secrets** (`GITHUB_CLIENT_SECRET` and `SESSION_SECRET` from `openssl rand -base64 32`).
-4. **Attach `cubic.yourdomain.com`** under **Worker → Settings → Domains & Routes → + Add → Custom Domain** (Cloudflare handles DNS + TLS automatically).
+4. **Attach `cubic.yourdomain.com`** under **Worker → Settings → Domains & Routes → + Add → Custom Domain**.
 
-See the full step-by-step guide (including a GitHub Actions tag-deploy workflow) at **[docs.cubicissues.dev/self-hosting](https://docs.cubicissues.dev/self-hosting)**.
+Full step-by-step guide (including GitHub Actions tag deploys and docs hosting): **[docs.cubicissues.dev/self-hosting](https://docs.cubicissues.dev/self-hosting)**.
 
 ## Scripts
 
 - `pnpm dev` — Start local development server
 - `pnpm build` — Type-check and build production bundle
+- `pnpm test` — Run unit, sync engine, reports, and Worker security tests
+- `pnpm report:check` — Validate Cubic Reports (`--schema`, `--rows`, `--click`, `--state`, `--render`, `--json`)
+- `pnpm report:preview` — Live-reloading local visual preview for Cubic Reports (`http://localhost:5175/__preview`)
 - `pnpm docs:dev` — Start VitePress documentation dev server
 - `pnpm docs:build` — Build static documentation site (`docs/.vitepress/dist`)
-- `pnpm test` — Run unit, sync engine, and Worker security tests
+
+## Documentation
+
+| Topic | Link |
+|---|---|
+| Getting Started | [docs.cubicissues.dev/getting-started](https://docs.cubicissues.dev/getting-started) |
+| Native GitHub Model & Agents | [docs.cubicissues.dev/workflow-conventions](https://docs.cubicissues.dev/workflow-conventions) |
+| Projects, Milestones & PRs | [docs.cubicissues.dev/organization](https://docs.cubicissues.dev/organization) |
+| Reports & Interactive Dashboards (v2) | [docs.cubicissues.dev/reports](https://docs.cubicissues.dev/reports) |
+| Live Sync & Rate Limits | [docs.cubicissues.dev/live-sync](https://docs.cubicissues.dev/live-sync) |
+| Security & Privacy | [docs.cubicissues.dev/security-and-privacy](https://docs.cubicissues.dev/security-and-privacy) |
+| Self-Hosting on Cloudflare Workers | [docs.cubicissues.dev/self-hosting](https://docs.cubicissues.dev/self-hosting) |
+| Keyboard Shortcuts | [docs.cubicissues.dev/keyboard-shortcuts](https://docs.cubicissues.dev/keyboard-shortcuts) |
 
 ## Contributing, Changelog & Security
 

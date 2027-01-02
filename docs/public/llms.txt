@@ -1,6 +1,6 @@
 # Cubic — Native GitHub Issues & Projects v2 Model
 
-> Cubic (https://cubicissues.dev) is an open-source, local-first GitHub Issues client. Full documentation: https://docs.cubicissues.dev
+> Cubic (https://cubicissues.dev) is an open-source, local-first command center for AI-driven development on GitHub (Issues, PRs, Projects v2, and Interactive Reports). Full documentation: https://docs.cubicissues.dev
 
 ## 100% Native GitHub Primitives (Zero Label Hacks)
 
@@ -29,8 +29,15 @@ Cubic uses 100% native GitHub data structures and invents zero proprietary `stat
 ## Documentation Links
 
 - Full Docs: https://docs.cubicissues.dev
+- Getting Started: https://docs.cubicissues.dev/getting-started
 - Native GitHub Model & Agents Guide: https://docs.cubicissues.dev/workflow-conventions
-- Reports & Interactive Dashboards Spec: https://docs.cubicissues.dev/reports
+- Projects, Milestones & PRs: https://docs.cubicissues.dev/organization
+- Reports & Dashboards Overview: https://docs.cubicissues.dev/reports
+- Reports — Data Sources & SQL: https://docs.cubicissues.dev/reports/data-and-sql
+- Reports — Interactive Reports (v2): https://docs.cubicissues.dev/reports/interactive
+- Reports — Components & Catalog: https://docs.cubicissues.dev/reports/components
+- Reports — CLI, Sync & Recipes: https://docs.cubicissues.dev/reports/cli-and-recipes
 - Reports v2 Compact Agent Reference: https://docs.cubicissues.dev/llms-reports.txt
+- Live Sync & Rate Limits: https://docs.cubicissues.dev/live-sync
 - Security & Privacy: https://docs.cubicissues.dev/security-and-privacy
 - Self-Hosting: https://docs.cubicissues.dev/self-hosting
