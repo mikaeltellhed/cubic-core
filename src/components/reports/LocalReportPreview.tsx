@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Copy, Database, Moon, RefreshCw, Sun } from 'lucide-react';
 import { extractReportStateSearch } from '../../utils/router';
 import { ReportRenderer, type ReportEngineStatus } from './ReportRenderer';
@@ -73,33 +73,49 @@ export const LocalReportPreview: React.FC = () => {
     []
   );
 
-  const loadPreview = useCallback(async () => {
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadPreview = useCallback(async (bumpNonce = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
     setFetchError(null);
     try {
-      const res = await fetch('/__cubic-preview-data', { cache: 'no-store' });
+      const res = await fetch('/__cubic-preview-data', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (!res.ok) {
         throw new Error(`Preview endpoint returned HTTP ${res.status}`);
       }
       const data = (await res.json()) as PreviewPayload;
+      if (seq !== loadSeqRef.current) return;
       setPayload(data);
+      if (bumpNonce) setReloadNonce((n) => n + 1);
     } catch (err) {
+      if (controller.signal.aborted || seq !== loadSeqRef.current) return;
       setFetchError(err instanceof Error ? err.message : 'Failed to load local preview data.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadPreview();
+    void loadPreview(false);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadPreview]);
 
   // Instant live reload when watched report or fixture files change on disk
   useEffect(() => {
     if (import.meta.hot) {
       const handler = () => {
-        void loadPreview();
-        setReloadNonce((n) => n + 1);
+        void loadPreview(true);
       };
       import.meta.hot.on('cubic-preview:update', handler);
       return () => {
@@ -117,9 +133,9 @@ export const LocalReportPreview: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col">
       {/* Compact Preview Toolbar */}
-      <header className="sticky top-0 z-30 h-12 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/95 backdrop-blur flex items-center justify-between gap-3">
+      <header className="sticky top-0 z-30 h-12 px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent-fg)] shrink-0">
             <Database className="w-3 h-3" />
@@ -154,7 +170,7 @@ export const LocalReportPreview: React.FC = () => {
             type="button"
             onClick={handleCopyLink}
             title="Copy shareable URL with current ?r.* state"
-            className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
           >
             {copied ? (
               <>
@@ -171,12 +187,9 @@ export const LocalReportPreview: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => {
-              void loadPreview();
-              setReloadNonce((n) => n + 1);
-            }}
+            onClick={() => void loadPreview(true)}
             title="Reload report & fixture files from disk"
-            className="h-7 w-7 rounded-md border border-[var(--border-default)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer"
+            className="h-7 w-7 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer"
             aria-label="Reload report"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -186,7 +199,7 @@ export const LocalReportPreview: React.FC = () => {
             type="button"
             onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             title={theme === 'dark' ? 'Switch to Light mode' : 'Switch to Dark mode'}
-            className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-primary)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-7 px-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer"
             aria-label={theme === 'dark' ? 'Switch to Light mode' : 'Switch to Dark mode'}
           >
             {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}

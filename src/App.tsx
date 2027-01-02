@@ -156,16 +156,17 @@ export function App() {
       const targetUrl = postAuthPath ?? window.location.pathname;
       window.history.replaceState({}, document.title, targetUrl);
       if (postAuthPath) {
-        const parsed = parseAppUrl(
-          new URL(postAuthPath, window.location.origin).pathname,
-          new URL(postAuthPath, window.location.origin).search
-        );
+        const postUrl = new URL(postAuthPath, window.location.origin);
+        const parsed = parseAppUrl(postUrl.pathname, postUrl.search);
         setNav(parsed.nav);
         setActiveTab(parsed.activeTab);
         setPrTab(parsed.prTab ?? 'open');
         setOpenIssueId(parsed.openIssueId);
         setOpenPrId(parsed.openPrId ?? null);
         setOpenReportId(parsed.openReportId ?? null);
+        setReportStateSearch(
+          parsed.openReportId ? extractReportStateSearch(postUrl.search) : ''
+        );
         setPendingProjectSlug(parsed.projectSlug);
         if (parsed.openIssueId || parsed.openPrId || parsed.openReportId) setDeepLinkLoading(true);
         if (parsed.orgParam) {
@@ -415,7 +416,7 @@ export function App() {
       if (parsed.openPrId) {
         void syncEngine.resolveDeepLinkPullRequest(parsed.openPrId);
       }
-      if (parsed.openReportId) {
+      if (parsed.openReportId && parsed.openReportId !== prevOpenReportIdRef.current) {
         void syncEngine.resolveDeepLinkDiscussion(parsed.openReportId);
       }
       if (parsed.projectSlug) {
@@ -427,14 +428,19 @@ export function App() {
   }, []);
 
   // Reset report state search when navigating away from or switching between reports
+  // (preserve `?r.*` when canonicalizing a temporary `repo#num` deep-link ID to the same discussion's canonical ID)
   useEffect(() => {
-    if (prevOpenReportIdRef.current !== openReportId) {
-      if (!isHandlingPopStateRef.current) {
+    const prev = prevOpenReportIdRef.current;
+    if (prev !== openReportId) {
+      const isCanonicalizingSameReport =
+        Boolean(prev && openReportId) &&
+        allDiscussions.some((d) => d.id === openReportId && `${d.repoFullName}#${d.number}` === prev);
+      if (!isHandlingPopStateRef.current && !isCanonicalizingSameReport) {
         setReportStateSearch('');
       }
       prevOpenReportIdRef.current = openReportId;
     }
-  }, [openReportId]);
+  }, [openReportId, allDiscussions]);
 
   const handleReportStateSearchChange = useCallback(
     (nextSearch: string, mode: 'replace' | 'push' = 'replace') => {

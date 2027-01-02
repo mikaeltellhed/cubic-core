@@ -15,8 +15,10 @@ import {
   type SourceLoadError,
 } from '../../services/reports/dataLoader';
 import {
+  evaluateAst,
   evaluateTemplateString,
   isOverlayOpenValue,
+  isTruthyValue,
   type ExprEvalContext,
   type QueryEvalSnapshot,
 } from '../../services/reports/expr';
@@ -111,6 +113,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   onReportStateSearchChangeRef.current = onReportStateSearchChange;
 
   const sessionRef = useRef<ReportSqlSession | null>(null);
+  const sessionEpochRef = useRef<number>(getWorkspaceEpoch());
   const lastReportKeyRef = useRef<string>('');
   const lastSyncedUrlSearchRef = useRef<string>(reportStateSearch);
   const overlayAnchorRectRef = useRef<Record<string, DOMRect | null>>({});
@@ -130,7 +133,11 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   const [pageState, setPageState] = useState<Record<string, StateValue>>(() =>
     hydrateStateFromSearchParams(compiled.state, reportStateSearch)
   );
-  const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>({});
+  const pageStateRef = useRef<Record<string, StateValue>>(pageState);
+  pageStateRef.current = pageState;
+  const [queryResults, setQueryResults] = useState<Record<string, SqlQueryResult>>(() =>
+    Object.create(null)
+  );
   const [loadingQueries, setLoadingQueries] = useState<Set<string>>(() => new Set());
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -141,7 +148,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   const [approvingPair, setApprovingPair] = useState<string | null>(null);
 
   const sqlByName = useMemo(() => {
-    const map: Record<string, string> = {};
+    const map: Record<string, string> = Object.create(null);
     for (const q of compiled.sqlQueries) map[q.name] = q.sql;
     return map;
   }, [compiled.sqlQueries]);
@@ -177,20 +184,24 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     const controller = new AbortController();
     const signal = controller.signal;
     const startEpoch = getWorkspaceEpoch();
+    sessionEpochRef.current = startEpoch;
     const reportKey = `${repoFullName ?? ''}::${markdown}`;
     const isDifferentReport = lastReportKeyRef.current !== reportKey;
     lastReportKeyRef.current = reportKey;
 
+    // Always clear stale results & loading flags on session reload so revoked access never leaks data
+    setQueryResults(Object.create(null));
+    setLoadingQueries(new Set());
     if (isDifferentReport || !compiled.isCubicReport) {
       setNeedsApproval([]);
       setMissingAccess([]);
       setSourceErrors([]);
       setSourceWarnings([]);
       setBlockedQueries(new Set());
-      setQueryResults({});
       setLoadedMeta([]);
     }
     setFatalError(null);
+    setActionError(null);
 
     if (!compiled.isCubicReport) {
       sessionRef.current?.dispose();
@@ -265,6 +276,15 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             if (usesPending) nextBlocked.add(q.name);
           }
           setBlockedQueries(nextBlocked);
+          if (nextBlocked.size > 0) {
+            setQueryResults((prev) => {
+              const cleaned: Record<string, SqlQueryResult> = Object.create(null);
+              for (const [k, v] of Object.entries(prev)) {
+                if (!nextBlocked.has(k)) cleaned[k] = v;
+              }
+              return cleaned;
+            });
+          }
           tables = loaded.tables;
           meta = loaded.loadedMeta;
         }
@@ -311,15 +331,39 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   }, [compiled, repoFullName, markdown, refreshNonce, localReloadTick, overrideTables]);
 
   // ==================== STAGE 2: REACTIVE PARAMETERIZED QUERY EXECUTION ====================
+  const isOverlayOpenForState = useCallback(
+    (
+      ov: (typeof compiled.overlays)[number],
+      stateObj: Record<string, StateValue>,
+      qSnaps: Record<string, QueryEvalSnapshot>
+    ): boolean => {
+      if (!isOverlayOpenValue(stateObj[ov.bind])) return false;
+      if (ov.when) {
+        return isTruthyValue(evaluateAst(ov.when.ast, { state: stateObj, queries: qSnaps }));
+      }
+      return true;
+    },
+    []
+  );
+
   const activeQueryPlan = useMemo(() => {
     const requests: SessionQueryRequest[] = [];
-    const bindErrors: Record<string, SqlQueryResult> = {};
+    const bindErrors: Record<string, SqlQueryResult> = Object.create(null);
+
+    const openOverlayBinds = new Set<string>();
+    for (const ov of compiled.overlays) {
+      if (isOverlayOpenValue(pageState[ov.bind])) {
+        if (!ov.when || isTruthyValue(evaluateAst(ov.when.ast, { state: pageState, queries: {} }))) {
+          openOverlayBinds.add(ov.bind);
+        }
+      }
+    }
 
     for (const q of compiled.sqlQueries) {
       if (blockedQueries.has(q.name)) continue;
       const dep = compiled.queryDeps[q.name];
       if (dep?.lazy) {
-        const anyOverlayOpen = dep.overlayBinds.some((b) => isOverlayOpenValue(pageState[b]));
+        const anyOverlayOpen = dep.overlayBinds.some((b) => openOverlayBinds.has(b));
         if (!anyOverlayOpen) continue;
       }
       const bound = buildSqlBindParams(q.params, compiled.state, pageState);
@@ -341,18 +385,25 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       });
     }
     return { requests, bindErrors };
-  }, [compiled.sqlQueries, compiled.queryDeps, compiled.state, blockedQueries, pageState]);
+  }, [compiled.sqlQueries, compiled.queryDeps, compiled.state, compiled.overlays, blockedQueries, pageState]);
 
   useEffect(() => {
     const session = sessionRef.current;
     if (!session || session.disposed || sessionReadyTick === 0) return;
+    const expectedEpoch = sessionEpochRef.current;
+    if (getWorkspaceEpoch() !== expectedEpoch) {
+      setQueryResults(Object.create(null));
+      setLoadingQueries(new Set());
+      return;
+    }
 
     const { requests, bindErrors } = activeQueryPlan;
     if (Object.keys(bindErrors).length > 0) {
-      setQueryResults((prev) => ({ ...prev, ...bindErrors }));
+      setQueryResults((prev) => Object.assign(Object.create(null), prev, bindErrors));
     }
 
     if (requests.length === 0) {
+      setLoadingQueries(new Set());
       onEngineStatusRef.current?.({
         isCubicReport: true,
         loading: false,
@@ -365,7 +416,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     }
 
     // Serve immediate cache hits synchronously; only dispatch uncached queries to the worker
-    const hits: Record<string, SqlQueryResult> = {};
+    const hits: Record<string, SqlQueryResult> = Object.create(null);
     const misses: SessionQueryRequest[] = [];
     for (const req of requests) {
       const cached = session.getCachedResult(req.name, req.paramKey);
@@ -376,7 +427,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     if (Object.keys(hits).length > 0) {
       setQueryResults((prev) => {
         let changed = false;
-        const next = { ...prev };
+        const next: Record<string, SqlQueryResult> = Object.assign(Object.create(null), prev);
         for (const [k, v] of Object.entries(hits)) {
           if (next[k] !== v) {
             next[k] = v;
@@ -388,6 +439,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     }
 
     if (misses.length === 0) {
+      setLoadingQueries(new Set());
       const hitMs = Object.values(hits).reduce((s, r) => s + r.durationMs, 0);
       onEngineStatusRef.current?.({
         isCubicReport: true,
@@ -404,9 +456,9 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
     setLoadingQueries(new Set(misses.map((m) => m.name)));
 
     void session.runQueries(misses).then((res) => {
-      if (cancelled || session.disposed) return;
+      if (cancelled || session.disposed || getWorkspaceEpoch() !== expectedEpoch) return;
       setLoadingQueries(new Set());
-      setQueryResults((prev) => ({ ...prev, ...res }));
+      setQueryResults((prev) => Object.assign(Object.create(null), prev, res));
       const totalMs = Object.values(res).reduce((sum, r) => sum + r.durationMs, 0);
       onEngineStatusRef.current?.({
         isCubicReport: true,
@@ -431,13 +483,15 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       anchorEl?: HTMLElement | null
     ) => {
       if (changedKeys.length === 0) return;
+      const prevState = pageStateRef.current;
 
-      // Capture anchor bounding rect for any overlay variable that just became non-empty
-      if (anchorEl) {
-        const rect = anchorEl.getBoundingClientRect();
-        if (rect.width > 0 || rect.height > 0) {
-          for (const k of changedKeys) {
-            if (overlayBindSet.has(k) && isOverlayOpenValue(nextState[k])) {
+      let openedOverlay = false;
+      for (const k of changedKeys) {
+        if (overlayBindSet.has(k) && !isOverlayOpenValue(prevState[k]) && isOverlayOpenValue(nextState[k])) {
+          openedOverlay = true;
+          if (anchorEl) {
+            const rect = anchorEl.getBoundingClientRect();
+            if (rect.width > 0 || rect.height > 0) {
               overlayAnchorRectRef.current[k] = rect;
             }
           }
@@ -445,21 +499,22 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       }
 
       setActionError(null);
+      pageStateRef.current = nextState;
       setPageState(nextState);
 
       const nextSearch = buildReportStateQueryString(compiled.state, nextState);
       if (nextSearch !== lastSyncedUrlSearchRef.current) {
         lastSyncedUrlSearchRef.current = nextSearch;
-        const touchedOverlay = changedKeys.some((k) => overlayBindSet.has(k));
-        onReportStateSearchChangeRef.current?.(nextSearch, touchedOverlay ? 'push' : 'replace');
+        onReportStateSearchChangeRef.current?.(nextSearch, openedOverlay ? 'push' : 'replace');
       }
     },
     [compiled.state, overlayBindSet]
   );
 
   const querySnapshots = useMemo<Record<string, QueryEvalSnapshot>>(() => {
-    const out: Record<string, QueryEvalSnapshot> = {};
+    const out: Record<string, QueryEvalSnapshot> = Object.create(null);
     for (const q of compiled.sqlQueries) {
+      if (blockedQueries.has(q.name)) continue;
       const res = queryResults[q.name];
       out[q.name] = {
         rows: res?.rows ?? [],
@@ -471,55 +526,74 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       };
     }
     return out;
-  }, [compiled.sqlQueries, queryResults, loadingQueries]);
+  }, [compiled.sqlQueries, queryResults, loadingQueries, blockedQueries]);
+
+  const querySnapshotsRef = useRef(querySnapshots);
+  querySnapshotsRef.current = querySnapshots;
+
+  const handleSetStateValues = useCallback(
+    (values: Record<string, StateValue>, anchorEl?: HTMLElement | null) => {
+      const current = pageStateRef.current;
+      const exprMap: Record<string, { source: string; ast: import('../../services/reports/expr').ExprAst }> = {};
+      const dateRangeUpdates: Record<string, StateValue> = {};
+
+      for (const [name, value] of Object.entries(values)) {
+        const spec = compiled.state[name];
+        if (!spec) continue;
+        if (spec.type === 'date_range') {
+          dateRangeUpdates[name] = value;
+          continue;
+        }
+        exprMap[name] = {
+          source: JSON.stringify(value),
+          ast: Array.isArray(value)
+            ? { kind: 'array', elements: value.map((v) => ({ kind: 'literal', value: v })) }
+            : { kind: 'literal', value: value as string | number | boolean | null },
+        };
+      }
+
+      let nextState = current;
+      const changedKeys: string[] = [];
+
+      if (Object.keys(exprMap).length > 0) {
+        const res = applyStateActions(
+          compiled.state,
+          current,
+          [{ kind: 'set', values: exprMap }],
+          { queries: querySnapshotsRef.current }
+        );
+        if (res.error) {
+          setActionError(res.error);
+          return;
+        }
+        nextState = res.state;
+        changedKeys.push(...res.changedKeys);
+      }
+
+      if (Object.keys(dateRangeUpdates).length > 0) {
+        nextState = { ...nextState, ...dateRangeUpdates };
+        for (const k of Object.keys(dateRangeUpdates)) {
+          if (!changedKeys.includes(k)) changedKeys.push(k);
+        }
+      }
+
+      commitNextState(nextState, changedKeys, anchorEl);
+    },
+    [compiled.state, commitNextState]
+  );
 
   const handleSetStateValue = useCallback(
     (name: string, value: StateValue, anchorEl?: HTMLElement | null) => {
-      const spec = compiled.state[name];
-      if (!spec) return;
-      const res = applyStateActions(
-        compiled.state,
-        pageState,
-        [
-          {
-            kind: 'set',
-            values: {
-              [name]: {
-                source: JSON.stringify(value),
-                ast:
-                  Array.isArray(value)
-                    ? {
-                        kind: 'array',
-                        elements: value.map((v) => ({ kind: 'literal', value: v })),
-                      }
-                    : value && typeof value === 'object'
-                      ? { kind: 'literal', value: null }
-                      : { kind: 'literal', value: value as string | number | boolean | null },
-              },
-            },
-          },
-        ],
-        { queries: querySnapshots }
-      );
-      if (spec.type === 'date_range') {
-        const next = { ...pageState, [name]: value };
-        commitNextState(next, [name], anchorEl);
-        return;
-      }
-      if (res.error) {
-        setActionError(res.error);
-        return;
-      }
-      commitNextState(res.state, res.changedKeys, anchorEl);
+      handleSetStateValues({ [name]: value }, anchorEl);
     },
-    [compiled.state, pageState, querySnapshots, commitNextState]
+    [handleSetStateValues]
   );
 
   const handleToggleListValue = useCallback(
     (name: string, item: string | number, anchorEl?: HTMLElement | null) => {
       const res = applyStateActions(
         compiled.state,
-        pageState,
+        pageStateRef.current,
         [
           {
             kind: 'toggle',
@@ -528,7 +602,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             },
           },
         ],
-        { queries: querySnapshots }
+        { queries: querySnapshotsRef.current }
       );
       if (res.error) {
         setActionError(res.error);
@@ -536,7 +610,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       }
       commitNextState(res.state, res.changedKeys, anchorEl);
     },
-    [compiled.state, pageState, querySnapshots, commitNextState]
+    [compiled.state, commitNextState]
   );
 
   const handleRunActions = useCallback(
@@ -545,8 +619,8 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       rowsScope: Record<string, Record<string, unknown>> | undefined,
       anchorEl?: HTMLElement | null
     ) => {
-      const res = applyStateActions(compiled.state, pageState, actions, {
-        queries: querySnapshots,
+      const res = applyStateActions(compiled.state, pageStateRef.current, actions, {
+        queries: querySnapshotsRef.current,
         rows: rowsScope,
       });
       if (res.error) {
@@ -555,7 +629,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       }
       commitNextState(res.state, res.changedKeys, anchorEl);
     },
-    [compiled.state, pageState, querySnapshots, commitNextState]
+    [compiled.state, commitNextState]
   );
 
   const runtime: ReportNodeRuntime = useMemo(
@@ -567,8 +641,10 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       sqlByName,
       blockedQueries,
       repoFullName,
+      defaultBranch,
       onClickIssueRef,
       onSetStateValue: handleSetStateValue,
+      onSetStateValues: handleSetStateValues,
       onToggleListValue: handleToggleListValue,
       onRunActions: handleRunActions,
     }),
@@ -580,8 +656,10 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
       sqlByName,
       blockedQueries,
       repoFullName,
+      defaultBranch,
       onClickIssueRef,
       handleSetStateValue,
+      handleSetStateValues,
       handleToggleListValue,
       handleRunActions,
     ]
@@ -902,7 +980,7 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
 
       {/* Unified Overlays (`modal` | `drawer` | `popover`) */}
       {compiled.overlays.map((ov) => {
-        const isOpen = isOverlayOpenValue(pageState[ov.bind]);
+        const isOpen = isOverlayOpenForState(ov, pageState, querySnapshots);
         const title = ov.title ? evaluateTemplateString(ov.title, rootEvalCtx) : undefined;
         const subtitle = ov.subtitle ? evaluateTemplateString(ov.subtitle, rootEvalCtx) : undefined;
         return (
@@ -916,9 +994,22 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
             anchorRect={overlayAnchorRectRef.current[ov.bind] ?? null}
             onDismiss={() => {
               const spec = compiled.state[ov.bind];
-              if (spec) {
-                handleSetStateValue(ov.bind, spec.default);
+              if (!spec) return;
+              let closedVal: StateValue = spec.default;
+              if (isOverlayOpenValue(closedVal)) {
+                if (spec.type === 'string?' || spec.type === 'number?' || spec.type === 'boolean?') {
+                  closedVal = null;
+                } else if (spec.type === 'boolean') {
+                  closedVal = false;
+                } else if (spec.type === 'string') {
+                  closedVal = '';
+                } else if (spec.type === 'string[]' || spec.type === 'number[]') {
+                  closedVal = [];
+                } else if (spec.type === 'date_range') {
+                  closedVal = { start: null, end: null };
+                }
               }
+              handleSetStateValue(ov.bind, closedVal);
             }}
           >
             {isOpen &&
@@ -939,9 +1030,6 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
           </ReportOverlay>
         );
       })}
-
-      {/* Keep defaultBranch referenced cleanly */}
-      {defaultBranch ? null : null}
     </div>
   );
 };

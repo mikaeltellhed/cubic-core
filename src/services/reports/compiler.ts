@@ -58,6 +58,14 @@ import {
 import { analyzeSqlQuery, validateReadOnlySingleStatement } from './sqlParams';
 
 const VALID_IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const RESERVED_PROTO_NAMES = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
 const VALID_VALUE_FORMAT_SET = new Set<string>(VALID_VALUE_FORMATS);
 const VALID_STATE_TYPE_SET = new Set<string>(VALID_STATE_TYPES);
 const VALID_NODE_KIND_SET = new Set<string>(NODE_KINDS);
@@ -210,7 +218,7 @@ function parseStrictYaml(raw: string, baseLine: number): YamlParseResult {
       });
       return;
     }
-    if (isAlias(node)) {
+    if (isAlias(node) || Boolean((node as { anchor?: unknown })?.anchor)) {
       tagErrors.push({
         code: 'YAML_ALIAS_DISALLOWED',
         line: baseLine,
@@ -555,6 +563,16 @@ function compileTemplateField(
   line?: number
 ): ParsedTemplate | undefined {
   if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' && typeof raw !== 'number' && typeof raw !== 'boolean') {
+    addDiag(ctx, {
+      severity: 'error',
+      code: 'INVALID_TEMPLATE',
+      line,
+      path,
+      message: `Expected scalar string/number/boolean at ${path}, got object/array.`,
+    });
+    return undefined;
+  }
   const str = typeof raw === 'string' ? raw : String(raw);
   const res = parseTemplate(str);
   if (res.error || !res.template) {
@@ -656,6 +674,7 @@ function compileActions(
   if (raw === undefined) return undefined;
   const list = Array.isArray(raw) ? raw : [raw];
   const actions: StateAction[] = [];
+  const startErrorCount = ctx.diagnostics.filter((d) => d.severity === 'error').length;
 
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
@@ -841,6 +860,9 @@ function compileActions(
     }
   }
 
+  const endErrorCount = ctx.diagnostics.filter((d) => d.severity === 'error').length;
+  // Never leave a partially-invalid action executable at runtime
+  if (endErrorCount > startErrorCount) return undefined;
   return actions.length > 0 ? actions : undefined;
 }
 
@@ -2204,7 +2226,18 @@ function compileNode(
           }
           if (typeof io.sparklineQuery === 'string' && io.sparklineQuery.trim()) {
             const sq = io.sparklineQuery.trim();
-            if (ctx.sqlNames.has(sq)) {
+            if (!ctx.sqlNames.has(sq)) {
+              const available = Array.from(ctx.sqlNames);
+              addDiag(ctx, {
+                severity: 'error',
+                code: 'UNKNOWN_QUERY',
+                line,
+                path: `${nodePath}.items[${i}].sparklineQuery`,
+                message: `KPI item sparklineQuery references unknown query "${sq}".`,
+                suggestion: findClosestMatch(sq, available),
+                available,
+              });
+            } else {
               const u = ensureQueryUsage(ctx, sq);
               if (activeOverlayBind) u.overlayBinds.add(activeOverlayBind);
               else u.usedInTopLevel = true;
@@ -2289,8 +2322,8 @@ function scanFences(body: string, bodyStartLine: number): RawFenceBlock[] {
         V2_FENCE_KINDS.has(lang);
 
       if (isKnownFence && (lang !== 'sql' || (rest && VALID_IDENT.test(rest.split(/\s+/)[0])))) {
-        flushProse();
         const blockStartLine = bodyStartLine + i + 1;
+        const fenceStartIdx = i;
         i += 1;
         const inner: string[] = [];
         const closeRe = new RegExp(`^${fence[0]}{${fence.length},}\\s*$`);
@@ -2298,14 +2331,35 @@ function scanFences(body: string, bodyStartLine: number): RawFenceBlock[] {
           inner.push(lines[i]);
           i += 1;
         }
-        if (i < lines.length) i += 1;
-        out.push({
-          kind: lang as RawFenceBlock['kind'],
-          name: lang === 'sql' ? rest.split(/\s+/)[0] : undefined,
-          content: inner.join('\n'),
-          line: blockStartLine,
-        });
-        proseStartLine = bodyStartLine + i;
+        // Only treat properly closed fences as executable report blocks; unterminated fences stay prose
+        if (i < lines.length) {
+          flushProse();
+          i += 1;
+          out.push({
+            kind: lang as RawFenceBlock['kind'],
+            name: lang === 'sql' ? rest.split(/\s+/)[0] : undefined,
+            content: inner.join('\n'),
+            line: blockStartLine,
+          });
+          proseStartLine = bodyStartLine + i;
+          continue;
+        }
+        // Unterminated fence: rewind and append verbatim as prose
+        i = fenceStartIdx;
+      } else {
+        // Opaque non-report Markdown fence (e.g. ```markdown example): consume verbatim as prose so nested ```sql blocks never execute
+        if (proseLines.length === 0) proseStartLine = bodyStartLine + i;
+        proseLines.push(line);
+        i += 1;
+        const closeRe = new RegExp(`^${fence[0]}{${fence.length},}\\s*$`);
+        while (i < lines.length) {
+          proseLines.push(lines[i]);
+          if (closeRe.test(lines[i])) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
         continue;
       }
     }
@@ -2325,7 +2379,6 @@ function scanFences(body: string, bodyStartLine: number): RawFenceBlock[] {
  */
 export function compileReport(rawMarkdown: string, defaultRepo?: string): CompiledReport {
   const sourceText = rawMarkdown ?? '';
-  const legacyParsed = parseReportMarkdown(sourceText, defaultRepo);
   const diagnostics: CompilerDiagnostic[] = [];
 
   if (sourceText.length > MAX_REPORT_BYTES) {
@@ -2335,7 +2388,32 @@ export function compileReport(rawMarkdown: string, defaultRepo?: string): Compil
       path: 'document',
       message: `Report exceeds maximum size of ${Math.round(MAX_REPORT_BYTES / 1024)} KB.`,
     });
+    return {
+      reportVersion: 2,
+      isCubicReport: true,
+      isInteractive: false,
+      layout: 'report',
+      headings: [],
+      sources: [],
+      state: {},
+      sqlQueries: [],
+      nodes: [],
+      overlays: [],
+      queryDeps: {},
+      diagnostics,
+      legacyParsed: {
+        isCubicReport: true,
+        layout: 'report',
+        headings: [],
+        sources: [],
+        sqlQueries: [],
+        blocks: [],
+        warnings: [],
+      },
+    };
   }
+
+  const legacyParsed = parseReportMarkdown(sourceText, defaultRepo);
 
   let body = sourceText;
   let bodyStartLine = 1;
@@ -2637,6 +2715,16 @@ export function compileReport(rawMarkdown: string, defaultRepo?: string): Compil
   for (const f of rawFences) {
     if (f.kind !== 'sql' || !f.name) continue;
     const sqlText = f.content.trim();
+    if (RESERVED_PROTO_NAMES.has(f.name)) {
+      diagnostics.push({
+        severity: 'error',
+        code: 'RESERVED_IDENTIFIER',
+        line: f.line,
+        path: `sql.${f.name}`,
+        message: `SQL query name "${f.name}" is reserved and cannot be used.`,
+      });
+      continue;
+    }
     if (sqlNames.has(f.name)) {
       diagnostics.push({
         severity: isV2 ? 'error' : 'warning',
@@ -2697,7 +2785,58 @@ export function compileReport(rawMarkdown: string, defaultRepo?: string): Compil
   const headings: ReportHeading[] = [];
   const emptyAliases = new Set<string>();
 
-  for (const f of rawFences) {
+  // 100% v0.3.0 backwards compatibility: for pure v1 reports (no reportVersion: 2, no state:, no v2 fences),
+  // translate `legacyParsed.blocks` directly in exact document order so legacy `span`, `width: 50%`,
+  // single-object `kpi`, and numeric referenceLines preserve identical behavior!
+  if (!isV2) {
+    for (const b of legacyParsed.blocks) {
+      if (b.kind === 'markdown') {
+        nodes.push({
+          id: `prose-${++ctx.idCounter}`,
+          kind: 'prose',
+          markdown: b.content,
+          interpolate: false,
+        });
+      } else if (b.kind === 'kpi') {
+        for (const it of b.items) {
+          if (ctx.sqlNames.has(it.query)) ensureQueryUsage(ctx, it.query).usedInTopLevel = true;
+          if (it.sparklineQuery && ctx.sqlNames.has(it.sparklineQuery)) {
+            ensureQueryUsage(ctx, it.sparklineQuery).usedInTopLevel = true;
+          }
+        }
+        nodes.push({
+          id: `kpi-${++ctx.idCounter}`,
+          kind: 'kpi',
+          items: b.items,
+          variant: b.variant,
+          parseError: b.parseError,
+        });
+      } else if (b.kind === 'chart') {
+        if (b.config?.query && ctx.sqlNames.has(b.config.query)) {
+          ensureQueryUsage(ctx, b.config.query).usedInTopLevel = true;
+        }
+        nodes.push({
+          id: `chart-${++ctx.idCounter}`,
+          kind: 'chart',
+          config: b.config,
+          width: b.config?.width,
+          parseError: b.parseError,
+        });
+      } else if (b.kind === 'table') {
+        if (b.config?.query && ctx.sqlNames.has(b.config.query)) {
+          ensureQueryUsage(ctx, b.config.query).usedInTopLevel = true;
+        }
+        nodes.push({
+          id: `table-${++ctx.idCounter}`,
+          kind: 'table',
+          config: b.config,
+          width: b.config?.width,
+          parseError: b.parseError,
+        });
+      }
+    }
+    headings.push(...legacyParsed.headings);
+  } else for (const f of rawFences) {
     if (f.kind === 'sql') continue;
 
     if (f.kind === 'prose') {

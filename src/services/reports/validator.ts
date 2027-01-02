@@ -171,9 +171,18 @@ function renderNodeToSnapshot(
     case 'prose': {
       let text = node.markdown.trim();
       if (node.interpolate && text.includes('{{')) {
-        const parsed = parseTemplate(text);
+        // Match browser behavior: do not interpolate inside inline code spans
+        const codeSpans: string[] = [];
+        const masked = text.replace(/`[^`]*`/g, (m) => {
+          codeSpans.push(m);
+          return `\uE002CODE_${codeSpans.length - 1}\uE003`;
+        });
+        const parsed = parseTemplate(masked);
         if (parsed.template) {
-          text = evaluateTemplateString(parsed.template, ctx);
+          text = evaluateTemplateString(parsed.template, ctx).replace(
+            /\uE002CODE_(\d+)\uE003/g,
+            (_, idx) => codeSpans[Number(idx)] ?? ''
+          );
         }
       }
       return { kind: 'prose', id: node.id, visible: true, summary: text.slice(0, 120) };
@@ -278,7 +287,8 @@ function renderNodeToSnapshot(
     }
     case 'progress': {
       const raw = evaluateTemplate(node.value, ctx);
-      const num = typeof raw === 'number' ? raw : Number(raw);
+      const isBlank = raw === null || raw === undefined || raw === '';
+      const num = isBlank ? NaN : typeof raw === 'number' ? raw : Number(raw);
       const max = node.max ?? 1;
       const formatted = Number.isFinite(num)
         ? formatReportValue(num, node.format ?? 'percent')
@@ -287,7 +297,7 @@ function renderNodeToSnapshot(
         kind: 'progress',
         id: node.id,
         visible: true,
-        summary: `${formatted} (${Number.isFinite(num) ? Math.round((num / max) * 100) : 0}%)`,
+        summary: Number.isFinite(num) ? `${formatted} (${Math.round((num / max) * 100)}%)` : '—',
       };
     }
     case 'sparkline': {
@@ -517,7 +527,8 @@ function findClickTarget(
         }
 
         const candidateIdxs: number[] = [];
-        if (wantRowKey !== undefined && n.rowKey) {
+        if (wantRowKey !== undefined) {
+          if (!n.rowKey) continue;
           const idx = rows.findIndex((r) => String(r[n.rowKey!] ?? '') === wantRowKey);
           if (idx >= 0) candidateIdxs.push(idx);
         } else if (wantRowIdx !== undefined) {
@@ -560,11 +571,18 @@ function findClickTarget(
     return null;
   };
 
-  // Search open overlays first (top-layer), then main document nodes
-  for (const ov of compiled.overlays) {
-    if (!isOverlayOpenValue(activeState[ov.bind])) continue;
-    const hit = searchNodes(ov.children, rootCtx, false);
-    if (hit) return hit;
+  // If any overlay is open (respecting `when:` guard), restrict clicks to open overlays (top-layer inert background)
+  const openOverlays = compiled.overlays.filter(
+    (ov) =>
+      isOverlayOpenValue(activeState[ov.bind]) &&
+      (!ov.when || isTruthyValue(evaluateAst(ov.when.ast, rootCtx)))
+  );
+  if (openOverlays.length > 0) {
+    for (const ov of openOverlays) {
+      const hit = searchNodes(ov.children, rootCtx, false);
+      if (hit) return hit;
+    }
+    return null;
   }
   return searchNodes(compiled.nodes, rootCtx, false);
 }
@@ -770,7 +788,20 @@ export async function validateReportDocument(
       for (const k of applied.changedKeys) {
         stateDiff[k] = { before: before[k], after: activeState[k] };
       }
-      lazySkipped = await executeQueriesForState(activeState, false);
+      lazySkipped = await executeQueriesForState(activeState, true);
+      // Record any SQL execution errors surfaced during intermediate click states too!
+      for (const q of compiled.sqlQueries) {
+        const qRes = results[q.name];
+        if (qRes?.error && !compilerSqlErrorQueries.has(q.name)) {
+          errors.push({
+            severity: 'error',
+            block: `sql:${q.name} (after click "${target}")`,
+            code: 'SQL_EXEC_ERROR',
+            line: q.line,
+            message: qRes.error,
+          });
+        }
+      }
       clickTrace.push({
         target,
         matchedId: hit.id,
@@ -785,6 +816,13 @@ export async function validateReportDocument(
       const dep = compiled.queryDeps[q.name];
       const res = results[q.name];
       if (!res) {
+        errors.push({
+          severity: 'error',
+          block: `sql:${q.name}`,
+          code: 'SQL_MISSING_RESULT',
+          line: q.line,
+          message: `Query "${q.name}" did not produce a result.`,
+        });
         querySummaries.push({ name: q.name, rowCount: 0, columns: [], durationMs: 0, error: 'Query did not run.' });
         continue;
       }
@@ -1153,7 +1191,9 @@ export async function validateReportDocument(
       shareUrlQuery: buildReportStateQueryString(compiled.state, activeState),
       nodes: compiled.nodes.map((n) => renderNodeToSnapshot(n, evalCtx, results)),
       overlays: compiled.overlays.map((ov) => {
-        const open = isOverlayOpenValue(activeState[ov.bind]);
+        const open =
+          isOverlayOpenValue(activeState[ov.bind]) &&
+          (!ov.when || isTruthyValue(evaluateAst(ov.when.ast, evalCtx)));
         return {
           id: ov.id,
           presentation: ov.presentation,

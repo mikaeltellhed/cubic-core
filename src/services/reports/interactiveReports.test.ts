@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compileReport } from './compiler';
+import type { StateVarSpec } from './schema';
 import {
   evaluateAst,
   evaluateTemplate,
@@ -607,5 +608,97 @@ children:
     expect(ok.render?.overlays[0]?.open).toBe(true);
     expect(ok.sampleRows?.items?.totalRows).toBe(2);
     expect(ok.sampleRows?.items?.rows[0]?.case_id).toBe('007');
+  });
+
+  it('preserves v0.3.0 backwards compat, URL cleared defaults, overlay guards, and compiler hardening', async () => {
+    // 1. v0.3.0 single-object KPI + SQL inside outer markdown example fence ignored
+    const v1Md = `---
+title: Legacy v1 Report
+---
+
+\`\`\`\`markdown
+\`\`\`sql ignored_example
+SELECT 1 AS nope
+\`\`\`
+\`\`\`\`
+
+\`\`\`sql summary
+SELECT 42 AS total
+\`\`\`
+
+\`\`\`kpi
+query: summary
+value: total
+label: Total
+format: integer
+\`\`\`
+`;
+    const v1 = await validateReportDocument(v1Md, {}, { render: true });
+    expect(v1.ok).toBe(true);
+    expect(v1.reportVersion).toBe(1);
+    expect(v1.queries.map((q) => q.name)).toEqual(['summary']);
+    const kpiSnap = v1.render?.nodes.find((n) => n.kind === 'kpi');
+    expect(kpiSnap?.summary).toContain('Total: 42');
+
+    // 2. URL serialization preserves explicit cleared values when defaults are non-empty
+    const nonEmptyDefs: Record<string, StateVarSpec> = {
+      only_open: { name: 'only_open', type: 'boolean?', default: true, url: 'open' },
+      tags: { name: 'tags', type: 'string[]', default: ['a', 'b'], url: 'tag' },
+      win: { name: 'win', type: 'date_range', default: { start: '2026-01-01', end: '2026-01-31' }, url: 'win' },
+    };
+    const clearedQs = buildReportStateQueryString(nonEmptyDefs, {
+      only_open: null,
+      tags: [],
+      win: { start: null, end: null },
+    });
+    expect(clearedQs).toBe('?r.open=__null__&r.tag=__empty__&r.win=..');
+    const rehydrated = hydrateStateFromSearchParams(nonEmptyDefs, clearedQs);
+    expect(rehydrated.only_open).toBeNull();
+    expect(rehydrated.tags).toEqual([]);
+    expect(rehydrated.win).toEqual({ start: null, end: null });
+
+    // 3. Hardening: reserved query names, unsupported :param, partially-invalid actions disabled, overlay when: false
+    const hardMd = `---
+reportVersion: 2
+state:
+  x: { type: "string?", default: "open" }
+---
+
+\`\`\`sql constructor
+SELECT 1 AS a
+\`\`\`
+
+\`\`\`sql q
+SELECT :bad AS a
+\`\`\`
+
+\`\`\`controls
+- button:
+    id: partial_btn
+    label: Partial
+    onClick:
+      - set: { x: "'ok'" }
+      - set: { undeclared_var: "'boom'" }
+\`\`\`
+
+\`\`\`overlay
+bind: x
+when: "false"
+presentation: modal
+children:
+  - text: hidden modal
+\`\`\`
+`;
+    const hard = await validateReportDocument(hardMd, {}, { render: true });
+    expect(hard.ok).toBe(false);
+    expect(hard.errors.some((e) => e.code === 'RESERVED_IDENTIFIER')).toBe(true);
+    expect(hard.errors.some((e) => e.code === 'UNSUPPORTED_SQL_PARAM')).toBe(true);
+    // Overlay with when: "false" stays closed even though state.x is "open"
+    expect(hard.render?.overlays[0]?.open).toBe(false);
+    // Partially-invalid action must be disabled (not compiled with half-valid set)
+    const compiledHard = compileReport(hardMd);
+    const controlsRow = compiledHard.nodes.find((n) => n.kind === 'row');
+    const btn = controlsRow?.kind === 'row' ? controlsRow.children[0] : null;
+    expect(btn?.kind === 'button' ? btn.onClick : 'bad').toBeUndefined();
   });
 });

@@ -761,11 +761,24 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
     return (
       <tr
         key={stableKey}
+        tabIndex={onRowClick ? 0 : undefined}
+        onKeyDown={
+          onRowClick
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onRowClick(row, e.currentTarget);
+                }
+              }
+            : undefined
+        }
         onClick={
           onRowClick
             ? (e) => {
                 // Don't hijack clicks on links or issue ref buttons inside the row
                 if ((e.target as HTMLElement | null)?.closest('a, button')) return;
+                e.stopPropagation();
                 onRowClick(row, e.currentTarget);
               }
             : undefined

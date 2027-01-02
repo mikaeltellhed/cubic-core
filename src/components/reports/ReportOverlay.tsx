@@ -125,29 +125,40 @@ export const ReportOverlay: React.FC<ReportOverlayProps> = ({
     };
   }, [effectivePresentation]);
 
-  // Popover positioning & outside/Escape dismissal
+  // Popover positioning & viewport-safe repositioning on mount / resize / scroll
   useLayoutEffect(() => {
     if (!open || effectivePresentation !== 'popover' || !anchorRect) {
       setPopoverStyle(null);
       return;
     }
-    const width = Math.min(POPOVER_WIDTH[size], window.innerWidth - 24);
-    const estH = popoverRef.current?.offsetHeight || 360;
-    const pad = 12;
+    const recompute = () => {
+      const width = Math.min(POPOVER_WIDTH[size], window.innerWidth - 24);
+      const measuredH = popoverRef.current?.getBoundingClientRect().height ?? 0;
+      const estH = measuredH > 0 ? measuredH : 360;
+      const pad = 12;
 
-    let left = anchorRect.left;
-    if (left + width > window.innerWidth - pad) {
-      left = Math.max(pad, anchorRect.right - width);
-    }
-    left = Math.max(pad, Math.min(left, window.innerWidth - width - pad));
+      let left = anchorRect.left;
+      if (left + width > window.innerWidth - pad) {
+        left = Math.max(pad, anchorRect.right - width);
+      }
+      left = Math.max(pad, Math.min(left, window.innerWidth - width - pad));
 
-    const openUp =
-      window.innerHeight - anchorRect.bottom < estH + 12 && anchorRect.top > estH;
-    const top = openUp
-      ? Math.max(pad, anchorRect.top - estH - 8)
-      : Math.min(window.innerHeight - estH - pad, anchorRect.bottom + 8);
+      const openUp =
+        window.innerHeight - anchorRect.bottom < estH + 12 && anchorRect.top > estH;
+      const top = openUp
+        ? Math.max(pad, anchorRect.top - estH - 8)
+        : Math.max(pad, Math.min(window.innerHeight - estH - pad, anchorRect.bottom + 8));
 
-    setPopoverStyle({ position: 'fixed', left, top, width, maxHeight: 'min(76vh, 620px)' });
+      setPopoverStyle({ position: 'fixed', left, top, width, maxHeight: 'min(76vh, 620px)' });
+    };
+
+    recompute();
+    const raf = window.requestAnimationFrame(recompute);
+    window.addEventListener('resize', recompute);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', recompute);
+    };
   }, [open, effectivePresentation, anchorRect, size]);
 
   useEffect(() => {
@@ -223,8 +234,8 @@ export const ReportOverlay: React.FC<ReportOverlayProps> = ({
       <dialog
         ref={dialogRef}
         aria-label={title ?? 'Details'}
-        data-cubic-overlay="true"
-        className={`fixed inset-0 m-0 ml-auto h-screen max-h-screen !max-w-none ${DRAWER_WIDTH[size]} bg-transparent p-0 overflow-visible backdrop:bg-black/35 backdrop:backdrop-blur-[1px]`}
+        data-cubic-overlay={open ? 'true' : undefined}
+        className={`fixed inset-0 m-0 ml-auto h-screen max-h-screen !max-w-none ${DRAWER_WIDTH[size]} bg-transparent p-0 overflow-visible backdrop:bg-[var(--dialog-backdrop)]`}
       >
         {open && (
           <div className="w-full h-full bg-[var(--bg-canvas)] text-[var(--text-primary)] border-l border-[var(--border-default)] shadow-[var(--shadow-modal)] flex flex-col overflow-hidden">
@@ -241,7 +252,7 @@ export const ReportOverlay: React.FC<ReportOverlayProps> = ({
     <dialog
       ref={dialogRef}
       aria-label={title ?? 'Details'}
-      data-cubic-overlay="true"
+      data-cubic-overlay={open ? 'true' : undefined}
       className={`cubic-dialog !max-w-none ${MODAL_WIDTH[size]}`}
     >
       {open && (

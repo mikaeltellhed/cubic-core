@@ -152,6 +152,9 @@ export function applyStateActions(
  * Extract only the non-default `url`-enabled page state entries as namespaced `?r.<alias>=...` pairs.
  * Repeated params are used for arrays (`r.compare=a&r.compare=b`) so commas inside values never break.
  */
+const URL_NULL_SENTINEL = '__null__';
+const URL_EMPTY_LIST_SENTINEL = '__empty__';
+
 export function serializeStateToUrlPairs(
   stateDefs: Record<string, StateVarSpec>,
   state: Record<string, StateValue>
@@ -167,18 +170,24 @@ export function serializeStateToUrlPairs(
 
     if (spec.type === 'string[]' || spec.type === 'number[]') {
       const arr = Array.isArray(val) ? val : [];
-      for (const item of arr.slice(0, MAX_URL_LIST_ITEMS)) {
-        const s = String(item);
-        if (s.length <= MAX_URL_SCALAR_LEN) pairs.push([paramKey, s]);
+      if (arr.length === 0) {
+        // Default was non-empty and user explicitly cleared the list
+        pairs.push([paramKey, URL_EMPTY_LIST_SENTINEL]);
+      } else {
+        for (const item of arr.slice(0, MAX_URL_LIST_ITEMS)) {
+          const s = String(item);
+          if (s.length <= MAX_URL_SCALAR_LEN) pairs.push([paramKey, s]);
+        }
       }
     } else if (spec.type === 'date_range') {
       const dr = val as DateRangeValue | null;
       const start = dr?.start ?? '';
       const end = dr?.end ?? '';
-      if (start || end) {
-        pairs.push([paramKey, `${start}..${end}`]);
-      }
-    } else if (val !== null && val !== undefined) {
+      pairs.push([paramKey, `${start}..${end}`]);
+    } else if (val === null || val === undefined) {
+      // Nullable scalar explicitly cleared while default is non-null
+      pairs.push([paramKey, URL_NULL_SENTINEL]);
+    } else {
       const s = String(val);
       if (s.length <= MAX_URL_SCALAR_LEN) pairs.push([paramKey, s]);
     }
@@ -216,6 +225,11 @@ export function hydrateStateFromSearchParams(
     if (allVals.length === 0) continue;
 
     if (spec.type === 'string[]') {
+      if (allVals.length === 1 && allVals[0] === URL_EMPTY_LIST_SENTINEL) {
+        const check = validateValueForStateSpec(spec, []);
+        if (check.valid && check.value !== undefined) base[name] = check.value;
+        continue;
+      }
       const cleaned = allVals
         .filter((s) => s.length <= MAX_URL_SCALAR_LEN)
         .slice(0, spec.maxItems ?? MAX_URL_LIST_ITEMS);
@@ -225,6 +239,11 @@ export function hydrateStateFromSearchParams(
     }
 
     if (spec.type === 'number[]') {
+      if (allVals.length === 1 && allVals[0] === URL_EMPTY_LIST_SENTINEL) {
+        const check = validateValueForStateSpec(spec, []);
+        if (check.valid && check.value !== undefined) base[name] = check.value;
+        continue;
+      }
       const nums = allVals
         .map((s) => Number(s))
         .filter((n) => Number.isFinite(n))
@@ -236,6 +255,12 @@ export function hydrateStateFromSearchParams(
 
     const raw = allVals[0];
     if (raw.length > MAX_URL_SCALAR_LEN) continue;
+
+    if (raw === URL_NULL_SENTINEL && (spec.type === 'string?' || spec.type === 'number?' || spec.type === 'boolean?')) {
+      const check = validateValueForStateSpec(spec, null);
+      if (check.valid && check.value !== undefined) base[name] = check.value;
+      continue;
+    }
 
     if (spec.type === 'string' || spec.type === 'string?') {
       // Preserve string verbatim (e.g. "007")

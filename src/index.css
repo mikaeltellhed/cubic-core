@@ -58,9 +58,13 @@
   --warning-soft: rgba(245, 158, 11, 0.15);
   --code-bg: #0b0c0e;
 
-  /* Shadows (single clean border via --border-popover, no double ring) */
+  /* Shadows & Overlays (single clean border via --border-popover, no double ring) */
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.68), 0 4px 16px rgba(0, 0, 0, 0.35);
+  --dialog-backdrop: rgba(0, 0, 0, 0.38);
+  --tooltip-bg: #f4f4f5;
+  --tooltip-fg: #09090b;
+  --tooltip-border: rgba(255, 255, 255, 0.16);
 
   /* Scrollbars */
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
@@ -118,6 +122,10 @@
   --code-bg: #f6f7f9;
   --shadow-popover: 0 8px 28px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
   --shadow-modal: 0 20px 56px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.06);
+  --dialog-backdrop: rgba(15, 23, 42, 0.22);
+  --tooltip-bg: #18181b;
+  --tooltip-fg: #fafafa;
+  --tooltip-border: rgba(0, 0, 0, 0.12);
 
   --scrollbar-thumb: rgba(15, 23, 42, 0.16);
   --scrollbar-track: transparent;
@@ -182,8 +190,7 @@ dialog.cubic-dialog:modal {
 }
 
 dialog.cubic-dialog::backdrop {
-  background: rgba(0, 0, 0, 0.56);
-  backdrop-filter: blur(2px);
+  background: var(--dialog-backdrop);
   overflow: hidden;
   overscroll-behavior: contain;
 }

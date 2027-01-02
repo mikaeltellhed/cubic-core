@@ -3,6 +3,7 @@ import type { StateVarSpec } from './schema';
 export type SqlTokenKind =
   | 'word'
   | 'param'
+  | 'unsupported_param'
   | 'number'
   | 'string'
   | 'ident'
@@ -206,6 +207,26 @@ export function tokenizeSql(sql: string): SqlToken[] {
       continue;
     }
 
+    // Unsupported SQLite parameter syntaxes (:name, @name, ?) — reject explicitly instead of binding NULL
+    if (((ch === ':' || ch === '@') && next && VALID_PARAM_START_CHAR.test(next)) || ch === '?') {
+      if (ch === '?') {
+        advance();
+        while (i < n && sql[i] >= '0' && sql[i] <= '9') advance();
+      } else {
+        advance(2);
+        while (i < n && VALID_PARAM_IDENT_CHAR.test(sql[i])) advance();
+      }
+      tokens.push({
+        kind: 'unsupported_param',
+        value: sql.slice(start, i),
+        start,
+        end: i,
+        line: startLine,
+        column: startCol,
+      });
+      continue;
+    }
+
     // Number literal
     if (ch >= '0' && ch <= '9') {
       while (i < n && sql[i] >= '0' && sql[i] <= '9') advance();
@@ -310,6 +331,24 @@ export function analyzeSqlQuery(
           column: pTok.column,
         });
       }
+    }
+
+    if (tok.kind === 'unsupported_param') {
+      const suggested =
+        tok.value.length > 1 && (tok.value[0] === ':' || tok.value[0] === '@')
+          ? `$${tok.value.slice(1)}`
+          : undefined;
+      issues.push({
+        severity: 'error',
+        code: 'UNSUPPORTED_SQL_PARAM',
+        message: `Unsupported SQL parameter syntax "${tok.value}". Cubic Reports only supports $name parameters${
+          suggested ? ` (use "${suggested}")` : ''
+        }.`,
+        suggestion: suggested,
+        line: tok.line,
+        column: tok.column,
+      });
+      continue;
     }
 
     if (tok.kind === 'param') {

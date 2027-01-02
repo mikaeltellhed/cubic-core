@@ -220,6 +220,7 @@ export async function createReportSqlSession(
   // Single-flight queue: at most 1 worker message active at a time so watchdog measures
   // true execution time (not queued wait time), and rapid bursts coalesce cleanly.
   let inFlight = false;
+  let cancelActiveWorkerCall: (() => void) | null = null;
   let queuedWork: {
     requests: Map<string, { req: SessionQueryRequest; gen: number }>;
     waiters: {
@@ -247,19 +248,26 @@ export async function createReportSqlSession(
         return;
       }
       const id = payload.id;
+      let settled = false;
       const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
         worker?.terminate();
         worker = null;
         reject(new Error(`Query timed out after ${Math.round(timeoutMs / 1000)}s.`));
       }, timeoutMs);
 
       const onMsg = (ev: MessageEvent<SqlWorkerResponse>) => {
-        if (ev.data.id !== id) return;
+        if (ev.data.id !== id || settled) return;
+        settled = true;
         cleanup();
         if (ev.data.fatalError) reject(new Error(ev.data.fatalError));
         else resolve(ev.data);
       };
       const onErr = (err: ErrorEvent) => {
+        if (settled) return;
+        settled = true;
         cleanup();
         worker?.terminate();
         worker = null;
@@ -267,17 +275,28 @@ export async function createReportSqlSession(
       };
       const cleanup = () => {
         clearTimeout(timer);
+        if (cancelActiveWorkerCall === cancel) cancelActiveWorkerCall = null;
         worker?.removeEventListener('message', onMsg);
         worker?.removeEventListener('error', onErr);
       };
+      const cancel = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error('SQLite session disposed.'));
+      };
+      cancelActiveWorkerCall = cancel;
 
       worker.addEventListener('message', onMsg);
       worker.addEventListener('error', onErr);
       try {
         worker.postMessage(payload);
       } catch (err) {
-        cleanup();
-        reject(err instanceof Error ? err : new Error('Failed to post to SQLite worker.'));
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err instanceof Error ? err : new Error('Failed to post to SQLite worker.'));
+        }
       }
     });
   };
@@ -287,15 +306,21 @@ export async function createReportSqlSession(
     if (isBrowserWorker) {
       if (worker) return;
       worker = new Worker(new URL('./sqlWorker.ts', import.meta.url), { type: 'module' });
-      const res = await postToIsolatedWorker({
-        type: 'init_session',
-        id: reqSeq++,
-        sessionId,
-        tables,
-        tableSchemas: options.tableSchemas,
-      });
-      tableErrors = res.tableErrors ?? {};
-      initDurationMs = res.totalDurationMs;
+      try {
+        const res = await postToIsolatedWorker({
+          type: 'init_session',
+          id: reqSeq++,
+          sessionId,
+          tables,
+          tableSchemas: options.tableSchemas,
+        });
+        tableErrors = res.tableErrors ?? {};
+        initDurationMs = res.totalDurationMs;
+      } catch (err) {
+        worker?.terminate();
+        worker = null;
+        throw err;
+      }
       return;
     }
 
@@ -321,8 +346,8 @@ export async function createReportSqlSession(
 
   const executeBatchNow = async (
     batch: { req: SessionQueryRequest; gen: number }[]
-  ): Promise<Record<string, SqlQueryResult>> => {
-    if (disposed || batch.length === 0) return {};
+  ): Promise<Map<string, SqlQueryResult>> => {
+    if (disposed || batch.length === 0) return new Map();
 
     try {
       await ensureInitialized();
@@ -348,33 +373,33 @@ export async function createReportSqlSession(
         rawResults = runPreparedQueriesOnOpenDb(nodeDb, inputs, maxRowsPerQuery).results;
       }
 
-      const accepted: Record<string, SqlQueryResult> = {};
-      for (const { req, gen } of batch) {
+      const accepted = new Map<string, SqlQueryResult>();
+      for (const { req } of batch) {
         const res = rawResults[req.name];
         if (!res) continue;
         // Cache every completed result by (name, paramKey) even if superseded
         putCache(req.name, req.paramKey, res);
-        // Only surface in the active result if this is still the latest generation for this query
-        if ((queryGeneration.get(req.name) ?? 0) === gen) {
-          accepted[req.name] = res;
-        }
+        accepted.set(cacheKey(req.name, req.paramKey), res);
       }
       return accepted;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const out: Record<string, SqlQueryResult> = {};
+      const out = new Map<string, SqlQueryResult>();
       const isTimeout = msg.toLowerCase().includes('timed out');
+      // Only quarantine when a single query timed out so innocent sibling queries in a batch are never poisoned
+      const shouldQuarantine = isTimeout && batch.length === 1;
       for (const { req } of batch) {
-        if (isTimeout) {
-          quarantined.set(cacheKey(req.name, req.paramKey), msg);
+        const k = cacheKey(req.name, req.paramKey);
+        if (shouldQuarantine) {
+          quarantined.set(k, msg);
         }
-        out[req.name] = {
+        out.set(k, {
           name: req.name,
           columns: [],
           rows: [],
           durationMs: 0,
           error: msg,
-        };
+        });
       }
       return out;
     }
@@ -388,15 +413,17 @@ export async function createReportSqlSession(
       inFlight = true;
       try {
         const batch = Array.from(current.requests.values());
-        await executeBatchNow(batch);
+        const batchMap = await executeBatchNow(batch);
         for (const waiter of current.waiters) {
-          const out: Record<string, SqlQueryResult> = {};
+          const out: Record<string, SqlQueryResult> = Object.create(null);
           for (const w of waiter.wanted) {
-            const cached = resultCache.get(cacheKey(w.name, w.paramKey));
-            if (cached) {
-              out[w.name] = cached;
+            if ((queryGeneration.get(w.name) ?? 0) !== w.gen) continue;
+            const k = cacheKey(w.name, w.paramKey);
+            const direct = batchMap.get(k) ?? resultCache.get(k);
+            if (direct) {
+              out[w.name] = direct;
             } else {
-              const qErr = quarantined.get(cacheKey(w.name, w.paramKey));
+              const qErr = quarantined.get(k);
               if (qErr) {
                 out[w.name] = { name: w.name, columns: [], rows: [], durationMs: 0, error: qErr };
               }
@@ -475,6 +502,8 @@ export async function createReportSqlSession(
     dispose() {
       if (disposed) return;
       disposed = true;
+      cancelActiveWorkerCall?.();
+      cancelActiveWorkerCall = null;
       if (worker) {
         try {
           worker.postMessage({ type: 'dispose_session', id: reqSeq++, sessionId });

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity,
@@ -106,43 +106,53 @@ export const ReportTooltip: React.FC<{
   text?: string | null;
   children: React.ReactNode;
 }> = ({ text, children }) => {
+  const tooltipId = useId();
   const wrapRef = useRef<HTMLSpanElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoveredRef = useRef(false);
+  const focusedRef = useRef(false);
   const [coords, setCoords] = useState<{ left: number; top: number; flipBelow: boolean } | null>(
     null
   );
 
-  const hide = () => {
+  const clearTimer = () => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+  };
+
+  const hideNow = () => {
+    clearTimer();
     setCoords(null);
   };
 
+  const syncVisibility = () => {
+    if (hoveredRef.current || focusedRef.current) {
+      clearTimer();
+      timerRef.current = setTimeout(() => {
+        if (!hoveredRef.current && !focusedRef.current) return;
+        const el = wrapRef.current;
+        if (!el) return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return;
+        const flipBelow = rect.top < 42;
+        setCoords({
+          left: Math.max(80, Math.min(window.innerWidth - 80, rect.left + rect.width / 2)),
+          top: flipBelow ? rect.bottom + 6 : rect.top - 6,
+          flipBelow,
+        });
+      }, 90);
+    } else {
+      hideNow();
+    }
+  };
+
   useEffect(() => {
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
+    return () => clearTimer();
   }, []);
 
   if (!text) return <>{children}</>;
-
-  const show = () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      const el = wrapRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) return;
-      const flipBelow = rect.top < 42;
-      setCoords({
-        left: Math.max(12, Math.min(window.innerWidth - 12, rect.left + rect.width / 2)),
-        top: flipBelow ? rect.bottom + 6 : rect.top - 6,
-        flipBelow,
-      });
-    }, 90);
-  };
 
   const portalTarget =
     typeof document !== 'undefined'
@@ -153,17 +163,35 @@ export const ReportTooltip: React.FC<{
     <span
       ref={wrapRef}
       className="inline-flex"
-      onMouseEnter={show}
-      onMouseLeave={hide}
-      onFocus={show}
-      onBlur={hide}
-      onMouseDown={hide}
+      aria-describedby={coords ? tooltipId : undefined}
+      onMouseEnter={() => {
+        hoveredRef.current = true;
+        syncVisibility();
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false;
+        syncVisibility();
+      }}
+      onFocus={() => {
+        focusedRef.current = true;
+        syncVisibility();
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        syncVisibility();
+      }}
+      onMouseDown={() => {
+        hoveredRef.current = false;
+        focusedRef.current = false;
+        hideNow();
+      }}
     >
       {children}
       {coords &&
         portalTarget &&
         createPortal(
           <span
+            id={tooltipId}
             role="tooltip"
             style={{
               position: 'fixed',
@@ -172,7 +200,7 @@ export const ReportTooltip: React.FC<{
               transform: coords.flipBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
               pointerEvents: 'none',
             }}
-            className="z-[200] px-2 py-1 rounded-[6px] text-[11px] font-medium leading-tight whitespace-nowrap bg-[#18181b] text-[#fafafa] dark:bg-[#f4f4f5] dark:text-[#09090b] shadow-md border border-black/10 dark:border-white/15"
+            className="z-[200] px-2 py-1 rounded-[6px] text-[11px] font-medium leading-tight whitespace-nowrap bg-[var(--tooltip-bg)] text-[var(--tooltip-fg)] border border-[var(--tooltip-border)] shadow-md"
           >
             {text}
           </span>,
@@ -355,20 +383,29 @@ export const ReportInlineSparkline: React.FC<{
   }));
 
   const segments: string[] = [];
+  const singletonDots: { x: number; y: number }[] = [];
   let current = '';
+  let currentPoints: { x: number; y: number }[] = [];
+  const flushSegment = () => {
+    if (currentPoints.length === 1) {
+      singletonDots.push(currentPoints[0]);
+    } else if (current) {
+      segments.push(current);
+    }
+    current = '';
+    currentPoints = [];
+  };
   for (const c of coords) {
     if (c.y === null) {
-      if (current) {
-        segments.push(current);
-        current = '';
-      }
+      flushSegment();
       continue;
     }
+    currentPoints.push({ x: c.x, y: c.y });
     current += current
       ? ` L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`
       : `M ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
   }
-  if (current) segments.push(current);
+  flushSegment();
 
   const strokeColor = TONE_BAR_COLOR[normalizeSemanticTone(tone)];
   const hovered = hoverIdx !== null ? coords[hoverIdx] : null;
@@ -413,6 +450,15 @@ export const ReportInlineSparkline: React.FC<{
             strokeWidth={1.6}
             strokeLinecap="round"
             strokeLinejoin="round"
+          />
+        ))}
+        {singletonDots.map((dot, idx) => (
+          <circle
+            key={`dot-${idx}`}
+            cx={dot.x}
+            cy={dot.y}
+            r={2}
+            fill={strokeColor}
           />
         ))}
         {hovered && hovered.y !== null && (
@@ -534,13 +580,14 @@ export const SafeInterpolatedMarkdown: React.FC<{
   interpolate: boolean;
   evalCtx: ExprEvalContext;
   repoFullName?: string;
+  defaultBranch?: string;
   onClickIssueRef?: (issueNumber: number) => void;
   className?: string;
-}> = React.memo(({ markdown, interpolate, evalCtx, repoFullName, onClickIssueRef, className = '' }) => {
+}> = React.memo(({ markdown, interpolate, evalCtx, repoFullName, defaultBranch, onClickIssueRef, className = '' }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
   const prepared = useMemo(() => {
-    const mdOpts = repoFullName ? { repoFullName } : undefined;
+    const mdOpts = repoFullName || defaultBranch ? { repoFullName, defaultBranch } : undefined;
     if (!interpolate) {
       return {
         html: renderMarkdownToHtml(markdown, mdOpts),
@@ -554,7 +601,7 @@ export const SafeInterpolatedMarkdown: React.FC<{
       template: parseTemplate(e.templateRaw).template,
     }));
     return { html, parsedExprs };
-  }, [markdown, interpolate, repoFullName]);
+  }, [markdown, interpolate, repoFullName, defaultBranch]);
 
   const resolvedValues = useMemo(() => {
     if (prepared.parsedExprs.length === 0) return null;
@@ -571,7 +618,12 @@ export const SafeInterpolatedMarkdown: React.FC<{
     if (!el) return;
     let active = true;
     void safeSetHTML(el, prepared.html).then(() => {
-      if (!active || !resolvedValues || resolvedValues.size === 0) return;
+      if (!active) return;
+      // Keep rendered task checkboxes read-only inside reports
+      el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((cb) => {
+        cb.disabled = true;
+      });
+      if (!resolvedValues || resolvedValues.size === 0) return;
       // Walk strictly Text nodes inside the sanitized DOM so interpolated data is always inert text
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       let node = walker.nextNode();
@@ -595,6 +647,7 @@ export const SafeInterpolatedMarkdown: React.FC<{
       ref={containerRef}
       onClick={(e) => {
         if (!onClickIssueRef) return;
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
         const target = (e.target as HTMLElement | null)?.closest<HTMLAnchorElement>(
           'a[data-issue-ref]'
         );

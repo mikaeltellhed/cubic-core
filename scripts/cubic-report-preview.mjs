@@ -158,7 +158,7 @@ async function main() {
 
       return {
         fileName: basename(reportPath),
-        filePath: reportPath,
+        filePath: basename(reportPath),
         markdown,
         tables,
         warnings,
@@ -167,7 +167,7 @@ async function main() {
     } catch (err) {
       return {
         fileName: basename(reportPath),
-        filePath: reportPath,
+        filePath: basename(reportPath),
         markdown: '',
         tables: {},
         error: err instanceof Error ? err.message : String(err),
@@ -176,9 +176,20 @@ async function main() {
     }
   };
 
+  const isLoopbackHostHeader = (hostHeader) => {
+    if (!hostHeader || typeof hostHeader !== 'string') return false;
+    const h = hostHeader.trim().toLowerCase();
+    return (
+      /^localhost(:\d+)?$/.test(h) ||
+      /^127\.0\.0\.1(:\d+)?$/.test(h) ||
+      /^\[::1\](:\d+)?$/.test(h)
+    );
+  };
+
   server = await createServer({
     root: rootDir,
     server: {
+      host: '127.0.0.1',
       port,
       strictPort: false,
     },
@@ -189,13 +200,45 @@ async function main() {
           for (const p of watchedPaths) {
             devServer.watcher.add(p);
           }
-          devServer.watcher.on('change', (changedPath) => {
+          const notifyIfWatched = (changedPath) => {
             const abs = resolve(changedPath);
             if (watchedPaths.some((p) => abs === p || abs.startsWith(p + '/'))) {
-              devServer.ws.send({ type: 'custom', event: 'cubic-preview:update', data: { path: abs } });
+              devServer.ws.send({ type: 'custom', event: 'cubic-preview:update', data: { path: basename(abs) } });
             }
-          });
-          devServer.middlewares.use('/__cubic-preview-data', async (_req, res) => {
+          };
+          devServer.watcher.on('change', notifyIfWatched);
+          devServer.watcher.on('add', notifyIfWatched);
+          devServer.watcher.on('unlink', notifyIfWatched);
+
+          devServer.middlewares.use('/__cubic-preview-data', async (req, res) => {
+            // Strict loopback Host & Origin check to prevent DNS-rebinding / cross-site fixture reads
+            if (!isLoopbackHostHeader(req.headers.host)) {
+              res.statusCode = 403;
+              res.end('Forbidden host');
+              return;
+            }
+            const origin = req.headers.origin;
+            if (origin) {
+              try {
+                const u = new URL(origin);
+                if (!['localhost', '127.0.0.1', '[::1]'].includes(u.hostname.toLowerCase())) {
+                  res.statusCode = 403;
+                  res.end('Forbidden origin');
+                  return;
+                }
+              } catch {
+                res.statusCode = 403;
+                res.end('Forbidden origin');
+                return;
+              }
+            }
+            const secFetchSite = req.headers['sec-fetch-site'];
+            if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+              res.statusCode = 403;
+              res.end('Forbidden cross-site request');
+              return;
+            }
+
             const payload = await loadPayload();
             res.statusCode = 200;
             res.setHeader('Content-Type', 'application/json; charset=utf-8');

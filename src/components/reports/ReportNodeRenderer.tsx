@@ -61,8 +61,10 @@ export interface ReportNodeRuntime {
   sqlByName: Record<string, string>;
   blockedQueries: Set<string>;
   repoFullName?: string;
+  defaultBranch?: string;
   onClickIssueRef?: (issueNumber: number) => void;
   onSetStateValue: (name: string, value: StateValue, anchorEl?: HTMLElement | null) => void;
+  onSetStateValues?: (values: Record<string, StateValue>, anchorEl?: HTMLElement | null) => void;
   onToggleListValue: (name: string, item: string | number, anchorEl?: HTMLElement | null) => void;
   onRunActions: (
     actions: readonly StateAction[],
@@ -112,12 +114,37 @@ function openSafeExternalHref(raw: string): void {
   window.open(safe.href, '_blank', 'noopener,noreferrer');
 }
 
+/** Memoize `match:` row partitions per SqlQueryResult identity + sorted column keys for true O(1) lookups */
+const partitionMapCache = new WeakMap<
+  SqlQueryResult,
+  Map<string, Map<string, Record<string, unknown>[]>>
+>();
+
+function getMemoizedPartitionMap(
+  result: SqlQueryResult,
+  cols: string[]
+): Map<string, Record<string, unknown>[]> {
+  let byCols = partitionMapCache.get(result);
+  if (!byCols) {
+    byCols = new Map();
+    partitionMapCache.set(result, byCols);
+  }
+  const cacheKey = cols.join('\u0000');
+  let pMap = byCols.get(cacheKey);
+  if (!pMap) {
+    pMap = buildRowPartitionMap(result.rows, cols);
+    byCols.set(cacheKey, pMap);
+  }
+  return pMap;
+}
+
 function getSliceResult(
   runtime: ReportNodeRuntime,
   queryName: string,
   match: Record<string, { ast: import('../../services/reports/expr').ExprAst }> | undefined,
   evalCtx: ExprEvalContext
 ): SqlQueryResult | undefined {
+  if (runtime.blockedQueries.has(queryName)) return undefined;
   const full = runtime.queryResults[queryName];
   if (!full || !match) return full;
   if (full.truncated) {
@@ -128,10 +155,11 @@ function getSliceResult(
     };
   }
   const matchVals: Record<string, unknown> = {};
-  for (const [col, expr] of Object.entries(match)) {
-    matchVals[col] = evaluateAst(expr.ast, evalCtx);
+  const matchCols = Object.keys(match).sort();
+  for (const col of matchCols) {
+    matchVals[col] = evaluateAst(match[col].ast, evalCtx);
   }
-  const pMap = buildRowPartitionMap(full.rows, Object.keys(matchVals));
+  const pMap = getMemoizedPartitionMap(full, matchCols);
   const sliced = lookupPartitionRows(pMap, matchVals);
   return { ...full, rows: sliced };
 }
@@ -145,8 +173,15 @@ const ReportSearchControl: React.FC<{
   const current = String(runtime.state[node.bind] ?? '');
   const [localVal, setLocalVal] = useState(current);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSetRef = useRef(runtime.onSetStateValue);
+  onSetRef.current = runtime.onSetStateValue;
 
   useEffect(() => {
+    // External state change (Reset, Back/Forward, URL hydration) cancels pending debounce
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     setLocalVal(current);
   }, [current]);
 
@@ -157,13 +192,17 @@ const ReportSearchControl: React.FC<{
   }, []);
 
   const commit = (val: string) => {
-    if (timerRef.current) clearTimeout(timerRef.current);
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     const delay = node.debounce ?? 180;
     if (delay <= 0) {
-      runtime.onSetStateValue(node.bind, val);
+      onSetRef.current(node.bind, val);
     } else {
       timerRef.current = setTimeout(() => {
-        runtime.onSetStateValue(node.bind, val);
+        timerRef.current = null;
+        onSetRef.current(node.bind, val);
       }, delay);
     }
   };
@@ -216,7 +255,24 @@ const ReportSelectControl: React.FC<{
   const multiBtnRef = useRef<HTMLButtonElement>(null);
 
   const options = useMemo<SelectOptionSpec[]>(() => {
+    const coerceOptionVal = (rawVal: unknown): string | number | boolean | null => {
+      if (rawVal === null || rawVal === undefined) return null;
+      if (spec?.type === 'boolean' || spec?.type === 'boolean?') {
+        if (rawVal === 1 || rawVal === '1' || rawVal === true || rawVal === 'true') return true;
+        if (rawVal === 0 || rawVal === '0' || rawVal === false || rawVal === 'false') return false;
+      }
+      if (spec?.type === 'number' || spec?.type === 'number?' || spec?.type === 'number[]') {
+        const n = typeof rawVal === 'number' ? rawVal : Number(rawVal);
+        if (Number.isFinite(n)) return n;
+      }
+      if (spec?.type === 'string' || spec?.type === 'string?' || spec?.type === 'string[]') {
+        return String(rawVal);
+      }
+      return rawVal as string | number | boolean;
+    };
+
     if (node.optionsQuery) {
+      if (runtime.blockedQueries.has(node.optionsQuery)) return [];
       const res = runtime.queryResults[node.optionsQuery];
       if (!res || res.error || res.rows.length === 0) return [];
       const valCol = node.valueField ?? res.columns[0];
@@ -226,19 +282,28 @@ const ReportSelectControl: React.FC<{
       for (const r of res.rows) {
         const rawVal = r[valCol];
         if (rawVal === null || rawVal === undefined) continue;
-        const key = String(rawVal);
+        const coerced = coerceOptionVal(rawVal);
+        const key = JSON.stringify(coerced);
         if (seen.has(key)) continue;
         seen.add(key);
         const rawLbl = r[lblCol];
         list.push({
-          label: rawLbl === null || rawLbl === undefined ? key : String(rawLbl),
-          value: rawVal as string | number | boolean,
+          label: rawLbl === null || rawLbl === undefined ? String(coerced) : String(rawLbl),
+          value: coerced,
         });
       }
       return list;
     }
     return node.options ?? [];
-  }, [node.optionsQuery, node.options, node.labelField, node.valueField, runtime.queryResults]);
+  }, [
+    node.optionsQuery,
+    node.options,
+    node.labelField,
+    node.valueField,
+    runtime.queryResults,
+    runtime.blockedQueries,
+    spec?.type,
+  ]);
 
   const currentVal = runtime.state[node.bind];
 
@@ -383,7 +448,9 @@ const ReportSelectControl: React.FC<{
         value={encodedCurrent}
         onChange={(encoded) => {
           if (encoded === SENTINEL_NULL) {
-            runtime.onSetStateValue(node.bind, null);
+            const isNullable =
+              spec?.type === 'string?' || spec?.type === 'number?' || spec?.type === 'boolean?';
+            runtime.onSetStateValue(node.bind, isNullable ? null : (spec?.default ?? ''));
             return;
           }
           const matched = options.find(
@@ -407,7 +474,8 @@ const ReportRepeatBlock: React.FC<{
   runtime: ReportNodeRuntime;
   evalCtx: ExprEvalContext;
   depth: number;
-}> = ({ node, runtime, evalCtx, depth }) => {
+  expansionBudget: { remaining: number };
+}> = ({ node, runtime, evalCtx, depth, expansionBudget }) => {
   const [page, setPage] = useState(0);
 
   const { rows, error } = useMemo(() => {
@@ -427,7 +495,11 @@ const ReportRepeatBlock: React.FC<{
   const pageSize = node.pageSize ?? 25;
   const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
   const safePage = Math.min(page, totalPages - 1);
-  const visibleRows = rows.slice(safePage * pageSize, (safePage + 1) * pageSize);
+  const pageSlice = rows.slice(safePage * pageSize, (safePage + 1) * pageSize);
+  const allowedCount = Math.max(0, Math.min(pageSlice.length, expansionBudget.remaining));
+  expansionBudget.remaining -= allowedCount;
+  const visibleRows = pageSlice.slice(0, allowedCount);
+  const hitExpansionCap = allowedCount < pageSlice.length;
 
   useEffect(() => {
     if (page > 0 && page >= totalPages) setPage(0);
@@ -490,6 +562,7 @@ const ReportRepeatBlock: React.FC<{
                       if ((e.target as HTMLElement | null)?.closest('a, button, input, summary')) {
                         return;
                       }
+                      e.stopPropagation();
                       if (node.onClick) {
                         runtime.onRunActions(node.onClick, nextRows, e.currentTarget);
                       } else if (hrefVal) {
@@ -519,11 +592,19 @@ const ReportRepeatBlock: React.FC<{
                 runtime={runtime}
                 evalCtx={rowCtx}
                 depth={depth + 1}
+                inRepeatItem={true}
+                expansionBudget={expansionBudget}
               />
             </div>
           );
         })}
       </div>
+
+      {hitExpansionCap && (
+        <div className="text-[11.5px] text-[var(--warning-fg)] bg-[var(--warning-soft)] rounded-md px-2.5 py-1.5">
+          Nested repeater display capped to keep the page responsive. Narrow filters or add pagination.
+        </div>
+      )}
 
       {totalPages > 1 && (
         <div className="flex items-center justify-between pt-1 text-[12px] text-[var(--text-muted)]">
@@ -581,14 +662,27 @@ export const ReportNodeRenderer: React.FC<{
   evalCtx: ExprEvalContext;
   depth?: number;
   compactMargin?: boolean;
-}> = ({ node, runtime, evalCtx, depth = 0, compactMargin = false }) => {
+  inRepeatItem?: boolean;
+  expansionBudget?: { remaining: number };
+}> = ({
+  node,
+  runtime,
+  evalCtx,
+  depth = 0,
+  compactMargin = false,
+  inRepeatItem = false,
+  expansionBudget: incomingBudget,
+}) => {
+  const expansionBudget = incomingBudget ?? { remaining: 1500 };
   if (depth > 14) return null;
   if (node.when && !isTruthyValue(evaluateAst(node.when.ast, evalCtx))) {
     return null;
   }
 
   const revealCls =
-    node.reveal === 'hover' && !hasActiveDescendant(node, evalCtx) ? HOVER_REVEAL_CLASS : '';
+    inRepeatItem && node.reveal === 'hover' && !hasActiveDescendant(node, evalCtx)
+      ? HOVER_REVEAL_CLASS
+      : '';
 
   const widthStyle: React.CSSProperties | undefined =
     typeof node.width === 'number'
@@ -607,6 +701,7 @@ export const ReportNodeRenderer: React.FC<{
           interpolate={node.interpolate}
           evalCtx={evalCtx}
           repoFullName={runtime.repoFullName}
+          defaultBranch={runtime.defaultBranch}
           onClickIssueRef={runtime.onClickIssueRef}
           className="text-[14.5px] leading-[1.68] text-[var(--text-primary)] my-2.5"
         />
@@ -628,6 +723,8 @@ export const ReportNodeRenderer: React.FC<{
               evalCtx={evalCtx}
               depth={depth + 1}
               compactMargin={true}
+              inRepeatItem={inRepeatItem}
+              expansionBudget={expansionBudget}
             />
           ))}
         </div>
@@ -639,10 +736,24 @@ export const ReportNodeRenderer: React.FC<{
       return (
         <div
           style={widthStyle}
+          role={clickable ? 'button' : undefined}
+          tabIndex={clickable ? 0 : undefined}
+          onKeyDown={
+            clickable
+              ? (e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    runtime.onRunActions(node.onClick!, evalCtx.rows, e.currentTarget);
+                  }
+                }
+              : undefined
+          }
           onClick={
             node.onClick
               ? (e) => {
                   if ((e.target as HTMLElement | null)?.closest('a, button, input, summary')) return;
+                  e.stopPropagation();
                   runtime.onRunActions(node.onClick!, evalCtx.rows, e.currentTarget);
                 }
               : undefined
@@ -663,6 +774,8 @@ export const ReportNodeRenderer: React.FC<{
               evalCtx={evalCtx}
               depth={depth + 1}
               compactMargin={true}
+              inRepeatItem={inRepeatItem}
+              expansionBudget={expansionBudget}
             />
           ))}
         </div>
@@ -688,6 +801,8 @@ export const ReportNodeRenderer: React.FC<{
                 evalCtx={evalCtx}
                 depth={depth + 1}
                 compactMargin={true}
+                inRepeatItem={inRepeatItem}
+                expansionBudget={expansionBudget}
               />
             </div>
           ))}
@@ -715,6 +830,8 @@ export const ReportNodeRenderer: React.FC<{
                 evalCtx={evalCtx}
                 depth={depth + 1}
                 compactMargin={true}
+                inRepeatItem={inRepeatItem}
+                expansionBudget={expansionBudget}
               />
             ))}
           </div>
@@ -729,6 +846,7 @@ export const ReportNodeRenderer: React.FC<{
           runtime={runtime}
           evalCtx={evalCtx}
           depth={depth}
+          expansionBudget={expansionBudget}
         />
       );
 
@@ -782,8 +900,16 @@ export const ReportNodeRenderer: React.FC<{
       const updateRange = (nextStart: string, nextEnd: string) => {
         if (isPair) {
           const [fromKey, toKey] = node.bind as [string, string];
-          runtime.onSetStateValue(fromKey, nextStart || null);
-          runtime.onSetStateValue(toKey, nextEnd || null);
+          const fromSpec = runtime.stateDefs[fromKey];
+          const toSpec = runtime.stateDefs[toKey];
+          const fromVal = nextStart || (fromSpec?.type === 'string?' ? null : '');
+          const toVal = nextEnd || (toSpec?.type === 'string?' ? null : '');
+          if (runtime.onSetStateValues) {
+            runtime.onSetStateValues({ [fromKey]: fromVal, [toKey]: toVal });
+          } else {
+            runtime.onSetStateValue(fromKey, fromVal);
+            runtime.onSetStateValue(toKey, toVal);
+          }
         } else {
           runtime.onSetStateValue(node.bind as string, {
             start: nextStart || null,
@@ -956,13 +1082,15 @@ export const ReportNodeRenderer: React.FC<{
     }
 
     case 'markdown': {
-      const md = evaluateTemplateString(node.value, evalCtx);
+      // Pass the raw template so SafeInterpolatedMarkdown parses & sanitizes Markdown FIRST
+      // and injects evaluated data strictly into inert DOM Text nodes (zero link/image injection!)
       return (
         <SafeInterpolatedMarkdown
-          markdown={md}
-          interpolate={false}
+          markdown={node.value.raw}
+          interpolate={true}
           evalCtx={evalCtx}
           repoFullName={runtime.repoFullName}
+          defaultBranch={runtime.defaultBranch}
           onClickIssueRef={runtime.onClickIssueRef}
           className="text-[13.5px] leading-relaxed text-[var(--text-primary)]"
         />
