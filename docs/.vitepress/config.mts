@@ -112,10 +112,10 @@ export default defineConfig({
       label: 'On this page',
     },
 
-    socialLinks: [{ icon: 'github', link: 'https://github.com/mikaeltellhed/cubic-issues' }],
+    socialLinks: [{ icon: 'github', link: 'https://github.com/mikaeltellhed/cubic-hq' }],
 
     editLink: {
-      pattern: 'https://github.com/mikaeltellhed/cubic-issues/edit/main/docs/:path',
+      pattern: 'https://github.com/mikaeltellhed/cubic-hq/edit/main/docs/:path',
       text: 'Edit this page on GitHub',
     },
 

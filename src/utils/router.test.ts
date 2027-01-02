@@ -23,12 +23,12 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
   ];
 
   it('parses and builds direct GitHub-style issue deep links', () => {
-    const parsed = parseAppUrl('/mikaeltellhed/cubic-issues/issues/42');
-    expect(parsed.openIssueId).toBe('mikaeltellhed/cubic-issues#42');
-    expect(parsed.repoParam).toBe('mikaeltellhed/cubic-issues');
+    const parsed = parseAppUrl('/mikaeltellhed/cubic-hq/issues/42');
+    expect(parsed.openIssueId).toBe('mikaeltellhed/cubic-hq#42');
+    expect(parsed.repoParam).toBe('mikaeltellhed/cubic-hq');
     expect(parsed.nav).toEqual({
       type: 'all_issues',
-      repo: 'mikaeltellhed/cubic-issues',
+      repo: 'mikaeltellhed/cubic-hq',
       tab: 'all',
     });
 
@@ -37,9 +37,9 @@ describe('URL router — parseAppUrl & buildAppUrl', () => {
       activeTab: parsed.activeTab,
       openIssueId: parsed.openIssueId,
       activeOrg: 'all',
-      activeRepo: 'mikaeltellhed/cubic-issues',
+      activeRepo: 'mikaeltellhed/cubic-hq',
     });
-    expect(url).toBe('/mikaeltellhed/cubic-issues/issues/42');
+    expect(url).toBe('/mikaeltellhed/cubic-hq/issues/42');
   });
 
   it('parses and builds repo-scoped issues, milestones, labels, and projects', () => {

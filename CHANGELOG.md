@@ -98,9 +98,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Security Hardening**: Strict Content Security Policy (`public/_headers`), HTML escaping & DOM sanitization on untrusted Markdown, account-bound outbox mutations, full local cache wipe + cross-tab sync on logout, and automated regression tests (`worker/index.test.ts`, `src/services/security.test.ts`, `src/services/syncEngine.test.ts`).
 - **Open-Source Community Setup**: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, Issue & PR templates, Dependabot, and GitHub Actions CI.
 
-[Unreleased]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.4.1...HEAD
-[0.4.1]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.4.0...v0.4.1
-[0.4.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.3.0...v0.4.0
-[0.3.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/mikaeltellhed/cubic-issues/releases/tag/v0.1.0
+[Unreleased]: https://github.com/mikaeltellhed/cubic-hq/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/mikaeltellhed/cubic-hq/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/mikaeltellhed/cubic-hq/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/mikaeltellhed/cubic-hq/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/mikaeltellhed/cubic-hq/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/mikaeltellhed/cubic-hq/releases/tag/v0.1.0

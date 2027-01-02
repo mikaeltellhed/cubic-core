@@ -5,7 +5,7 @@ Keep report Markdown files in `.cubic/reports/*.md` so changes are reviewed in p
 ## Recommended Authoring Loop
 
 1. Inspect the live grammar: `pnpm report:check --schema` (or `--schema button`)
-2. Write or edit your report Markdown (start from [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-issues/blob/main/docs/examples/nightly-eval-explorer.md))
+2. Write or edit your report Markdown (start from [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-hq/blob/main/docs/examples/nightly-eval-explorer.md))
 3. Validate SQL, bindings, and inspect sample rows with `pnpm report:check --rows`
 4. Simulate clicks & overlays headlessly with `pnpm report:check --click ... --render`
 5. Visually verify Light & Dark mode with `pnpm report:preview`
@@ -294,5 +294,5 @@ ORDER BY l.case_id
 
 ## More Resources
 
-- Runnable v2 flagship example: [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-issues/blob/main/docs/examples/nightly-eval-explorer.md) *(fixture: `docs/examples/nightly-eval-results.json`)*
+- Runnable v2 flagship example: [`docs/examples/nightly-eval-explorer.md`](https://github.com/mikaeltellhed/cubic-hq/blob/main/docs/examples/nightly-eval-explorer.md) *(fixture: `docs/examples/nightly-eval-results.json`)*
 - Compact coding-agent spec: [`/llms-reports.txt`](https://docs.cubichq.dev/llms-reports.txt)

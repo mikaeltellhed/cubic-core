@@ -26,7 +26,7 @@
 <p align="center">
   <a href="https://cubichq.dev"><img src="https://img.shields.io/badge/Live-cubichq.dev-5e6ad2?style=flat-square" alt="Live at cubichq.dev" /></a>
   <a href="https://docs.cubichq.dev"><img src="https://img.shields.io/badge/Docs-docs.cubichq.dev-5e6ad2?style=flat-square" alt="Docs at docs.cubichq.dev" /></a>
-  <a href="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml"><img src="https://github.com/mikaeltellhed/cubic-issues/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/mikaeltellhed/cubic-hq/actions/workflows/ci.yml"><img src="https://github.com/mikaeltellhed/cubic-hq/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-5e6ad2?style=flat-square" alt="License: MIT" /></a>
 </p>
 
@@ -152,7 +152,7 @@ Cubic ships with [wrangler.jsonc](wrangler.jsonc), [worker/index.ts](worker/inde
 1. **Create a GitHub App** with Homepage `https://cubic.yourdomain.com`, Callback `https://cubic.yourdomain.com/api/auth/callback`, and **User-to-server token expiration** enabled. Grant **Issues (Read & write)**, **Metadata (Read-only)**, **Organization Projects (Read & write)**, and optionally **Pull requests (Read-only)**, **Discussions (Read-only / Read & write)**, **Issue fields (Read & write)**, and **Contents (Read-only)** on private report data repos for zero-click team report sharing.
 2. **Deploy pinned to a release tag** (no need to track `main`):
    - **Cloudflare Dashboard (fork + `release` branch):** point a `release` branch at any tag (e.g. `v0.4.1`), set build command `pnpm build`, deploy command `npx wrangler deploy --var GITHUB_CLIENT_ID:$GITHUB_CLIENT_ID`, and add `GITHUB_CLIENT_ID` + `VITE_GITHUB_APP_SLUG` as build variables. Upgrade later via `git fetch upstream --tags && git merge --ff-only v0.5.0 && git push`.
-   - **Or direct CLI deploy:** `git clone --depth 1 --branch v0.4.1 https://github.com/mikaeltellhed/cubic-issues.git && cd cubic-issues && pnpm install && VITE_GITHUB_APP_SLUG=<slug> pnpm build && npx wrangler deploy --var GITHUB_CLIENT_ID:<client-id>`.
+   - **Or direct CLI deploy:** `git clone --depth 1 --branch v0.4.1 https://github.com/mikaeltellhed/cubic-hq.git && cd cubic-hq && pnpm install && VITE_GITHUB_APP_SLUG=<slug> pnpm build && npx wrangler deploy --var GITHUB_CLIENT_ID:<client-id>`.
 3. **Add runtime secrets** in **Worker → Settings → Variables and Secrets** (`GITHUB_CLIENT_SECRET` and `SESSION_SECRET` from `openssl rand -base64 32`).
 4. **Attach `cubic.yourdomain.com`** under **Worker → Settings → Domains & Routes → + Add → Custom Domain**.
 

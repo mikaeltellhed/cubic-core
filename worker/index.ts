@@ -361,7 +361,7 @@ async function exchangeOAuthCode(params: {
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      'User-Agent': 'cubic-issues-worker',
+      'User-Agent': 'cubic-hq-worker',
     },
     body: JSON.stringify({
       client_id: params.clientId,
@@ -390,7 +390,7 @@ async function refreshOAuthToken(params: {
     headers: {
       Accept: 'application/json',
       'Content-Type': 'application/json',
-      'User-Agent': 'cubic-issues-worker',
+      'User-Agent': 'cubic-hq-worker',
     },
     body: JSON.stringify({
       client_id: params.clientId,
@@ -469,7 +469,7 @@ async function handleDeviceProxy(request: Request, url: URL, env: WorkerEnv): Pr
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        'User-Agent': 'cubic-issues-worker',
+        'User-Agent': 'cubic-hq-worker',
       },
       body: JSON.stringify(sanitizedPayload),
     });

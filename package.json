@@ -1,10 +1,10 @@
 {
-  "name": "cubic-issues",
+  "name": "cubic-hq",
   "version": "0.4.1",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.29.1",
-  "description": "Local-first, high-speed open-source issue tracker built on top of GitHub Issues",
+  "description": "Open-source, local-first command center for GitHub Issues, Pull Requests, Projects v2, and Interactive Reports",
   "license": "MIT",
   "scripts": {
     "dev": "vite",

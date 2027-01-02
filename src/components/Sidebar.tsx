@@ -462,7 +462,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 <span>Connect repository…</span>
               </button>
               <a
-                href="https://github.com/mikaeltellhed/cubic-issues"
+                href="https://github.com/mikaeltellhed/cubic-hq"
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={() => setWorkspaceMenuOpen(false)}
@@ -935,7 +935,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           </a>
 
           <a
-            href="https://github.com/mikaeltellhed/cubic-issues"
+            href="https://github.com/mikaeltellhed/cubic-hq"
             target="_blank"
             rel="noopener noreferrer"
             title="Open source on GitHub"

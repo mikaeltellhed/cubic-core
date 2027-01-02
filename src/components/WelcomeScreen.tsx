@@ -539,7 +539,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
           <span>Documentation</span>
         </a>
         <a
-          href="https://github.com/mikaeltellhed/cubic-issues"
+          href="https://github.com/mikaeltellhed/cubic-hq"
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors"

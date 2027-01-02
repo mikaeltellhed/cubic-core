@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/mikaeltellhed/cubic-issues/security/advisories/new
+    url: https://github.com/mikaeltellhed/cubic-hq/security/advisories/new
     about: Privately report security issues instead of opening a public issue.
   - name: Live App (cubichq.dev)
     url: https://cubichq.dev

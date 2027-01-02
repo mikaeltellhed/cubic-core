@@ -41,17 +41,17 @@ Cloudflare Workers Builds tracks Git **branches** rather than Git tags directly.
 ::: code-group
 
 ```bash [Option A: Fork + release branch (Recommended)]
-git clone https://github.com/<your-org>/cubic-issues.git
-cd cubic-issues
-git remote add upstream https://github.com/mikaeltellhed/cubic-issues.git
+git clone https://github.com/<your-org>/cubic-hq.git
+cd cubic-hq
+git remote add upstream https://github.com/mikaeltellhed/cubic-hq.git
 git fetch upstream --tags
 git checkout -b release v0.4.1
 git push -u origin release
 ```
 
 ```bash [Option B: Direct CLI deploy (No fork)]
-git clone --depth 1 --branch v0.4.1 https://github.com/mikaeltellhed/cubic-issues.git
-cd cubic-issues
+git clone --depth 1 --branch v0.4.1 https://github.com/mikaeltellhed/cubic-hq.git
+cd cubic-hq
 pnpm install
 VITE_GITHUB_APP_SLUG=<your-github-app-slug> pnpm build
 npx wrangler deploy --var GITHUB_CLIENT_ID:<your-github-app-client-id>
@@ -73,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: mikaeltellhed/cubic-issues
+          repository: mikaeltellhed/cubic-hq
           ref: ${{ inputs.tag }}
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
@@ -185,8 +185,8 @@ Because per-repo Fine-Grained PATs are disabled in this mode, make sure your pri
 ## Run Locally
 
 ```bash
-git clone https://github.com/mikaeltellhed/cubic-issues.git
-cd cubic-issues
+git clone https://github.com/mikaeltellhed/cubic-hq.git
+cd cubic-hq
 pnpm install
 pnpm dev
 ```

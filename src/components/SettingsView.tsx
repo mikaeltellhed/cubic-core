@@ -602,7 +602,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div className="flex items-center gap-2">
                     <a
-                      href="https://github.com/mikaeltellhed/cubic-issues/issues/new/choose"
+                      href="https://github.com/mikaeltellhed/cubic-hq/issues/new/choose"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5"
@@ -611,7 +611,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       <ExternalLink className="w-3 h-3" />
                     </a>
                     <a
-                      href="https://github.com/mikaeltellhed/cubic-issues"
+                      href="https://github.com/mikaeltellhed/cubic-hq"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="h-[30px] px-3 rounded-[6px] bg-[var(--bg-surface)] border border-[var(--border-default)] hover:bg-[var(--bg-elevated)] text-[12px] text-[var(--text-primary)] inline-flex items-center gap-1.5"
