@@ -1,14 +1,44 @@
 import initSqlJs, { type Database, type SqlJsStatic } from 'sql.js';
 import sqlWasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import type { ReportSourceColumnSchema } from './parser';
+import { validateReadOnlySingleStatement } from './sqlParams';
 
-export interface SqlWorkerRequest {
-  id: number;
-  tables: Record<string, Record<string, unknown>[]>;
-  tableSchemas?: Record<string, ReportSourceColumnSchema[]>;
-  queries: { name: string; sql: string }[];
-  maxRowsPerQuery?: number;
+export { validateReadOnlySingleStatement };
+
+export interface SqlQueryInput {
+  name: string;
+  sql: string;
+  params?: Record<string, string | number | null>;
 }
+
+export type SqlWorkerRequest =
+  | {
+      type?: 'oneshot';
+      id: number;
+      tables: Record<string, Record<string, unknown>[]>;
+      tableSchemas?: Record<string, ReportSourceColumnSchema[]>;
+      queries: SqlQueryInput[];
+      maxRowsPerQuery?: number;
+    }
+  | {
+      type: 'init_session';
+      id: number;
+      sessionId: string;
+      tables: Record<string, Record<string, unknown>[]>;
+      tableSchemas?: Record<string, ReportSourceColumnSchema[]>;
+    }
+  | {
+      type: 'run_session';
+      id: number;
+      sessionId: string;
+      queries: SqlQueryInput[];
+      maxRowsPerQuery?: number;
+    }
+  | {
+      type: 'dispose_session';
+      id: number;
+      sessionId: string;
+    };
 
 export interface SqlQueryResult {
   name: string;
@@ -21,6 +51,7 @@ export interface SqlQueryResult {
 
 export interface SqlWorkerResponse {
   id: number;
+  type?: 'oneshot' | 'init_session' | 'run_session' | 'dispose_session';
   results: Record<string, SqlQueryResult>;
   tableErrors?: Record<string, string>;
   totalDurationMs: number;
@@ -53,99 +84,6 @@ const BUILTIN_TABLE_SCHEMAS: Record<string, string> = {
   cubic_pull_requests:
     '"repo" TEXT, "number" INTEGER, "title" TEXT, "state" TEXT, "draft" INTEGER, "merged" INTEGER, "author" TEXT, "assignees" TEXT, "labels" TEXT, "head_ref" TEXT, "base_ref" TEXT, "additions" INTEGER, "deletions" INTEGER, "changed_files" INTEGER, "comments" INTEGER, "created_at" TEXT, "updated_at" TEXT, "merged_at" TEXT, "closed_at" TEXT, "url" TEXT',
 };
-
-const FORBIDDEN_SQL_KEYWORDS =
-  /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|VACUUM|REINDEX|PRAGMA|SAVEPOINT)\b/i;
-
-/**
- * Strip SQL comments (`-- ...`, `/* ... *\/`) and quoted string/identifier literals so we can
- * accurately validate single-statement read-only SQL without false positives inside string values.
- */
-function stripSqlCommentsAndLiterals(sql: string): string {
-  let out = '';
-  let i = 0;
-  const n = sql.length;
-
-  while (i < n) {
-    const ch = sql[i];
-    const next = sql[i + 1];
-
-    // Line comment
-    if (ch === '-' && next === '-') {
-      i += 2;
-      while (i < n && sql[i] !== '\n') i += 1;
-      out += ' ';
-      continue;
-    }
-
-    // Block comment
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < n && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1;
-      i = Math.min(n, i + 2);
-      out += ' ';
-      continue;
-    }
-
-    // Single-quoted string literal, double-quoted or backtick identifier, or bracketed identifier
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const quote = ch;
-      i += 1;
-      while (i < n) {
-        if (sql[i] === quote) {
-          if (sql[i + 1] === quote) {
-            i += 2;
-            continue;
-          }
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      out += ' "" ';
-      continue;
-    }
-
-    if (ch === '[') {
-      i += 1;
-      while (i < n && sql[i] !== ']') i += 1;
-      i = Math.min(n, i + 1);
-      out += ' "" ';
-      continue;
-    }
-
-    out += ch;
-    i += 1;
-  }
-
-  return out;
-}
-
-/**
- * Strictly validates that a query is a single read-only `SELECT` / `WITH` / `EXPLAIN` statement
- * with zero mutating keywords (`DELETE`, `INSERT`, `UPDATE`, `DROP`, `PRAGMA`, `ATTACH`, etc.)
- * and zero chained statements after `;`.
- */
-export function validateReadOnlySingleStatement(sql: string): string | null {
-  const cleaned = stripSqlCommentsAndLiterals(sql).trim();
-  if (!cleaned) return 'Empty SQL query.';
-
-  // Allow at most a single trailing semicolon; reject any second statement
-  const withoutTrailingSemicolon = cleaned.replace(/;+\s*$/, '');
-  if (withoutTrailingSemicolon.includes(';')) {
-    return 'Only a single read-only SQL statement is allowed per query block.';
-  }
-
-  if (!/^(?:SELECT|WITH|EXPLAIN)\b/i.test(withoutTrailingSemicolon)) {
-    return 'Only read-only SELECT / WITH / EXPLAIN queries are allowed in reports.';
-  }
-
-  if (FORBIDDEN_SQL_KEYWORDS.test(withoutTrailingSemicolon)) {
-    return 'Write, schema, and PRAGMA statements are not allowed in read-only report queries.';
-  }
-
-  return null;
-}
 
 function quoteIdent(ident: string): string {
   return `"${ident.replace(/"/g, '""')}"`;
@@ -319,10 +257,115 @@ function disambiguateResultColumns(cols: string[]): string[] {
   });
 }
 
+const MAX_RESULT_BYTES_PER_QUERY = 8 * 1024 * 1024;
+
+export function createPopulatedDatabase(
+  SQL: SqlJsStatic,
+  tables: Record<string, Record<string, unknown>[]>,
+  tableSchemas?: Record<string, ReportSourceColumnSchema[]>
+): { db: Database; tableErrors: Record<string, string>; durationMs: number } {
+  const start = performance.now();
+  const db = new SQL.Database();
+  const tableErrors: Record<string, string> = {};
+
+  for (const [name, rows] of Object.entries(tables)) {
+    try {
+      populateTable(db, name, rows, tableSchemas?.[name]);
+    } catch (err) {
+      tableErrors[name] = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // Enforce SQLite engine-level read-only mode before running any user-supplied SQL
+  db.run('PRAGMA query_only = ON;');
+
+  return {
+    db,
+    tableErrors,
+    durationMs: Math.round((performance.now() - start) * 10) / 10,
+  };
+}
+
+export function runPreparedQueriesOnOpenDb(
+  db: Database,
+  queries: SqlQueryInput[],
+  maxRowsPerQuery = DEFAULT_MAX_ROWS_PER_QUERY
+): { results: Record<string, SqlQueryResult>; totalDurationMs: number } {
+  const totalStart = performance.now();
+  const results: Record<string, SqlQueryResult> = {};
+
+  for (const q of queries) {
+    const start = performance.now();
+    const validationErr = validateReadOnlySingleStatement(q.sql);
+    if (validationErr) {
+      results[q.name] = {
+        name: q.name,
+        columns: [],
+        rows: [],
+        durationMs: Math.round((performance.now() - start) * 10) / 10,
+        error: validationErr,
+      };
+      continue;
+    }
+
+    try {
+      const stmt = db.prepare(q.sql.trim());
+      try {
+        if (q.params && Object.keys(q.params).length > 0) {
+          stmt.bind(q.params);
+        }
+        const rawCols = stmt.getColumnNames();
+        const cols = disambiguateResultColumns(rawCols);
+        const rows: Record<string, unknown>[] = [];
+        let truncated = false;
+        let approxBytes = 0;
+
+        while (stmt.step()) {
+          if (rows.length >= maxRowsPerQuery || approxBytes >= MAX_RESULT_BYTES_PER_QUERY) {
+            truncated = true;
+            break;
+          }
+          const tuple = stmt.get();
+          const obj: Record<string, unknown> = Object.create(null);
+          for (let c = 0; c < cols.length; c++) {
+            const v = tuple[c];
+            obj[cols[c]] = v;
+            if (typeof v === 'string') approxBytes += v.length * 2;
+            else approxBytes += 16;
+          }
+          rows.push(obj);
+        }
+        results[q.name] = {
+          name: q.name,
+          columns: cols,
+          rows,
+          durationMs: Math.round((performance.now() - start) * 10) / 10,
+          ...(truncated ? { truncated: true } : {}),
+        };
+      } finally {
+        stmt.free();
+      }
+    } catch (err) {
+      results[q.name] = {
+        name: q.name,
+        columns: [],
+        rows: [],
+        durationMs: Math.round((performance.now() - start) * 10) / 10,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  return {
+    results,
+    totalDurationMs: Math.round((performance.now() - totalStart) * 10) / 10,
+  };
+}
+
 export function runQueriesOnDatabase(
   SQL: SqlJsStatic,
   tables: Record<string, Record<string, unknown>[]>,
-  queries: { name: string; sql: string }[],
+  queries: SqlQueryInput[],
   maxRowsPerQuery = DEFAULT_MAX_ROWS_PER_QUERY,
   tableSchemas?: Record<string, ReportSourceColumnSchema[]>
 ): {
@@ -331,85 +374,21 @@ export function runQueriesOnDatabase(
   totalDurationMs: number;
 } {
   const totalStart = performance.now();
-  const db = new SQL.Database();
-  const results: Record<string, SqlQueryResult> = {};
-  const tableErrors: Record<string, string> = {};
+  const { db, tableErrors } = createPopulatedDatabase(SQL, tables, tableSchemas);
 
   try {
-    for (const [name, rows] of Object.entries(tables)) {
-      try {
-        populateTable(db, name, rows, tableSchemas?.[name]);
-      } catch (err) {
-        tableErrors[name] = err instanceof Error ? err.message : String(err);
-      }
-    }
-
-    // Enforce SQLite engine-level read-only mode before running any user-supplied SQL
-    db.run('PRAGMA query_only = ON;');
-
-    for (const q of queries) {
-      const start = performance.now();
-      const validationErr = validateReadOnlySingleStatement(q.sql);
-      if (validationErr) {
-        results[q.name] = {
-          name: q.name,
-          columns: [],
-          rows: [],
-          durationMs: Math.round((performance.now() - start) * 10) / 10,
-          error: validationErr,
-        };
-        continue;
-      }
-
-      try {
-        const stmt = db.prepare(q.sql.trim());
-        try {
-          const rawCols = stmt.getColumnNames();
-          const cols = disambiguateResultColumns(rawCols);
-          const rows: Record<string, unknown>[] = [];
-          let truncated = false;
-          while (stmt.step()) {
-            if (rows.length >= maxRowsPerQuery) {
-              truncated = true;
-              break;
-            }
-            const tuple = stmt.get();
-            const obj: Record<string, unknown> = Object.create(null);
-            for (let c = 0; c < cols.length; c++) {
-              obj[cols[c]] = tuple[c];
-            }
-            rows.push(obj);
-          }
-          results[q.name] = {
-            name: q.name,
-            columns: cols,
-            rows,
-            durationMs: Math.round((performance.now() - start) * 10) / 10,
-            ...(truncated ? { truncated: true } : {}),
-          };
-        } finally {
-          stmt.free();
-        }
-      } catch (err) {
-        results[q.name] = {
-          name: q.name,
-          columns: [],
-          rows: [],
-          durationMs: Math.round((performance.now() - start) * 10) / 10,
-          error: err instanceof Error ? err.message : String(err),
-        };
-      }
-    }
+    const { results } = runPreparedQueriesOnOpenDb(db, queries, maxRowsPerQuery);
+    return {
+      results,
+      tableErrors,
+      totalDurationMs: Math.round((performance.now() - totalStart) * 10) / 10,
+    };
   } finally {
     db.close();
   }
-
-  return {
-    results,
-    tableErrors,
-    totalDurationMs: Math.round((performance.now() - totalStart) * 10) / 10,
-  };
 }
+
+const residentSessions = new Map<string, Database>();
 
 // Web Worker message handler (guarded so this module can also be imported in Node/Vitest tests)
 if (
@@ -422,20 +401,92 @@ if (
     postMessage: (msg: SqlWorkerResponse) => void;
   };
   workerSelf.onmessage = async (event: MessageEvent<SqlWorkerRequest>) => {
-    const { id, tables, tableSchemas, queries, maxRowsPerQuery } = event.data;
+    const req = event.data;
     try {
+      if (req.type === 'dispose_session') {
+        const prev = residentSessions.get(req.sessionId);
+        if (prev) {
+          prev.close();
+          residentSessions.delete(req.sessionId);
+        }
+        workerSelf.postMessage({
+          id: req.id,
+          type: 'dispose_session',
+          results: {},
+          totalDurationMs: 0,
+        });
+        return;
+      }
+
       const SQL = await getSqlJs();
+
+      if (req.type === 'init_session') {
+        const prev = residentSessions.get(req.sessionId);
+        if (prev) {
+          prev.close();
+          residentSessions.delete(req.sessionId);
+        }
+        const { db, tableErrors, durationMs } = createPopulatedDatabase(
+          SQL,
+          req.tables,
+          req.tableSchemas
+        );
+        residentSessions.set(req.sessionId, db);
+        workerSelf.postMessage({
+          id: req.id,
+          type: 'init_session',
+          results: {},
+          tableErrors,
+          totalDurationMs: durationMs,
+        });
+        return;
+      }
+
+      if (req.type === 'run_session') {
+        const db = residentSessions.get(req.sessionId);
+        if (!db) {
+          workerSelf.postMessage({
+            id: req.id,
+            type: 'run_session',
+            results: {},
+            totalDurationMs: 0,
+            fatalError: `SQLite session "${req.sessionId}" is not initialized.`,
+          });
+          return;
+        }
+        const { results, totalDurationMs } = runPreparedQueriesOnOpenDb(
+          db,
+          req.queries,
+          req.maxRowsPerQuery
+        );
+        workerSelf.postMessage({
+          id: req.id,
+          type: 'run_session',
+          results,
+          totalDurationMs,
+        });
+        return;
+      }
+
+      // Default legacy oneshot path
       const { results, tableErrors, totalDurationMs } = runQueriesOnDatabase(
         SQL,
-        tables,
-        queries,
-        maxRowsPerQuery,
-        tableSchemas
+        req.tables,
+        req.queries,
+        req.maxRowsPerQuery,
+        req.tableSchemas
       );
-      workerSelf.postMessage({ id, results, tableErrors, totalDurationMs });
+      workerSelf.postMessage({
+        id: req.id,
+        type: 'oneshot',
+        results,
+        tableErrors,
+        totalDurationMs,
+      });
     } catch (err) {
       workerSelf.postMessage({
-        id,
+        id: req.id,
+        type: req.type ?? 'oneshot',
         results: {},
         totalDurationMs: 0,
         fatalError: err instanceof Error ? err.message : String(err),

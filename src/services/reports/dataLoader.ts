@@ -151,17 +151,15 @@ export async function loadReportSources(
     const usedDedicatedToken = Boolean(tokenRecord?.token);
 
     // Enforce explicit cross-repository approval when a report references a different repo.
-    // Same-org reads are auto-approved when either:
-    //  1. A dedicated Fine-Grained PAT for `dataRepo` is explicitly bound in Settings, OR
-    //  2. The report itself lives in a private repo of the same org (zero-click UX for
-    //     self-hosted GitHub Apps granted Contents: Read-only on selected data repos).
-    // Public repos and cross-org reads always require explicit consent.
+    // Same-org reads are auto-approved ONLY when the report itself lives in a private repo
+    // of the same organization. Public or unknown host repos and cross-org reads always
+    // require explicit pair consent regardless of saved tokens.
     const contextOwner = contextRepoFullName?.split('/')[0]?.toLowerCase();
     const sameOrg = Boolean(contextOwner && contextOwner === owner.toLowerCase());
     const isCrossRepo =
       Boolean(contextRepoFullName) &&
       repoFullName.toLowerCase() !== contextRepoFullName!.toLowerCase();
-    const autoApprovedSameOrg = sameOrg && (usedDedicatedToken || contextRepoIsPrivate);
+    const autoApprovedSameOrg = sameOrg && contextRepoIsPrivate;
     if (isCrossRepo && !autoApprovedSameOrg) {
       const grantKey = `${contextRepoFullName!.toLowerCase()}->${repoFullName.toLowerCase()}`;
       const grant = await db.reportSourceGrants.get(grantKey);

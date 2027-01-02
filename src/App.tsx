@@ -82,7 +82,12 @@ import type {
 } from './types/github';
 import { DEFAULT_DISPLAY, DEFAULT_FILTERS } from './types/github';
 import { getIssueNativeState, getIssuePriority } from './utils/priority';
-import { buildAppUrl, parseAppUrl, type ProjectSlug } from './utils/router';
+import {
+  buildAppUrl,
+  extractReportStateSearch,
+  parseAppUrl,
+  type ProjectSlug,
+} from './utils/router';
 
 export function App() {
   const initialRoute = useMemo(
@@ -93,6 +98,11 @@ export function App() {
   const [openIssueId, setOpenIssueId] = useState<string | null>(initialRoute.openIssueId);
   const [openPrId, setOpenPrId] = useState<string | null>(initialRoute.openPrId ?? null);
   const [openReportId, setOpenReportId] = useState<string | null>(initialRoute.openReportId ?? null);
+  const [reportStateSearch, setReportStateSearch] = useState<string>(() =>
+    initialRoute.openReportId ? extractReportStateSearch(window.location.search) : ''
+  );
+  const reportStateHistoryModeRef = useRef<'replace' | 'push'>('replace');
+  const prevOpenReportIdRef = useRef<string | null>(initialRoute.openReportId ?? null);
   const [activeTab, setActiveTab] = useState<IssueTab>(initialRoute.activeTab);
   const [prTab, setPrTab] = useState<PullRequestTab>(initialRoute.prTab ?? 'open');
   const [pendingProjectSlug, setPendingProjectSlug] = useState<ProjectSlug | null>(
@@ -146,16 +156,17 @@ export function App() {
       const targetUrl = postAuthPath ?? window.location.pathname;
       window.history.replaceState({}, document.title, targetUrl);
       if (postAuthPath) {
-        const parsed = parseAppUrl(
-          new URL(postAuthPath, window.location.origin).pathname,
-          new URL(postAuthPath, window.location.origin).search
-        );
+        const postUrl = new URL(postAuthPath, window.location.origin);
+        const parsed = parseAppUrl(postUrl.pathname, postUrl.search);
         setNav(parsed.nav);
         setActiveTab(parsed.activeTab);
         setPrTab(parsed.prTab ?? 'open');
         setOpenIssueId(parsed.openIssueId);
         setOpenPrId(parsed.openPrId ?? null);
         setOpenReportId(parsed.openReportId ?? null);
+        setReportStateSearch(
+          parsed.openReportId ? extractReportStateSearch(postUrl.search) : ''
+        );
         setPendingProjectSlug(parsed.projectSlug);
         if (parsed.openIssueId || parsed.openPrId || parsed.openReportId) setDeepLinkLoading(true);
         if (parsed.orgParam) {
@@ -389,6 +400,9 @@ export function App() {
       setOpenIssueId(parsed.openIssueId);
       setOpenPrId(parsed.openPrId ?? null);
       setOpenReportId(parsed.openReportId ?? null);
+      setReportStateSearch(
+        parsed.openReportId ? extractReportStateSearch(window.location.search) : ''
+      );
       setPendingProjectSlug(parsed.projectSlug);
       setSelectedIds([]);
       if (parsed.orgParam) {
@@ -402,7 +416,7 @@ export function App() {
       if (parsed.openPrId) {
         void syncEngine.resolveDeepLinkPullRequest(parsed.openPrId);
       }
-      if (parsed.openReportId) {
+      if (parsed.openReportId && parsed.openReportId !== prevOpenReportIdRef.current) {
         void syncEngine.resolveDeepLinkDiscussion(parsed.openReportId);
       }
       if (parsed.projectSlug) {
@@ -412,6 +426,30 @@ export function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  // Reset report state search when navigating away from or switching between reports
+  // (preserve `?r.*` when canonicalizing a temporary `repo#num` deep-link ID to the same discussion's canonical ID)
+  useEffect(() => {
+    const prev = prevOpenReportIdRef.current;
+    if (prev !== openReportId) {
+      const isCanonicalizingSameReport =
+        Boolean(prev && openReportId) &&
+        allDiscussions.some((d) => d.id === openReportId && `${d.repoFullName}#${d.number}` === prev);
+      if (!isHandlingPopStateRef.current && !isCanonicalizingSameReport) {
+        setReportStateSearch('');
+      }
+      prevOpenReportIdRef.current = openReportId;
+    }
+  }, [openReportId, allDiscussions]);
+
+  const handleReportStateSearchChange = useCallback(
+    (nextSearch: string, mode: 'replace' | 'push' = 'replace') => {
+      const cleaned = extractReportStateSearch(nextSearch);
+      reportStateHistoryModeRef.current = mode;
+      setReportStateSearch((prev) => (prev === cleaned ? prev : cleaned));
+    },
+    []
+  );
 
   // Sync application navigation state -> browser History URL & document title
   useEffect(() => {
@@ -424,21 +462,27 @@ export function App() {
       openIssueId,
       openPrId,
       openReportId,
+      reportStateSearch,
       prTab,
       activeOrg,
       activeRepo,
       projects: allProjects,
     });
     const currentUrl = window.location.pathname + window.location.search;
+    const samePathname = nextUrl.split('?')[0] === window.location.pathname;
 
     if (isHandlingPopStateRef.current) {
       isHandlingPopStateRef.current = false;
     } else if (nextUrl !== currentUrl) {
-      if (!urlInitializedRef.current) {
+      if (
+        !urlInitializedRef.current ||
+        (samePathname && openReportId && reportStateHistoryModeRef.current === 'replace')
+      ) {
         window.history.replaceState(null, '', nextUrl);
       } else {
         window.history.pushState(null, '', nextUrl);
       }
+      reportStateHistoryModeRef.current = 'replace';
     }
     urlInitializedRef.current = true;
 
@@ -502,6 +546,7 @@ export function App() {
     openIssueId,
     openPrId,
     openReportId,
+    reportStateSearch,
     activeOrg,
     activeRepo,
     allProjects,
@@ -993,6 +1038,8 @@ export function App() {
 
       if (isEditable) return;
       if (commandOpen || createOpen || connectOpen || shortcutsOpen) return;
+      // Suppress global shortcuts & Escape navigation whenever an interactive report overlay/dialog is open
+      if (document.querySelector('dialog[open], [data-cubic-overlay="true"]')) return;
 
       const key = e.key.toLowerCase();
 
@@ -1197,6 +1244,8 @@ export function App() {
               <ReportDetailView
                 key={openReportId}
                 reportId={openReportId}
+                reportStateSearch={reportStateSearch}
+                onReportStateSearchChange={handleReportStateSearchChange}
                 onBack={() => setOpenReportId(null)}
                 onOpenIssue={handleOpenIssue}
                 onCanonicalizeReportId={setOpenReportId}

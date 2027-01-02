@@ -21,14 +21,17 @@ interface ReportDataTableProps {
   result?: SqlQueryResult;
   sqlText?: string;
   compactMargin?: boolean;
+  rowKey?: string;
+  onRowClick?: (row: Record<string, unknown>, anchorEl: HTMLElement | null) => void;
+  isRowActive?: (row: Record<string, unknown>) => boolean;
   onClickIssueRef?: (issueNumber: number) => void;
 }
 
 type SemanticTone = 'green' | 'red' | 'amber' | 'blue' | 'neutral';
 
 const TONE_PILL_CLASS: Record<SemanticTone, string> = {
-  green: 'text-[var(--success)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)]',
-  red: 'text-[var(--danger)] bg-[var(--danger-soft)]',
+  green: 'text-[var(--success-fg)] bg-[var(--success-soft)]',
+  red: 'text-[var(--danger-fg)] bg-[var(--danger-soft)]',
   amber: 'text-[var(--warning-fg)] bg-[var(--warning-soft)]',
   blue: 'text-[var(--accent-fg)] bg-[var(--accent-soft)]',
   neutral: 'text-[var(--text-secondary)] bg-[var(--bg-hover)]',
@@ -403,7 +406,7 @@ const InlineCellSparkline: React.FC<{
                 : formatReportValue(hoveredPoint.value, format ?? 'number', precision)}
             </span>
           </div>,
-          document.body
+          (svgRef.current?.closest('dialog') as HTMLElement | null) ?? document.body
         )}
     </>
   );
@@ -414,6 +417,9 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
   result,
   sqlText,
   compactMargin = false,
+  rowKey,
+  onRowClick,
+  isRowActive,
   onClickIssueRef,
 }) => {
   const [search, setSearch] = useState('');
@@ -746,11 +752,41 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
 
   const isFramed = config.framed === true;
 
-  const renderDataRow = (row: Record<string, unknown>, rIdx: number) => (
-    <tr
-      key={rIdx}
-      className="border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]/60 transition-colors"
-    >
+  const renderDataRow = (row: Record<string, unknown>, rIdx: number) => {
+    const stableKey =
+      rowKey && row[rowKey] !== undefined && row[rowKey] !== null
+        ? `${String(row[rowKey])}::${rIdx}`
+        : String(rIdx);
+    const active = isRowActive ? isRowActive(row) : false;
+    return (
+      <tr
+        key={stableKey}
+        tabIndex={onRowClick ? 0 : undefined}
+        onKeyDown={
+          onRowClick
+            ? (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onRowClick(row, e.currentTarget);
+                }
+              }
+            : undefined
+        }
+        onClick={
+          onRowClick
+            ? (e) => {
+                // Don't hijack clicks on links or issue ref buttons inside the row
+                if ((e.target as HTMLElement | null)?.closest('a, button')) return;
+                e.stopPropagation();
+                onRowClick(row, e.currentTarget);
+              }
+            : undefined
+        }
+        className={`border-b border-[var(--border-subtle)] last:border-b-0 transition-colors ${
+          onRowClick ? 'cursor-pointer' : ''
+        } ${active ? 'bg-[var(--bg-selected-row)]' : 'hover:bg-[var(--bg-hover)]/60'}`}
+      >
       {columns.map((col, colIdx) => {
         const isNumeric = col.align === 'right' || (!col.align && numericCols.has(col.key));
         const edgePad = !isFramed
@@ -779,7 +815,8 @@ export const ReportDataTable: React.FC<ReportDataTableProps> = ({
         );
       })}
     </tr>
-  );
+    );
+  };
 
   const showHeader = Boolean(
     config.title || config.subtitle || config.rightLabel || config.search !== false || sqlText

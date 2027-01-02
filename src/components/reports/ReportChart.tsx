@@ -1,14 +1,15 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Code2 } from 'lucide-react';
 import type { Markish } from '@observablehq/plot';
 import type { ReportChartConfig } from '../../services/reports/parser';
 import { formatReportValue, type SqlQueryResult } from '../../services/reports/sqlEngine';
 
-interface ReportChartProps {
+export interface ReportChartProps {
   config: ReportChartConfig;
   result?: SqlQueryResult;
   sqlText?: string;
   compactMargin?: boolean;
+  onClickRow?: (row: Record<string, unknown>, anchorEl: HTMLElement | null) => void;
 }
 
 const SERIES_PALETTE = [
@@ -27,6 +28,7 @@ const ISO_DATETIME_RE =
   /^\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
 const DAY_MS = 86_400_000;
 const MAX_DATE_GAP_DAYS = 730;
+const MAX_DATE_GAP_TOTAL_POINTS = 25_000;
 
 function maybeParseDate(val: unknown): unknown {
   if (typeof val !== 'string') return val;
@@ -202,6 +204,11 @@ function insertCalendarDateGaps(
     ? Array.from(new Set(rows.map((r) => r[seriesField])))
     : [undefined];
 
+  // Bound total expanded points to prevent high-cardinality series × wide date spans from freezing main thread
+  if (seriesKeys.length * (spanDays + 1) > MAX_DATE_GAP_TOTAL_POINTS) {
+    return rows;
+  }
+
   const existing = new Set<string>();
   for (const r of rows) {
     const x = r[xField];
@@ -240,7 +247,10 @@ export const ReportChart: React.FC<ReportChartProps> = ({
   result,
   sqlText,
   compactMargin = false,
+  onClickRow,
 }) => {
+  const onClickRowRef = useRef(onClickRow);
+  onClickRowRef.current = onClickRow;
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const areaGradId = `cubic-area-grad-${reactId}`;
 
@@ -259,7 +269,7 @@ export const ReportChart: React.FC<ReportChartProps> = ({
       config.type === 'line' || config.type === 'area' || config.type === 'scatter';
 
     const mapped = result.rows.map((row) => {
-      const copy: Record<string, unknown> = { ...row };
+      const copy: Record<string, unknown> = { ...row, __sourceRow: row };
       if (isHorizontal) {
         copy[config.x] = toFiniteNumberOrNull(row[config.x]);
       } else {
@@ -628,6 +638,19 @@ export const ReportChart: React.FC<ReportChartProps> = ({
         plotEl.querySelectorAll('g[aria-label="tip"]').forEach((g) => {
           (g as SVGElement).style.color = textPrimary;
         });
+
+        // Interactive mark click -> dispatch original SQL source row (never synthetic gap rows)
+        if (onClickRowRef.current) {
+          plotEl.style.cursor = 'pointer';
+          plotEl.addEventListener('click', (ev) => {
+            const hovered = (plotEl as unknown as { value?: Record<string, unknown> }).value;
+            const sourceRow = hovered?.__sourceRow as Record<string, unknown> | undefined;
+            if (sourceRow && onClickRowRef.current) {
+              const targetEl = (ev.target as HTMLElement | null) ?? (plotEl as unknown as HTMLElement);
+              onClickRowRef.current(sourceRow, targetEl);
+            }
+          });
+        }
         hostEl.replaceChildren(plotEl);
       })
       .catch((err) => {

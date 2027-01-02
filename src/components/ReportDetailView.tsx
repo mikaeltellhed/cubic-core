@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { db } from '../db/database';
-import { parseReportMarkdown } from '../services/reports/parser';
+import { compileReport } from '../services/reports/compiler';
 import { syncEngine } from '../services/syncEngine';
 import { buildReportShareUrl } from '../utils/router';
 import { formatFullDate, formatRelativeDate } from '../utils/time';
@@ -30,6 +30,8 @@ import { ReportRenderer, type ReportEngineStatus } from './reports/ReportRendere
 
 interface ReportDetailViewProps {
   reportId: string;
+  reportStateSearch?: string;
+  onReportStateSearchChange?: (nextSearch: string, mode?: 'replace' | 'push') => void;
   onBack: () => void;
   onOpenIssue: (issueId: string) => void;
   onCanonicalizeReportId?: (canonicalId: string) => void;
@@ -38,6 +40,8 @@ interface ReportDetailViewProps {
 
 export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   reportId,
+  reportStateSearch = '',
+  onReportStateSearchChange,
   onBack,
   onOpenIssue,
   onCanonicalizeReportId,
@@ -100,7 +104,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   const [editError, setEditError] = useState<string | null>(null);
 
   const reportStructure = useMemo(
-    () => parseReportMarkdown(discussion?.body ?? '', discussion?.repoFullName),
+    () => compileReport(discussion?.body ?? '', discussion?.repoFullName),
     [discussion?.body, discussion?.repoFullName]
   );
   const isDashboardLayout = reportStructure.layout === 'dashboard';
@@ -178,6 +182,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // Yield to any open interactive report overlay (modal/drawer/popover) — one Escape per layer!
+      if (document.querySelector('dialog[open], [data-cubic-overlay="true"]')) return;
       if (enginePopoverOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -252,7 +258,7 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
     if (!discussion) return;
     const text =
       kind === 'cubic'
-        ? buildReportShareUrl(discussion.repoFullName, discussion.number)
+        ? buildReportShareUrl(discussion.repoFullName, discussion.number, reportStateSearch)
         : discussion.url;
     try {
       await navigator.clipboard.writeText(text);
@@ -790,6 +796,8 @@ export const ReportDetailView: React.FC<ReportDetailViewProps> = ({
                 repoFullName={discussion.repoFullName}
                 defaultBranch={repo?.defaultBranch}
                 refreshNonce={refreshNonce}
+                reportStateSearch={reportStateSearch}
+                onReportStateSearchChange={onReportStateSearchChange}
                 onEngineStatus={setEngineStatus}
                 onClickIssueRef={(num) => onOpenIssue(`${discussion.repoFullName}#${num}`)}
               />

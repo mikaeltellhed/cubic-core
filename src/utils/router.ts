@@ -373,6 +373,21 @@ export function parseAppUrl(pathname: string, search = ''): ParsedRoute {
   return fallback;
 }
 
+/** Extract only namespaced `?r.*` interactive report state query parameters */
+export function extractReportStateSearch(search: string): string {
+  if (!search) return '';
+  const raw = new URLSearchParams(search);
+  const filtered = new URLSearchParams();
+  let count = 0;
+  for (const [k, v] of raw.entries()) {
+    if (k.startsWith('r.') && k.length > 2) {
+      filtered.append(k, v);
+      count += 1;
+    }
+  }
+  return count > 0 ? `?${filtered.toString()}` : '';
+}
+
 function appendOrgQuery(path: string, activeOrg: string | 'all'): string {
   if (!activeOrg || activeOrg === 'all') return path;
   return `${path}?org=${encodeURIComponent(activeOrg)}`;
@@ -385,6 +400,7 @@ export function buildAppUrl(params: {
   openIssueId: string | null;
   openPrId?: string | null;
   openReportId?: string | null;
+  reportStateSearch?: string;
   activeOrg: string | 'all';
   activeRepo: string | 'all';
   projects?: GitHubProject[];
@@ -396,6 +412,7 @@ export function buildAppUrl(params: {
     openIssueId,
     openPrId = null,
     openReportId = null,
+    reportStateSearch = '',
     activeOrg,
     activeRepo,
     projects = [],
@@ -408,7 +425,8 @@ export function buildAppUrl(params: {
       const repoFullName = openReportId.slice(0, tildeIdx);
       const num = Number(openReportId.slice(tildeIdx + 1));
       if (repoFullName.includes('/') && Number.isFinite(num) && num > 0) {
-        return `/${repoFullName}/reports/${num}`;
+        const cleanSearch = extractReportStateSearch(reportStateSearch);
+        return `/${repoFullName}/reports/${num}${cleanSearch}`;
       }
     }
   }
@@ -554,10 +572,15 @@ export function buildMilestoneShareUrl(milestone: {
   return `${origin}/${milestone.repoFullName}/milestones`;
 }
 
-export function buildReportShareUrl(repoFullName: string, number: number): string {
+export function buildReportShareUrl(
+  repoFullName: string,
+  number: number,
+  reportStateSearch?: string
+): string {
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cubicissues.dev';
   if (repoFullName && number > 0) {
-    return `${origin}/${repoFullName}/reports/${number}`;
+    const cleanSearch = reportStateSearch ? extractReportStateSearch(reportStateSearch) : '';
+    return `${origin}/${repoFullName}/reports/${number}${cleanSearch}`;
   }
   return `${origin}/${repoFullName}/reports`;
 }

@@ -1,0 +1,123 @@
+# Cubic Interactive Reports v2 — Coding Agent Reference
+
+> Authoritative compact reference for coding agents building, validating, and iterating on Cubic Interactive Reports (stored in GitHub Discussions or `.cubic/reports/*.md`).
+> Full human docs: https://docs.cubicissues.dev/reports
+
+## 1. Mental Model & Authoring Workflow
+
+**Mental model:** Declare `state` → Query data with standard SQLite (`$param`) → Compose views (19 name-as-key primitives) → Change state with atomic actions.
+
+**Recommended coding-agent loop:**
+1. Inspect live schema if unsure of a prop or icon: `pnpm report:check --schema` or `pnpm report:check --schema button`
+2. Write the report Markdown (starting from `docs/examples/nightly-eval-explorer.md` for complex dashboards)
+3. Validate SQL, bindings, and inspect sample rows:
+   `pnpm report:check report.md --data results=fixture.json --rows case_cards:3`
+4. Prove interactive clicks and overlays work end-to-end:
+   `pnpm report:check report.md --data results=fixture.json --click eval_cases@007.compare --click eval_cases@007.trends --render`
+5. Visually verify in Light & Dark mode (optional):
+   `pnpm report:preview report.md --data results=fixture.json` (opens `http://localhost:5175/__preview`)
+
+---
+
+## 2. Frontmatter (`sources:` & `state:`)
+
+```yaml
+---
+reportVersion: 2
+title: Nightly Eval Explorer
+layout: dashboard                 # report (default, with outline) | dashboard (wide canvas)
+sources:
+  results:
+    repo: org/eval-results        # defaults to Discussion repo if omitted
+    path: nightly/results.json    # single file OR directory (e.g. runs/)
+    format: json                  # optional: json | jsonl | ndjson | csv
+    pathKey: items                # optional dot-path into JSON object
+    limit: 60                     # max files for directory paths (1..200)
+    columns:                      # prevents SQL errors on empty [] files; list or { col: type } map
+      - { name: run_date, type: TEXT }
+      - { name: score, type: REAL }
+state:
+  model:         { type: "string?",  default: null, url: true }
+  outcome:       { type: "string?",  default: null, url: true }
+  search:        { type: string,     default: "",   url: q }
+  selected_case: { type: "string?",  default: null, url: case }
+  compare_cases: { type: "string[]", default: [],   url: cmp, maxItems: 6 }
+  trend_days:    { type: number,     default: 30,   url: days, enum: [7, 30, 90] }
+  only_failed:   { type: boolean,    default: false }
+  from_date:     { type: "string?",  default: null }
+  to_date:       { type: "string?",  default: null }
+---
+```
+
+- **State types:** `string`, `string?`, `number`, `number?`, `boolean`, `boolean?`, `string[]`, `number[]`, `date_range`.
+- **Always provide `type`** when `default` is `null` or `[]`, and **always quote** `"string[]"`, `"number[]"`, `"string?"` inside YAML flow mappings `{ ... }`.
+- **URL params:** `url: true` serializes as `?r.<name>=...`; `url: alias` serializes as `?r.<alias>=...` (arrays repeat the param).
+- **Built-in SQLite tables (always available):** `cubic_issues`, `cubic_pull_requests`.
+
+---
+
+## 3. Standard SQLite Rules
+
+- Single read-only `SELECT` / `WITH` / `EXPLAIN` per `` ```sql <name> `` block (no writes, DDL, PRAGMA, or chained `;`).
+- Bind state vars directly with `$var`:
+  - Nullable scalar: `WHERE ($model IS NULL OR model = $model)`
+  - Array (`string[]` / `number[]`): `WHERE case_id IN (SELECT value FROM json_each($compare_cases))` and `json_array_length($compare_cases) = 0`
+  - Inclusive N-day window: `WHERE run_date >= DATE((SELECT MAX(run_date) FROM results), '-' || ($trend_days - 1) || ' days')`
+  - Date range scalar pair: `WHERE ($from_date IS NULL OR run_date >= $from_date) AND ($to_date IS NULL OR run_date <= $to_date)`
+  - Date range object: `WHERE (json_extract($dates, '$.start') IS NULL OR run_date >= json_extract($dates, '$.start'))`
+- **Forbidden SQL traps:** dotted params (`$row.col` — use `match:` instead), `ORDER BY $param` (use `CASE WHEN`), nullable `LIMIT $param` (use `COALESCE($lim, 100)`), unquoted reserved words (`"case"`, `"group"`, `"commit"`, `"order"`).
+- **Lazy overlay queries:** Queries referenced only inside an `overlay` automatically defer until the overlay opens.
+
+---
+
+## 4. Top-Level Fences & 19 Composable Primitives
+
+| Fence | Top-Level Shape |
+|---|---|
+| `` ```sql <name> `` | Single read-only SQLite query |
+| `` ```controls `` | YAML list of control nodes (`- select:`, `- search:`, `- toggle:`, `- date_range:`, `- button:`) |
+| `` ```repeat `` | YAML object (`query` or `fromJson`, `rowKey`, `as`, `layout`, `item:`) |
+| `` ```overlay `` | YAML object (`bind`, `presentation: modal\|drawer\|popover`, `size: sm\|md\|lg\|xl`, `title`, `subtitle`, `children:`) |
+| `` ```view `` | YAML object (`when:`, plus one name-as-key root node like `stack:`, `row:`, `grid:`) |
+| `` ```kpi `` / `` ```chart `` / `` ```table `` | Top-level visualization config |
+
+### Key Primitives & Copyable YAML
+
+- **Layout:**
+  - `row: { gap: none|xs|sm|md|lg, justify: start|between|end|center, align: start|center|end|stretch, wrap: true, reveal: always|hover, children: [...] }`
+  - `stack: { gap, align, framed: true, divided: true, tone: default|muted|info|success|warning|danger, reveal: always|hover, onClick: ..., children: [...] }`
+  - `grid: { columns: 1|2|3|4, gap, children: [...] }`
+  - `details: { label: "Show logs", defaultOpen: false, children: [...] }`
+  - `repeat: { id: list_id, query: q, match: { col: row.col }, rowKey: id, as: item_alias, layout: list|grid, columns: 2|3|4, pageSize: 25, emptyText: "...", onClick: ..., item: { ... } }`
+- **Controls:**
+  - `select: { bind: model, as: dropdown|segmented, label: Model, optionsQuery: models_list, valueField: model, labelField: model, placeholder: "All", clearable: true }` (binds to `string[]`/`number[]` automatically become multi-select)
+  - `search: { bind: search, placeholder: "Filter..." }` (bind must be `string`/`string?`)
+  - `toggle: { bind: only_failed, label: "Only failed" }` (bind must be `boolean`/`boolean?`)
+  - `date_range: { bind: [from_date, to_date], label: "Window" }` (or single `date_range` var)
+  - `button: { id: trends, icon: chart-line, iconOnly: true, label: "Inspect trends", tooltip: "Open 30d modal", variant: primary|subtle|ghost, reveal: always|hover, active: "expr", onClick: ..., href: "https://..." }`
+- **Display:**
+  - `text: { value: "{{row.name}}", size: xs|sm|md|lg, weight: normal|medium|semibold, tone, mono: true, block: true, maxHeight: 240, href }`
+  - `markdown: { value: "**{{row.title}}**" }`
+  - `badge: { value: "{{row.outcome}}", tone: "{{row.tone}}" }`
+  - `progress: { value: "{{row.pass_rate}}", max: 1, label: "30d pass", format: percent, tone: success, width: 110 }`
+  - `sparkline: { fromJson: row.history_json, format: percent, tone: success, nullLabel: "No run", width: 120 }`
+  - `kpi: { variant: frameless|cards|minimal, items: [{ query: summary, value: total, label: "Total", format: integer }, { label: "Literal", value: "{{queries.meta.first.score}}", format: percent }] }`
+  - `chart: { query, match, type: line|area|bar|bar_horizontal|scatter|stacked_bar, x, y, series, color, colors, title, yFormat, yPrecision, yDomain, curve: monotone|straight|step, dateGaps: true, height: 240, referenceLines, referenceBands, onClick }`
+  - `table: { query, match, title, subtitle, rightLabel, groupBy, columns, search, pageSize, sortBy, sortDir, rowKey, onRowClick, active }`
+
+### Curated Icon Names (36, literal-only)
+`chart-line`, `bar-chart`, `trending-up`, `trending-down`, `activity`, `git-compare`, `layers`, `sparkles`, `table`, `eye`, `external-link`, `arrow-up-right`, `chevron-right`, `chevron-down`, `filter`, `sliders`, `search`, `refresh`, `rotate-ccw`, `copy`, `download`, `plus`, `minus`, `check`, `x`, `info`, `alert-triangle`, `alert-circle`, `check-circle`, `x-circle`, `clock`, `calendar`, `code`, `link`, `star`, `pin`
+
+---
+
+## 5. Expressions, Actions & Common Mistakes
+
+- **Scopes:** `state.<var>`, `row.<col>` (or `<as>.<col>`; clicked row in chart `onClick` / table `onRowClick`), `queries.<name>.first.<col> | .count | .loading | .truncated`.
+- **Pipes:** `number`, `integer`, `percent`, `percent_points`, `signed_percent`, `signed_percent_points`, `signed_number`, `currency`, `duration_s`, `bytes`, `compact`, `date`.
+- **Top 6 Mistakes to Avoid:**
+  1. **Unquoted string literals in actions:** Write `set: { outcome: "'Failed'" }`, NOT `set: { outcome: Failed }`.
+  2. **Unquoted templates or `!` in YAML:** Write `value: "{{row.x}}"` and `when: "!state.flag"`, never bare `value: {{row.x}}`.
+  3. **Unquoted array types in flow maps:** Write `{ type: "string[]", default: [] }`, NOT `{ type: string[] }`.
+  4. **Using `column:` on KPI items:** Query-backed KPI items use `value: <sql_column_name>`, NOT `column:`.
+  5. **Forgetting `label:` on icon-only buttons:** `label` is always required (used as `aria-label` and tooltip).
+  6. **Overlay closing:** Overlays close when their bound state is `null`, `""`, `false`, or `[]`.

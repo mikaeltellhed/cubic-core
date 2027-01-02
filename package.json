@@ -1,6 +1,6 @@
 {
   "name": "cubic-issues",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.29.1",
@@ -15,7 +15,8 @@
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "report:check": "node scripts/cubic-report.mjs check"
+    "report:check": "node scripts/cubic-report.mjs check",
+    "report:preview": "node scripts/cubic-report-preview.mjs"
   },
   "dependencies": {
     "@observablehq/plot": "^0.6.19",
@@ -27,7 +28,8 @@
     "marked": "^15.0.7",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "sql.js": "^1.17.0"
+    "sql.js": "^1.17.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.9",
