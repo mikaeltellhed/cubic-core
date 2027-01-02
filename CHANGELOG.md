@@ -6,11 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-02
+
 ### Added
 - **Interactive Reports Compact Bars, Per-Point Sparklines, Dynamic Text Tone & Row Expansion**:
   - Extended `sparkline` with `type: line | bar` (default `30px` height and `12px` `maxBarWidth`, optional `slots`, right-aligned so latest runs line up across rows, zero axes/legends/titles), `fromJson` object arrays or `query` + `match:` (`valueField`, `labelField`, `toneField`), per-point/bar semantic tones (preserved on `null` runs), dialog-aware hover/focus tooltips, roving-tabindex keyboard navigation, and `onClick` (testable headlessly via `pnpm report:check --click <id>[<idx>]`).
   - Allowed dynamic template expressions on `text.tone` (e.g. `tone: "{{row.tone}}"`) while keeping strict validation on static literals.
   - Added inline `expand:` support on `repeat` rows with a built-in leading chevron toggle, click-row-to-expand, lazy panel mounting, and keyboard/ARIA support.
+- **OAuth-Only Self-Hosting Mode (`DISABLE_PAT`)**:
+  - Added `DISABLE_PAT=true` (Worker) and `VITE_DISABLE_PAT=true` (frontend) configuration to enforce OAuth-only sign-in and disable Personal Access Token login & data-token entry for private organization deployments.
+  - Expanded self-hosting documentation with private organization GitHub App setup, permission-intersection notes, and OAuth-only deployment steps.
+- **Restructured Multi-Page Reports Documentation**:
+  - Split the monolithic Reports guide into a clean multi-page section (`/reports/`, `/reports/data-and-sql`, `/reports/interactive`, `/reports/components`, `/reports/cli-and-recipes`) with polished VitePress theming, updated `README.md`, and synchronized `/llms.txt` & `/llms-reports.txt`.
 
 ### Changed
 - **Bar Chart Axis Ordering**: Categorical `bar`, `stacked_bar`, and `bar_horizontal` charts now preserve SQL query row order by default (so chronological labels like `12-31` stay before `01-02`) instead of sorting labels alphabetically. Existing reports relying on implicit alphabetical sorting or `ORDER BY ... DESC` should add an explicit `ORDER BY` in the desired display order.
@@ -91,7 +98,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Security Hardening**: Strict Content Security Policy (`public/_headers`), HTML escaping & DOM sanitization on untrusted Markdown, account-bound outbox mutations, full local cache wipe + cross-tab sync on logout, and automated regression tests (`worker/index.test.ts`, `src/services/security.test.ts`, `src/services/syncEngine.test.ts`).
 - **Open-Source Community Setup**: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, Issue & PR templates, Dependabot, and GitHub Actions CI.
 
-[Unreleased]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.1.0...v0.2.0
