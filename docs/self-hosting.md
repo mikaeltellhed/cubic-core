@@ -120,7 +120,7 @@ Secrets persist across all future deploys and tag upgrades.
 2. Click **+ Add → Custom Domain**.
 3. Enter **`cubic.yourdomain.com`** and click **Add domain**.
 4. Cloudflare automatically creates the DNS record and provisions an SSL/TLS certificate (usually within 1–2 minutes) — no manual `CNAME` or Worker Route is needed.
-5. Visit **`https://cubic.yourdomain.com`** and click **Sign in with GitHub**.
+5. Visit **`https://cubic.yourdomain.com`** and click **Continue with GitHub**.
 
 Double-check that your GitHub App's **Callback URL** matches `https://cubic.yourdomain.com/api/auth/callback` exactly.
 

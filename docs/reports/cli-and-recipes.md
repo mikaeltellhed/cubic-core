@@ -85,13 +85,28 @@ jobs:
           OWNER="${REPO%/*}"
           NAME="${REPO#*/}"
           REPO_ID=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){id}}' -f o="$OWNER" -f r="$NAME" --jq '.data.repository.id')
-          CAT_ID=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){discussionCategories(first:20){nodes{id slug}}}}' -f o="$OWNER" -f r="$NAME" --jq ".data.repository.discussionCategories.nodes[] | select(.slug==\"$CATEGORY_SLUG\") | .id")
+          CAT_ID=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){discussionCategories(first:50){nodes{id slug}}}}' -f o="$OWNER" -f r="$NAME" | jq -r --arg slug "$CATEGORY_SLUG" '.data.repository.discussionCategories.nodes[] | select(.slug == $slug) | .id')
+          if [ -z "$CAT_ID" ]; then
+            echo "Error: Discussion category '$CATEGORY_SLUG' not found" >&2
+            exit 1
+          fi
+
+          # Paginate Discussions strictly within the target category
+          DISCUSSIONS=$(gh api graphql --paginate \
+            -f query='query($o:String!,$r:String!,$cat:ID!,$endCursor:String){repository(owner:$o,name:$r){discussions(first:100,categoryId:$cat,after:$endCursor){nodes{id title} pageInfo{hasNextPage endCursor}}}}' \
+            -f o="$OWNER" -f r="$NAME" -f cat="$CAT_ID" \
+            | jq -s '[.[].data.repository.discussions.nodes[]]')
 
           for file in .cubic/reports/*.md; do
             TITLE=$(awk '/^title:/{sub(/^title:[[:space:]]*/, ""); gsub(/^["'\'']|["'\'']$/, ""); print; exit}' "$file")
             [ -z "$TITLE" ] && TITLE=$(basename "$file" .md)
 
-            EXISTING_ID=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){discussions(first:100){nodes{id title}}}}' -f o="$OWNER" -f r="$NAME" --jq ".data.repository.discussions.nodes[] | select(.title==\"$TITLE\") | .id" | head -n 1)
+            MATCH_COUNT=$(printf '%s' "$DISCUSSIONS" | jq --arg title "$TITLE" '[.[] | select(.title == $title)] | length')
+            if [ "$MATCH_COUNT" -gt 1 ]; then
+              echo "Error: Multiple Discussions match title '$TITLE' in category '$CATEGORY_SLUG'" >&2
+              exit 1
+            fi
+            EXISTING_ID=$(printf '%s' "$DISCUSSIONS" | jq -r --arg title "$TITLE" '.[] | select(.title == $title) | .id')
 
             if [ -n "$EXISTING_ID" ]; then
               gh api graphql \
@@ -127,7 +142,7 @@ gh api graphql \
   -F body=@report.md
 ```
 
-Once published, you rarely need to touch the Discussion again — every time your script pushes new JSON/JSONL/CSV files, Cubic fetches the new Git blob SHA, hydrates SQLite in milliseconds, and renders the latest view.
+Once published, you rarely need to touch the Discussion again — whenever your script pushes new JSON/JSONL/CSV files, reopening the report (or clicking **Refresh report and re-fetch data sources** on an open tab) fetches the new Git blob SHA, hydrates SQLite in milliseconds, and renders the latest view.
 
 ---
 

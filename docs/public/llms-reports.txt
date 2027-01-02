@@ -51,8 +51,9 @@ state:
 
 - **State types:** `string`, `string?`, `number`, `number?`, `boolean`, `boolean?`, `string[]`, `number[]`, `date_range`.
 - **Always provide `type`** when `default` is `null` or `[]`, and **always quote** `"string[]"`, `"number[]"`, `"string?"` inside YAML flow mappings `{ ... }`.
-- **URL params:** `url: true` serializes as `?r.<name>=...`; `url: alias` serializes as `?r.<alias>=...` (arrays repeat the param).
-- **Built-in SQLite tables (always available):** `cubic_issues`, `cubic_pull_requests`.
+- **URL params:** `url: true` serializes as `?r.<name>=...`; `url: alias` serializes as `?r.<alias>=...` (arrays repeat the param; caps: 256 chars/scalar, 20 items/list).
+- **Built-in SQLite tables (always available):** `cubic_issues` (`status` falls back to `'Open'`/`'Done'` when native status is unset), `cubic_pull_requests`.
+- **Source & data limits:** Max 12 sources/report, 15 MB/file, 40 MB aggregate data, 1,000-file GitHub directory listing cap (50 MB local LRU blob cache).
 
 ---
 
@@ -110,10 +111,16 @@ state:
 
 ---
 
-## 5. Expressions, Actions & Common Mistakes
+## 5. Expressions, Actions, Limits & Common Mistakes
 
 - **Scopes:** `state.<var>`, `row.<col>` (or `<as>.<col>`; clicked row in chart `onClick` / table `onRowClick`), `queries.<name>.first.<col> | .count | .loading | .truncated`.
-- **Pipes:** `number`, `integer`, `percent`, `percent_points`, `signed_percent`, `signed_percent_points`, `signed_number`, `currency`, `duration_s`, `bytes`, `compact`, `date`.
+- **Operators:** `?:`, `??`, `||`, `&&`, `!`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `in` (array membership), `.length`.
+- **Pipes:** `number`, `integer`, `percent`, `percent_points`, `signed_percent`, `signed_percent_points`, `signed_number`, `currency`, `duration_s` (`ms`/`s`/`m s`), `bytes` (`B`..`TB`), `compact`, `date`.
+- **Actions (atomic; keys in one map share a snapshot; arrays run sequentially):**
+  - `set: { var: expr }` (literal strings need nested quotes: `set: { outcome: "'Failed'" }`; clear with `null`)
+  - `toggle: { list_var: row.id }` (adds/removes item for arrays; toggles value/default for scalars)
+  - `reset: all` or `reset: [model, outcome, search]`
+- **Limits:** 512 KB report Markdown, 12 max depth, 500 max nodes, 10,000 rows / ~8 MB per SQL query, no YAML anchors/aliases.
 - **Top 6 Mistakes to Avoid:**
   1. **Unquoted string literals in actions:** Write `set: { outcome: "'Failed'" }`, NOT `set: { outcome: Failed }`.
   2. **Unquoted templates or `!` in YAML:** Write `value: "{{row.x}}"` and `when: "!state.flag"`, never bare `value: {{row.x}}`.

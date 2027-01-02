@@ -19,7 +19,7 @@ Markdown `- [ ]` task lists inside an issue body also render interactively and s
 
 Browse and track pull requests alongside issues — either across all connected repositories or scoped to a single repo (`/<owner>/<repo>/pull/<number>`):
 
-- **State tabs & filters:** Switch across **Open**, **Merged**, and **Closed** tabs, filter by author, assignee, reviewer, labels, or draft/review status, and sort without hitting the network again.
+- **State tabs & filters:** Switch across **Open**, **Draft**, **Merged**, **Closed**, and **All** tabs, filter by author, assignee, reviewer, or labels, and sort without hitting the network again.
 - **Linked PR badges:** Issue rows, board cards, and the Issue Detail sidebar show live Draft, Open, Merged, and Closed PR pills (synced via a 1-point batch GraphQL lookup with REST timeline fallback).
 - **Detail view:** Inspect activity history, reviews, comments, linked issues, author details, and assignee avatars with shareable deep links.
 

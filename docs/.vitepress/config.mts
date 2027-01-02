@@ -37,7 +37,7 @@ export default defineConfig({
       {
         text: 'Guide',
         link: '/getting-started',
-        activeMatch: '^/(getting-started|workflow-conventions|organization|keyboard-shortcuts)',
+        activeMatch: '^/(getting-started|organization|keyboard-shortcuts)',
       },
       {
         text: 'Reports',

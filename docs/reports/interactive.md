@@ -39,6 +39,7 @@ state:
 - **Supported types:** `string`, `string?`, `number`, `number?`, `boolean`, `boolean?`, `string[]`, `number[]`, `date_range`.
 - **Quoting rule:** Always provide `type` when `default` is `null` or `[]`, and **always quote** `"string[]"`, `"number[]"`, and `"string?"` inside YAML flow mappings (`{ ... }`).
 - **Optional constraints:** `enum`, `min`, `max`, `maxLength`, `maxItems`. Invalid URL params or actions are rejected safely without breaking the page.
+- **URL sharing caps:** Only variables opted in with `url: true | <alias>` are serialized into `?r.*` links, capped at **256 characters per scalar** and **20 items per list**.
 - **SQL bindings:** Bind state directly as `$var` in SQLite (see [Standard SQLite Parameterization](/reports/data-and-sql#standard-sqlite-parameterization-param-json-each)).
 
 ## 2. Top-Level Interactive Fences
@@ -136,9 +137,11 @@ Keys inside a single `set` / `toggle` object share a snapshot; ordered array ste
 | Limit | Value |
 |---|---|
 | Max report Markdown size | `512 KB` |
-| Max nesting depth | `12` |
-| Max compiled nodes | `500` |
-| Max rows per SQL query | `10,000` |
+| Max data sources per report | `12` |
+| Max file size / aggregate data per report | `15 MB` per file · `40 MB` aggregate |
+| Max directory listing size | `1,000` files (GitHub Contents API cap) |
+| Max nesting depth / compiled nodes | Depth `12` · `500` nodes |
+| Max rows & payload per SQL query | `10,000` rows · `~8 MB` |
 | YAML anchors & aliases | Disallowed |
 | `eval` / `new Function` | Never used |
 

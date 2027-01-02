@@ -7,7 +7,7 @@ Cubic is a fast, local-first command center for AI-driven development built dire
 Open [cubicissues.dev](https://cubicissues.dev) and choose one of three ways to connect:
 
 1. **Continue with GitHub *(Recommended)***
-   - Uses the least-privilege `cubic-issues` GitHub App (`Issues: Read & write`, `Organization Projects: Read & write`, `Metadata: Read-only`, plus optional `Pull requests` and `Discussions`).
+   - Uses the least-privilege `cubic-issues` GitHub App (`Issues`, `Discussions`, `Projects`, and `Issue Fields`: Read & write; `Pull requests` and `Metadata`: Read-only — never repository source `Contents`). See [Security & Privacy](/security-and-privacy#least-privilege-permissions) for the full table.
    - You pick the exact repositories or organizations Cubic can access, and you can adjust or revoke access anytime in your GitHub App settings.
 2. **Personal Access Token (PAT)**
    - Paste a Fine-Grained or classic GitHub PAT on the welcome screen or under **Settings → GitHub & Repos**.

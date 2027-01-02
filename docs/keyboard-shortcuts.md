@@ -1,6 +1,6 @@
 # Keyboard Shortcuts
 
-Cubic is designed to be operated end-to-end from the keyboard. Press <kbd>?</kbd> anywhere in the app to open the interactive shortcuts modal.
+Cubic is designed to be operated end-to-end from the keyboard. Press <kbd>?</kbd> outside editable inputs and dialogs to open the interactive shortcuts modal.
 
 ## General
 
@@ -16,6 +16,8 @@ Cubic is designed to be operated end-to-end from the keyboard. Press <kbd>?</kbd
 
 ## List Navigation & Bulk Selection
 
+Applies to issue lists (not Pull Requests or Reports lists):
+
 | Shortcut | Action |
 |---|---|
 | <kbd>J</kbd> or <kbd>↓</kbd> | Move focus down |
@@ -27,6 +29,10 @@ Cubic is designed to be operated end-to-end from the keyboard. Press <kbd>?</kbd
 
 | Shortcut | Action |
 |---|---|
+| <kbd>S</kbd> | Edit native Issue Status |
+| <kbd>A</kbd> | Edit Assignees |
+| <kbd>L</kbd> | Edit Labels |
+| <kbd>M</kbd> | Edit Milestone |
 | <kbd>T</kbd> | Edit native Issue Type |
 | <kbd>P</kbd> | Edit native Priority |
 

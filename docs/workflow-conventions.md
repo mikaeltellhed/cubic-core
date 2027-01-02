@@ -71,13 +71,20 @@ gh api --method PATCH repos/{owner}/{repo}/issues/42 -f status="Backlog"
 gh issue close 42 --reason completed
 gh issue close 42 --reason "not planned"
 
-# Create an issue with a native Issue Type
+# Create an issue with a native Issue Type (requires gh >= 2.94)
 gh issue create --title "Fix OAuth refresh race" --body "..." --type "Bug"
 
-# Set a native Issue Field value (e.g. Priority = High)
-gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" \
-  /repos/{owner}/{repo}/issues/42/issue-field-values \
-  --input - <<< '{"issue_field_values":[{"field_id":123,"value":"High"}]}'
+# Update a native Issue Field (e.g. Priority = High)
+# IMPORTANT: POST /issue-field-values replaces ALL field values on the issue.
+# Fetch existing values first, merge your update, then POST the complete list:
+EXISTING=$(gh api -H "X-GitHub-Api-Version: 2026-03-10" \
+  /repos/{owner}/{repo}/issues/42 \
+  --jq '[(.issue_field_values // [])[] | select(.issue_field_id != 123) | {field_id: .issue_field_id, value: .value}]')
+
+jq -n --argjson existing "$EXISTING" \
+  '{issue_field_values: ($existing + [{field_id: 123, value: "High"}])}' | \
+  gh api -X POST -H "X-GitHub-Api-Version: 2026-03-10" \
+    /repos/{owner}/{repo}/issues/42/issue-field-values --input -
 ```
 
 ## Snippet for AI Coding Agents (`AGENTS.md` / `CLAUDE.md`)

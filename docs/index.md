@@ -29,7 +29,7 @@ features:
     details: First-class Issue Statuses, Issue Types, Issue Fields, Sub-issues, Projects v2, Pull Requests, Milestones, and shareable deep links.
   - title: Interactive Reports (v2)
     details: Turn GitHub Discussions into live SQLite-WASM + Observable Plot dashboards with reactive URL state, overlays, and CLI checks.
-  - title: Smart 0-Cost Live Sync
+  - title: Quota-Aware Live Sync
     details: Conditional ETag (304) probes and 1-point GraphQL heartbeats surface teammate and agent updates without burning your GitHub quota.
   - title: Built for Coding Agents
     details: Native gh CLI workflow rules and compact /llms.txt + /llms-reports.txt specs keep humans and AI agents 100% aligned.
@@ -38,7 +38,7 @@ features:
 <div class="cubic-showcase">
   <div class="cubic-showcase-bar">
     <span class="cubic-showcase-dots" aria-hidden="true"><span></span><span></span><span></span></span>
-    <span class="cubic-showcase-url">cubicissues.dev/all-issues</span>
+    <span class="cubic-showcase-url">cubicissues.dev/issues/all</span>
     <span class="cubic-showcase-badge">Light &amp; Dark</span>
   </div>
   <img class="light-only" src="/images/cubic-light.png" alt="Cubic workspace in light mode showing grouped issues, nested sub-issue trees, priority icons, labels, and milestones" width="2880" height="1800" loading="eager" decoding="async" />

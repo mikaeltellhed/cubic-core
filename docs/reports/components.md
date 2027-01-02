@@ -2,6 +2,8 @@
 
 Every visual element in a Cubic Report is declared as a fenced YAML block (or nested inside `controls`, `repeat`, `overlay`, or `view`). Components render **frameless by default** on the page canvas for a calm, editorial look — set `framed: true` on charts/tables or `variant: cards` on KPIs when you want bordered containers.
 
+**Jump to:** [19 Primitives](#all-19-composable-primitives) · [KPI Metrics](#kpi-metrics-minimal-summary-strips) · [Charts](#charts-observable-plot) · [Tables & Scorecards](#data-tables-grouped-analytical-scorecards) · [Controls & Icons](#controls-layout-primitives-v2) · [Formatters](#value-formatters)
+
 ## All 19 Composable Primitives
 
 | Category | Primitive | Summary |
@@ -48,31 +50,33 @@ The `kpi` block displays row 0 of a named SQL query (or literal v2 template expr
 | `value` | string *(required)* | SQL column name (query-backed) or template string (literal) |
 | `label` | string | Metric caption (defaults to `value`) |
 | `format`, `precision` | string / number | Any [Value Formatter](#value-formatters) and optional decimals (`0`–`20`) |
-| `delta` | string | Optional change badge column (`cards` variant) |
+| `delta` | string | Optional change badge column (`frameless` and `cards` — not `minimal`) |
 | `deltaFormat`, `deltaLabel` | string | Formatter for `delta` and optional suffix (e.g. `vs prev`) |
 | `invertDelta` | boolean | `true` treats negative deltas as green (latency, cost, errors) |
-| `sparklineQuery`, `sparklineX`, `sparklineY` | string | Optional interactive hover sparkline (`cards` variant) |
+| `sparklineQuery`, `sparklineX`, `sparklineY` | string | Optional interactive hover sparkline (`frameless` and `cards` — not `minimal`) |
 
 ::: code-group
 
 ````markdown [KPI Cards with Deltas & Sparklines]
 ```kpi
-- query: latest
-  value: pass_rate
-  label: Pass Rate
-  format: percent
-  delta: pass_delta
-  deltaFormat: signed_percent
-  deltaLabel: vs prev
-  sparklineQuery: trend
-  sparklineX: run_date
-  sparklineY: pass_rate
-- query: latest
-  value: avg_latency_s
-  label: Avg Latency
-  format: duration_s
-  delta: latency_delta
-  invertDelta: true
+variant: cards
+items:
+  - query: latest
+    value: pass_rate
+    label: Pass Rate
+    format: percent
+    delta: pass_delta
+    deltaFormat: signed_percent
+    deltaLabel: vs prev
+    sparklineQuery: trend
+    sparklineX: run_date
+    sparklineY: pass_rate
+  - query: latest
+    value: avg_latency_s
+    label: Avg Latency
+    format: duration_s
+    delta: latency_delta
+    invertDelta: true
 ```
 ````
 
@@ -110,7 +114,7 @@ The `chart` block renders responsive, light/dark-themed **Observable Plot** SVG 
 | `dateGaps` | boolean | Insert `null` gaps for missing calendar days on daily ISO-date `line`/`area` charts |
 | `referenceLines` | list | `[{ y: 0.9, label: "Target", color: green, dashed: true }]` |
 | `referenceBands` | list | `[{ y1: 0.85, y2: 0.95, label: "Tolerance", color: green }]` |
-| `height` | number | Pixel height (`140`–`720`, default `240`) |
+| `height` | number | Pixel height (`140`–`720` in v1, `120`–`720` in v2; default `240`) |
 | `width` | `'full' \| 'half'` | Consecutive `width: half` charts/tables pair side-by-side |
 | `framed` | boolean | Wrap in a bordered surface card (default `false`) |
 | `match`, `onClick` | map / actions | v2 small-multiples filter & click-to-crossfilter (`row` = clicked point) |
@@ -238,7 +242,7 @@ The `table` block renders either a searchable, sortable, paginated table (zero c
 | `bold`, `nowrap`, `width` | boolean / string | Emphasis, `whitespace-nowrap`, and fixed width (`140`, `12rem`, `20%`) |
 | `tagColumn` | string | Renders a subtle pill beside primary text (e.g. `Sample`) |
 | `subtextColumn` | string | Muted second line under primary value or `badge` (e.g. unit or date) |
-| `linkColumn` | string | `https://` URL — `github.com` opens directly; external hosts prompt once |
+| `linkColumn` | string | `https://` URL — `github.com` opens directly; external hosts prompt for confirmation on each click |
 | `toneColumn` | string | Colors a `badge` (`green`, `red`, `amber`, `blue`, `neutral`) or `sparkline` terminal dot |
 | `sparklineLabelsColumn` | string | JSON array of X labels (e.g. `["20 Dec", "21 Dec"]`) for hover tooltips |
 | `nullLabel` | string | Tooltip label for `null` points in a sparkline (default `"No run"`) |
@@ -256,15 +260,16 @@ The `table` block renders either a searchable, sortable, paginated table (zero c
 Quick YAML copy snippets for interactive controls and inline display nodes:
 
 ```yaml
-# Controls inside ```controls or overlays
+# Top-level toolbar controls inside ```controls (scoped to state.*, not row.*)
 - select: { bind: model, as: dropdown, optionsQuery: models_list, placeholder: "All models", clearable: true }
 - select: { bind: outcome, as: segmented, options: [{ label: All, value: null }, { label: Failed, value: Failed }] }
 - search: { bind: search, placeholder: "Filter cases..." }
 - toggle: { bind: only_failed, label: "Only failed" }
 - date_range: { bind: [from_date, to_date], label: "Window" }
-- button: { id: trends, icon: chart-line, iconOnly: true, label: "Inspect trends", tooltip: "Open 30d modal", variant: primary, onClick: { set: { selected_case: row.case_id } } }
+- button: { id: reset, icon: rotate-ccw, label: "Reset filters", variant: ghost, onClick: { reset: all } }
 
-# Display & layout primitives inside repeat / overlay / view
+# Row-scoped controls & display primitives inside repeat.item
+- button: { id: trends, icon: chart-line, iconOnly: true, label: "Inspect trends", tooltip: "Open 30d modal", variant: primary, onClick: { set: { selected_case: row.case_id } } }
 - text: { value: "{{row.name}}", size: md, weight: semibold, tone: "{{row.tone}}", mono: false }
 - markdown: { value: "**{{row.title}}** — see details below" }
 - badge: { value: "{{row.outcome}}", tone: "{{row.outcome_tone}}" }
@@ -316,8 +321,8 @@ Available in `kpi` (`format`, `deltaFormat`), `chart` (`yFormat`), `table` colum
 | `currency` | USD formatting | `4.5` → `$4.50` |
 | `compact` | Short locale notation | `12480` → `12.5K` |
 | `date` | ISO calendar date (`YYYY-MM-DD`) | `"2026-12-30T14:22:00Z"` → `2026-12-30` |
-| `duration_s` | Auto-scales `ms` / `s` / `m s` / `h m` from seconds | `0.45` → `450ms`, `125` → `2m 5s` |
-| `bytes` | Auto-scales `B` / `KB` / `MB` / `GB` | `2048` → `2.0 KB` |
+| `duration_s` | Auto-scales `ms` / `s` / `m s` from seconds | `0.45` → `450ms`, `125` → `2m 5s`, `4500` → `75m 0s` |
+| `bytes` | Auto-scales `B` / `KB` / `MB` / `GB` / `TB` | `2048` → `2.0 KB` |
 
 ::: tip Percent scale rule
 Use `percent` / `signed_percent` when SQL returns ratios (`0.942`, `0.076`). Use `percent_points` / `signed_percent_points` when SQL already returns 0–100 values (`94.2`, `7.6`).

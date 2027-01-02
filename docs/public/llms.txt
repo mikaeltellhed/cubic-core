@@ -1,4 +1,4 @@
-# Cubic — Native GitHub Issues & Projects v2 Model
+# Cubic — Native GitHub Issues, Projects v2 & Interactive Reports
 
 > Cubic (https://cubicissues.dev) is an open-source, local-first command center for AI-driven development on GitHub (Issues, PRs, Projects v2, and Interactive Reports). Full documentation: https://docs.cubicissues.dev
 
@@ -6,7 +6,7 @@
 
 Cubic uses 100% native GitHub data structures and invents zero proprietary `status:*` or `priority:*` label hacks:
 
-- **Native Issue Statuses**: Reads and writes GitHub's native `.status` field on issues (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`) via `POST`/`PATCH /repos/{owner}/{repo}/issues` with `{"status": "..."}`, automatically staying in sync with GitHub's PR automations (draft PR -> In progress, ready PR -> In review, closed -> Done) and Projects v2 "Sync with issue status". Falls back gracefully to `state` + `state_reason` on repos without Issue Statuses enabled.
+- **Native Issue Statuses**: Reads and writes GitHub's native `.status` field on issues (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`) via `POST /repos/{owner}/{repo}/issues` and `PATCH /repos/{owner}/{repo}/issues/{number}` with `{"status": "..."}`, automatically staying in sync with GitHub's PR automations (draft PR -> In progress, ready PR -> In review, closed -> Done) and Projects v2 "Sync with issue status". Falls back gracefully to `state` + `state_reason` on repos without Issue Statuses enabled.
 - **GitHub Projects v2**: Columns map directly to each Project's native `Status` single-select field via GraphQL (`updateProjectV2ItemFieldValue`).
 - **Issue Types**: Native GitHub Issue Types (`GET /orgs/{org}/issue-types`, `issue.type`) such as `Bug`, `Feature`, `Task`.
 - **Issue Fields**: Native GitHub Issue Fields (`Priority`, `Effort`, `Start date`, `Target date`, and custom fields) via REST API version `2026-03-10` (`/orgs/{org}/issue-fields`, `/repos/{owner}/{repo}/issues/{number}/issue-field-values`).
@@ -32,7 +32,7 @@ Cubic uses 100% native GitHub data structures and invents zero proprietary `stat
 - Getting Started: https://docs.cubicissues.dev/getting-started
 - Native GitHub Model & Agents Guide: https://docs.cubicissues.dev/workflow-conventions
 - Projects, Milestones & PRs: https://docs.cubicissues.dev/organization
-- Reports & Dashboards Overview: https://docs.cubicissues.dev/reports
+- Reports & Dashboards Overview: https://docs.cubicissues.dev/reports/
 - Reports — Data Sources & SQL: https://docs.cubicissues.dev/reports/data-and-sql
 - Reports — Interactive Reports (v2): https://docs.cubicissues.dev/reports/interactive
 - Reports — Components & Catalog: https://docs.cubicissues.dev/reports/components

@@ -43,8 +43,10 @@ sources:
 - **Single `.jsonl` / `.ndjson` file:** One JSON object per line. Malformed lines are skipped with a notice instead of failing the report.
 - **Single `.csv` file:** Standard RFC-4180 CSV with headers. Numeric and boolean cells are typed automatically while quoted strings and leading-zero IDs stay text.
 - **Empty sources & optional `columns:`:** If a JSON/CSV file can be empty (`[]`) or a column is `null` across every row, declare `columns: [col_a, col_b]`, a list of `{ name, type }` objects, or a `{ col_a: text, hours: real }` map so SQLite always creates the full schema.
-- **Directory of files (`path: runs/`):** Cubic lists the directory, sorts descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files, adds a `_source_file` column to each row, and caches immutable Git blobs by SHA in IndexedDB (50 MB LRU cap).
+- **Directory of files (`path: runs/`):** Cubic lists the directory via GitHub's Contents API (subject to GitHub's **1,000-file directory listing cap**, where newer files in oversized folders may be omitted), sorts descending by filename (so ISO dates like `2026-12-30.json` come first), loads up to `limit` files (max 200), adds a `_source_file` column to each row, and caches immutable Git blobs by SHA in IndexedDB (50 MB LRU cap).
 - **Nested JSON columns:** Nested objects/arrays inside a row are stored as JSON text so you can query them with SQLite's built-in JSON1 functions (`json_extract(metrics, '$.p95_ms')`, `json_each(...)`).
+- **Execution & size limits:** Up to **12 sources per report**, **15 MB per file**, **40 MB aggregate** per report load, and ~**8 MB / 10,000 rows** per SQL query result (separate from the 50 MB local IndexedDB blob cache).
+- **Freshness:** Pushing new files to GitHub does not automatically live-reload an already-open report tab. Reopen the report or click **Refresh report and re-fetch data sources** in the report toolbar to pull updated blob SHAs.
 
 ## Built-in Tables *(Zero Setup)*
 
@@ -55,8 +57,9 @@ Every Cubic Report automatically includes two live SQLite tables populated from 
 | Column | Type | Description |
 |---|---|---|
 | `repo`, `number`, `title` | TEXT / INT | Repository, issue number, and title |
-| `state`, `state_reason` | TEXT | `open` / `closed` and reason |
-| `status`, `status_category` | TEXT | Native GitHub Issue Status (`Backlog`, `Todo`, `In progress`, `In review`, `Done`) |
+| `state`, `state_reason` | TEXT | `open` / `closed` and close reason (`completed`, `not_planned`, etc.) |
+| `status` | TEXT | Native GitHub Issue Status (`Backlog`, `Todo`, `In progress`, `In review`, `Done`, `Not planned`); when a repo has no native status set, SQL rows fall back to `Open` or `Done` |
+| `status_category` | TEXT | Normalized category derived from issue status/state (`backlog`, `unstarted`, `started`, `completed`, `canceled`) |
 | `type`, `author`, `assignees`, `labels` | TEXT | Issue metadata (comma-separated for multi-value fields) |
 | `milestone`, `comments` | INT | Milestone number and comment count |
 | `created_at`, `updated_at`, `closed_at`, `url` | TEXT | ISO-8601 timestamps and GitHub URL |
