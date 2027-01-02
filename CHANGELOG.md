@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-02
+
+### Added
+- **Cubic Interactive Reports (v2) — Expressive, Shareable Data Apps on GitHub Discussions**:
+  - **Reactive Page State & Shareable URL Params (`?r.*`)**: Declare typed page variables (`string`, `string?`, `number`, `number?`, `boolean`, `boolean?`, `string[]`, `number[]`, `date_range`) with `url: true | <alias>` so filters, comparisons, and open overlays serialize cleanly into shareable URLs (preserving leading zeros and explicit cleared defaults) and work with browser Back/Forward and **Copy link**.
+  - **Pure Standard SQLite Parameterization & Resident Worker Session**: Native `$param` bindings, `json_each($list)` array filtering, O(1) memoized `match:` row partitioning for small multiples, lazy overlay query execution, and an isolated resident SQLite worker session (1–5ms interactive re-queries with LRU caching, single-flight coalescing, and workspace-epoch isolation).
+  - **19 Composable Name-as-Key Primitives**: `controls` (`select` dropdown/segmented/multi-select, `search`, `toggle`, `date_range`, `button`), `repeat` (`list` / `grid` repeaters with `rowKey`, `as:` aliases, `fromJson`, pagination, and nested expansion budgets), `view`, and display nodes (`text`, `markdown` with post-sanitization text-node interpolation, `badge`, `progress`, inline `sparkline`, interactive `chart` & `table` clicks, query/literal/mixed `kpi`).
+  - **Unified Overlays (`modal` | `drawer` | `popover`)**: Single `overlay` primitive bound to page state using native `<dialog>` top-layer stacking, lighter flicker-free dimming, Escape/shortcut coordination, `when:` guards, and graceful modal fallback on deep-linked popovers.
+  - **Icon Buttons, Dialog-Aware Tooltips & Hover-Reveal Row Controls**: 36 curated kebab-case Lucide icons on `button` (`icon`, `iconOnly`, `tooltip`) with compile-time validation & synonym suggestions, instant tooltips rendered in the active `<dialog>` top layer, and `reveal: hover` row controls that stay visible on focus, touch, or when active.
+  - **Coding-Agent-First CLI, Local Visual Preview & Compact Reference**:
+    - `pnpm report:check --schema [nodeKind]` — machine-readable grammar with prop types, allowed enums, defaults, curated icons, and examples.
+    - `pnpm report:check <file.md> --data ... [--rows q[:N]] [--click target] [--state k=v] [--render] [--json]` — strict shared compiler, sample row inspection, and real `applyStateActions` click simulation.
+    - `pnpm report:preview <file.md> --data ...` — live-reloading local visual preview at `http://localhost:5175/__preview` with Light/Dark toggle and `?r.*` URL bar (loopback-locked, tree-shaken out of production).
+    - Compact coding-agent spec at `/llms-reports.txt` alongside runnable flagship example `docs/examples/nightly-eval-explorer.md`.
+  - **100% Backwards-Compatible**: Existing v0.3.0 reports continue rendering through the exact legacy block path with zero changes required.
+- **Customizable Sidebar Sections & PR Author/Assignee Clarity**:
+  - Hover `···` popouts on Workspace and Repository sections plus **Settings → General** toggles to show or hide sidebar items (e.g. Milestones, Pull Requests, Reports).
+  - Clear PR author display with overlapping assignee avatars aligned consistently across lists and details.
+
+### Fixed
+- **Sync-Driven Focus Steals & Draft Races**: Eliminated background sync resets and focus steals in `CreateIssueModal`, `FilterBar`, `PullRequestFilterBar`, `AddRepoPopover`, `IssueDetailView`, `PullRequestDetailView`, and routine 30s `ReportDetailView` re-runs.
+- **Newly Created Project Issues Flicker**: Added a 15-second replica-lag grace window (`ackedAt`), temp-to-canonical remap join fallback, and deferred flush in `createIssueLocal` so newly created project issues no longer briefly vanish during GraphQL sync.
+- **Security & Robustness**: Enforced explicit cross-repository consent for public/unknown host repos even when dedicated PATs exist, added post-sanitization DOM text-node interpolation to `markdown` display nodes, rejected reserved prototype identifiers and unsupported `:param`/`@param`/`?` SQL placeholders, and hardened `sqlEngine` worker disposal/error propagation.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
@@ -55,7 +79,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Security Hardening**: Strict Content Security Policy (`public/_headers`), HTML escaping & DOM sanitization on untrusted Markdown, account-bound outbox mutations, full local cache wipe + cross-tab sync on logout, and automated regression tests (`worker/index.test.ts`, `src/services/security.test.ts`, `src/services/syncEngine.test.ts`).
 - **Open-Source Community Setup**: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, Issue & PR templates, Dependabot, and GitHub Actions CI.
 
-[Unreleased]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/mikaeltellhed/cubic-issues/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/mikaeltellhed/cubic-issues/releases/tag/v0.1.0
