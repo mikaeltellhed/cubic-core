@@ -11,6 +11,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { useAuthSession } from '../services/authSession';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
@@ -50,6 +51,7 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
   ownerFilter = null,
   onOpenProject,
 }) => {
+  const auth = useAuthSession();
   const [stateFilter, setStateFilter] = useState<'all' | 'open' | 'closed'>('all');
   const [localOwnerFilter, setLocalOwnerFilter] = useState<string>('all');
   const [showCreate, setShowCreate] = useState(false);
@@ -381,7 +383,12 @@ export const ProjectsView: React.FC<ProjectsViewProps> = ({
                   <div className="mx-5 mb-2 px-3 py-2 rounded-[8px] bg-[var(--warning-soft)] text-[var(--warning-fg)] text-[12px] flex items-start gap-2">
                     <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                     <span>
-                      GitHub Apps can only create <strong>Organization</strong> Projects v2. Switch the owner above to an organization, or connect with a Personal Access Token (<code>project</code> scope).
+                      GitHub Apps can only create <strong>Organization</strong> Projects v2. Switch the owner above to an organization
+                      {auth.patDisabled ? '.' : (
+                        <>
+                          , or connect with a Personal Access Token (<code>project</code> scope).
+                        </>
+                      )}
                     </span>
                   </div>
                 );

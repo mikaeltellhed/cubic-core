@@ -66,6 +66,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     expect(await enabledRes.json()).toEqual({
       oauthEnabled: true,
       clientId: TEST_ENV.GITHUB_CLIENT_ID,
+      patDisabled: false,
     });
 
     const shortSecret = await handleRequest(
@@ -75,6 +76,7 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     expect(await shortSecret.json()).toEqual({
       oauthEnabled: false,
       clientId: TEST_ENV.GITHUB_CLIENT_ID,
+      patDisabled: false,
     });
 
     const lowEntropy = await handleRequest(
@@ -84,7 +86,78 @@ describe('Auth Broker Worker OAuth flow, PKCE, expiry & CSRF protections', () =>
     expect(await lowEntropy.json()).toEqual({
       oauthEnabled: false,
       clientId: TEST_ENV.GITHUB_CLIENT_ID,
+      patDisabled: false,
     });
+  });
+
+  it('reports patDisabled in /api/auth/config and disables Device Flow when DISABLE_PAT is truthy', async () => {
+    for (const val of ['true', '1', 'YES', true] as const) {
+      const cfgRes = await handleRequest(
+        new Request('https://cubic.acme.dev/api/auth/config'),
+        { ...TEST_ENV, DISABLE_PAT: val }
+      );
+      expect(await cfgRes.json()).toEqual({
+        oauthEnabled: true,
+        clientId: TEST_ENV.GITHUB_CLIENT_ID,
+        patDisabled: true,
+      });
+    }
+
+    for (const val of ['false', false] as const) {
+      const falseCfg = await handleRequest(
+        new Request('https://cubic.acme.dev/api/auth/config'),
+        { ...TEST_ENV, DISABLE_PAT: val }
+      );
+      expect(await falseCfg.json()).toEqual({
+        oauthEnabled: true,
+        clientId: TEST_ENV.GITHUB_CLIENT_ID,
+        patDisabled: false,
+      });
+    }
+
+    const deviceBlocked = await handleRequest(
+      new Request('https://cubic.acme.dev/api/github-device/code', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://cubic.acme.dev',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ client_id: DEVICE_ONLY_ENV.GITHUB_CLIENT_ID }),
+      }),
+      { ...DEVICE_ONLY_ENV, DISABLE_PAT: 'true' }
+    );
+    expect(deviceBlocked.status).toBe(403);
+  });
+
+  it('returns 502 without clearing the session cookie when GitHub refresh fails with 5xx', async () => {
+    const expiredSession = await encryptSession(
+      {
+        accessToken: 'ghu_expired',
+        expiresAt: Date.now() - 60_000,
+        refreshToken: 'ghr_valid_refresh',
+        refreshExpiresAt: Date.now() + 86_400_000,
+        createdAt: Date.now() - 3600_000,
+        maxSessionExpiresAt: Date.now() + 86_400_000,
+      },
+      TEST_ENV.SESSION_SECRET!
+    );
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('Service Unavailable', { status: 503 })
+    );
+
+    const res = await handleRequest(
+      new Request('https://cubicissues.dev/api/auth/token', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://cubicissues.dev',
+          Cookie: `cubic_session=${expiredSession}`,
+        },
+      }),
+      TEST_ENV
+    );
+    expect(res.status).toBe(502);
+    expect(res.headers.get('Set-Cookie')).toBeNull();
   });
 
   it('sets HttpOnly Secure state+PKCE cookie on /api/auth/login and rejects mismatched state', async () => {

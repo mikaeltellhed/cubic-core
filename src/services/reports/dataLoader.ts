@@ -1,5 +1,5 @@
 import { db, getSettings, getWorkspaceEpoch } from '../../db/database';
-import { ensureFreshToken } from '../authSession';
+import { ensureFreshToken, isPatAllowed, waitForAuthConfig } from '../authSession';
 import { githubApi, GitHubApiError, validateRepoContentsTarget } from '../githubApi';
 import type { ReportSourceFormat, ReportSourceSpec } from './parser';
 
@@ -104,12 +104,22 @@ export async function loadReportSources(
     );
   }
 
+  const epoch = getWorkspaceEpoch();
   const settings = await getSettings();
   const isOffline =
     Boolean(settings.offlineMode) ||
     (typeof navigator !== 'undefined' && navigator.onLine === false);
-  const sessionToken = isOffline ? '' : await ensureFreshToken(settings.githubToken);
-  const epoch = getWorkspaceEpoch();
+  if (!isOffline && !isPatAllowed()) {
+    await waitForAuthConfig();
+    if (getWorkspaceEpoch() !== epoch) {
+      return { tables: {}, loadedMeta: [], needsApproval: [], missingAccess: [], errors: [], warnings: [] };
+    }
+  }
+  const latestSettings = await getSettings();
+  const sessionToken = isOffline ? '' : await ensureFreshToken(latestSettings.githubToken);
+  if (getWorkspaceEpoch() !== epoch) {
+    return { tables: {}, loadedMeta: [], needsApproval: [], missingAccess: [], errors: [], warnings: [] };
+  }
   let totalBytesLoaded = 0;
 
   // Check if the report's host repository is private (trusted team members only)
@@ -147,7 +157,10 @@ export async function loadReportSources(
       continue;
     }
 
-    const tokenRecord = await db.reportDataTokens.get(repoFullName.toLowerCase());
+    if (getWorkspaceEpoch() !== epoch) break;
+    const tokenRecord = isPatAllowed()
+      ? await db.reportDataTokens.get(repoFullName.toLowerCase())
+      : undefined;
     const usedDedicatedToken = Boolean(tokenRecord?.token);
 
     // Enforce explicit cross-repository approval when a report references a different repo.

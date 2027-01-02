@@ -17,10 +17,12 @@ import {
   clearAuthError,
   clearOAuthSessionOnly,
   getEffectiveToken,
+  hasLocalSession,
   prepareForAccountSwitch,
   signOutAll,
   startOAuthLogin,
   useAuthSession,
+  waitForAuthConfig,
 } from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import {
@@ -41,7 +43,9 @@ interface WelcomeScreenProps {
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetTheme }) => {
   const auth = useAuthSession();
+  const patAllowed = auth.patPolicyStatus === 'allowed';
   const effectiveToken = getEffectiveToken(settings.githubToken);
+  const hasStoredSession = hasLocalSession(settings);
 
   const [device, setDevice] = useState<DeviceCodeResponse | null>(null);
   const [copied, setCopied] = useState(false);
@@ -91,6 +95,31 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
     if (auth.oauthEnabled) {
       setStartingAuth(true);
       startOAuthLogin();
+      return;
+    }
+    if (auth.configStatus !== 'ready') {
+      setStartingAuth(true);
+      const cfg = await waitForAuthConfig({ force: true });
+      if (cfg.oauthEnabled) {
+        startOAuthLogin();
+        return;
+      }
+      setStartingAuth(false);
+      if (cfg.configStatus !== 'ready') {
+        setError('Could not reach the authentication server. Please try again.');
+        return;
+      }
+      if (cfg.patPolicyStatus !== 'allowed') {
+        setError(
+          'GitHub OAuth is not configured on this host, and Personal Access Tokens are disabled.'
+        );
+        return;
+      }
+    }
+    if (auth.patDisabled) {
+      setError(
+        'GitHub OAuth is not configured on this host, and Personal Access Tokens are disabled.'
+      );
       return;
     }
     await handleStartDeviceLogin();
@@ -160,6 +189,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
 
   const handleSavePat = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!patAllowed) {
+      setError(
+        auth.patDisabled
+          ? 'Personal Access Tokens are disabled on this instance. Please sign in with GitHub.'
+          : 'Could not verify whether Personal Access Tokens are enabled on this host. Please try again.'
+      );
+      return;
+    }
     const cleaned = patInput.trim();
     if (!cleaned) return;
     setError(null);
@@ -257,17 +294,33 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
                   >
                     Open public repo
                   </button>
-                  <span className="text-[var(--text-faint)]">·</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setAltMode('pat');
-                    }}
-                    className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-                  >
-                    Use token
-                  </button>
+                  {patAllowed && (
+                    <>
+                      <span className="text-[var(--text-faint)]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          setAltMode('pat');
+                        }}
+                        className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        Use token
+                      </button>
+                    </>
+                  )}
+                  {hasStoredSession && (
+                    <>
+                      <span className="text-[var(--text-faint)]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => void signOutAll()}
+                        className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        Log out
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -306,7 +359,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ settings, onSetThe
                 </form>
               )}
 
-              {altMode === 'pat' && (
+              {altMode === 'pat' && patAllowed && (
                 <form onSubmit={(e) => void handleSavePat(e)} className="w-full max-w-[296px] pt-2 space-y-2">
                   <div className="flex items-center gap-1.5">
                     <input

@@ -731,6 +731,8 @@ export interface AppSettings {
   id: 'singleton';
   githubClientId?: string;
   githubToken: string;
+  /** Account-bound marker persisted when a forbidden PAT is cleared before OAuth migration completes */
+  disabledPatOwnerId?: number | null;
   viewer: GitHubUser | null;
   activeOrg: string | 'all';
   knownOrgs?: GitHubAccountOwner[];

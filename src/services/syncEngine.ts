@@ -29,7 +29,13 @@ import type {
 } from '../types/github';
 import { emptyReactions } from '../types/github';
 import { applyNativeStateToIssue, NATIVE_STATE_META } from '../utils/priority';
-import { ensureFreshToken } from './authSession';
+import {
+  ensureFreshToken,
+  getAuthSessionSnapshot,
+  isPatAllowed,
+  isPatDisabled,
+  waitForAuthConfig,
+} from './authSession';
 import {
   githubApi,
   GitHubApiError,
@@ -101,6 +107,7 @@ class SyncEngine {
   private remapListeners = new Set<RemapListener>();
   private projectRemapListeners = new Set<RemapListener>();
   private remoteUpdateListeners = new Set<RemoteUpdateListener>();
+  private authDeferUntil = 0;
   private state: SyncRuntimeState = {
     isSyncing: false,
     isBackgroundSyncing: false,
@@ -381,6 +388,7 @@ class SyncEngine {
 
   /** Call after async OAuth hydration or PAT/Device sign-in so polling resumes immediately */
   notifyAuthChanged() {
+    this.authDeferUntil = 0;
     requestGovernor.clearUnauthenticatedBudgets();
     requestGovernor.clearCooldown();
     this.repoLinkedPrsForbiddenUntil.clear();
@@ -1889,6 +1897,16 @@ class SyncEngine {
           await db.mutations.update(o.id, { status: 'pending', attemptStartedAt: undefined });
         }
 
+        // Queue-level backoff during transient auth config or OAuth verification outages:
+        // preserves strict FIFO ordering and never disturbs per-mutation rate-limit cooldowns.
+        const authSnap = getAuthSessionSnapshot();
+        if (authSnap.configStatus === 'ready' && !authSnap.authTemporarilyUnavailable) {
+          this.authDeferUntil = 0;
+        } else if (this.authDeferUntil > Date.now()) {
+          this.scheduleRetryTimer(this.authDeferUntil);
+          return;
+        }
+
         const now = Date.now();
         const pending = await db.mutations
           .orderBy('createdAt')
@@ -1908,6 +1926,7 @@ class SyncEngine {
 
         this.emit({ isFlushing: true, lastError: null });
         let earliestFutureRetry: number | null = null;
+        let deferredForAuthOutage = false;
 
         try {
           for (const queued of pending) {
@@ -1959,11 +1978,45 @@ class SyncEngine {
                   continue;
                 }
 
+                const epochBeforeToken = getWorkspaceEpoch();
                 let token = await ensureFreshToken(latestSettings.githubToken);
+                if (getWorkspaceEpoch() !== epochBeforeToken) {
+                  break;
+                }
+                const postWaitMut = await db.mutations.get(mut.id);
+                if (!postWaitMut) continue;
+                const freshSettings = await getSettings();
+                if (freshSettings.offlineMode) {
+                  await db.mutations.update(mut.id, {
+                    status: 'pending',
+                    attemptStartedAt: undefined,
+                  });
+                  deferredForAuthOutage = true;
+                  break;
+                }
                 if (!token) {
+                  const snapAfter = getAuthSessionSnapshot();
+                  const authOutage =
+                    snapAfter.configStatus !== 'ready' || snapAfter.authTemporarilyUnavailable;
+                  if (authOutage && Boolean(freshSettings.githubToken || freshSettings.viewer)) {
+                    // Transient auth config or OAuth verification outage: defer the entire queue
+                    // via authDeferUntil so strict mutation order is preserved without spinning.
+                    const retryAt = Date.now() + 15_000;
+                    this.authDeferUntil = retryAt;
+                    await db.mutations.update(mut.id, {
+                      status: 'pending',
+                      attemptStartedAt: undefined,
+                    });
+                    earliestFutureRetry =
+                      earliestFutureRetry === null
+                        ? retryAt
+                        : Math.min(earliestFutureRetry, retryAt);
+                    deferredForAuthOutage = true;
+                    break;
+                  }
                   throw new GitHubApiError('Sign in with GitHub to push changes.', 401);
                 }
-                const currentActorId = latestSettings.viewer?.id;
+                const currentActorId = freshSettings.viewer?.id;
                 if (!mut.actorId || !currentActorId || mut.actorId !== currentActorId) {
                   throw new GitHubApiError(
                     'Queued edit belongs to a different or unauthenticated account and was blocked.',
@@ -1973,23 +2026,44 @@ class SyncEngine {
 
                 await requestGovernor.paceWrite(pending.length === 1);
 
+                let deferredDuringRetry = false;
                 try {
                   await this.executeGitHubMutation(mut, repo, token);
                 } catch (firstErr) {
                   const isUnauthorized =
                     (firstErr instanceof GitHubApiError && firstErr.status === 401) ||
                     (firstErr instanceof GitHubGraphqlError && firstErr.code === 'UNAUTHORIZED');
-                  if (isUnauthorized && !latestSettings.githubToken) {
+                  if (isUnauthorized && !freshSettings.githubToken) {
                     token = await ensureFreshToken('', { forceRefresh: true });
                     if (token) {
                       await this.executeGitHubMutation(mut, repo, token);
                     } else {
-                      throw firstErr;
+                      const snapRetry = getAuthSessionSnapshot();
+                      if (
+                        snapRetry.configStatus !== 'ready' ||
+                        snapRetry.authTemporarilyUnavailable
+                      ) {
+                        const retryAt = Date.now() + 15_000;
+                        this.authDeferUntil = retryAt;
+                        await db.mutations.update(mut.id, {
+                          status: 'pending',
+                          attemptStartedAt: undefined,
+                        });
+                        earliestFutureRetry =
+                          earliestFutureRetry === null
+                            ? retryAt
+                            : Math.min(earliestFutureRetry, retryAt);
+                        deferredForAuthOutage = true;
+                        deferredDuringRetry = true;
+                      } else {
+                        throw firstErr;
+                      }
                     }
                   } else {
                     throw firstErr;
                   }
                 }
+                if (deferredDuringRetry) break;
               }
               await db.mutations.delete(mut.id);
             } catch (err) {
@@ -2064,8 +2138,9 @@ class SyncEngine {
                   }
                   const usingOAuthApp = !latestSettings.githubToken;
                   if (ownerType === 'User' && usingOAuthApp) {
-                    friendlyMessage =
-                      'GitHub Apps can only create or edit Organization Projects v2. Pick an organization as owner, or connect with a Personal Access Token (project scope).';
+                    friendlyMessage = isPatAllowed()
+                      ? 'GitHub Apps can only create or edit Organization Projects v2. Pick an organization as owner, or connect with a Personal Access Token (project scope).'
+                      : 'GitHub Apps can only create or edit Organization Projects v2. Pick an organization as owner.';
                     helpUrl = 'https://github.com/settings/installations';
                   } else if (ownerLogin) {
                     friendlyMessage = `GitHub blocked this (${message}). Approve Organization Projects (Read & write) for "${ownerLogin}" on GitHub, then click Retry.`;
@@ -2112,17 +2187,33 @@ class SyncEngine {
           }
         } finally {
           this.emit({ isFlushing: false });
+          const nowAfter = Date.now();
+          // Preserve any remaining future-dated retries (e.g. rate-limit cooldowns) across auth outages
+          const futurePending = await db.mutations
+            .filter((m) => m.status === 'pending' && Boolean(m.nextRetryAt && m.nextRetryAt > nowAfter))
+            .toArray()
+            .catch(() => []);
+          for (const f of futurePending) {
+            if (f.nextRetryAt) {
+              earliestFutureRetry =
+                earliestFutureRetry === null
+                  ? f.nextRetryAt
+                  : Math.min(earliestFutureRetry, f.nextRetryAt);
+            }
+          }
           if (earliestFutureRetry) {
             this.scheduleRetryTimer(earliestFutureRetry);
           }
           // Check if any new mutations were enqueued while we were flushing so none get stranded
-          const nowAfter = Date.now();
-          const moreReady = await db.mutations
-            .filter((m) => m.status === 'pending' && (!m.nextRetryAt || m.nextRetryAt <= nowAfter))
-            .count()
-            .catch(() => 0);
-          if (moreReady > 0) {
-            this.scheduleFlush(120);
+          // (skip immediate 120ms reschedule when deferred for an auth config outage or offline mode)
+          if (!deferredForAuthOutage) {
+            const moreReady = await db.mutations
+              .filter((m) => m.status === 'pending' && (!m.nextRetryAt || m.nextRetryAt <= nowAfter))
+              .count()
+              .catch(() => 0);
+            if (moreReady > 0) {
+              this.scheduleFlush(120);
+            }
           }
         }
       },
@@ -5152,6 +5243,16 @@ class SyncEngine {
     token: string,
     label?: string
   ): Promise<number> {
+    if (!isPatAllowed()) {
+      await waitForAuthConfig();
+    }
+    if (!isPatAllowed()) {
+      throw new Error(
+        isPatDisabled()
+          ? 'Personal Access Tokens are disabled on this instance. Grant Contents: Read-only on your GitHub App installation instead.'
+          : 'Could not verify whether Personal Access Tokens are enabled on this host. Please try again.'
+      );
+    }
     const cleanToken = token.trim();
     const validKeys = Array.from(
       new Set(

@@ -26,6 +26,7 @@ export interface WorkerEnv {
   GITHUB_CLIENT_SECRET?: string;
   SESSION_SECRET?: string;
   ALLOWED_CLIENT_IDS?: string;
+  DISABLE_PAT?: string | boolean;
   ASSETS?: { fetch(request: Request | string): Promise<Response> };
 }
 
@@ -258,6 +259,12 @@ function isOAuthConfigured(env: WorkerEnv): boolean {
   );
 }
 
+function isPatDisabled(env: WorkerEnv): boolean {
+  if (typeof env.DISABLE_PAT === 'boolean') return env.DISABLE_PAT;
+  const raw = String(env.DISABLE_PAT ?? '').trim().toLowerCase();
+  return raw === 'true' || raw === '1' || raw === 'yes';
+}
+
 /** Reads a request body as UTF-8 while enforcing a strict streaming byte cap */
 async function readTextWithLimit(request: Request, maxBytes: number): Promise<string | null> {
   const contentLength = Number(request.headers.get('Content-Length') ?? '0');
@@ -302,6 +309,7 @@ interface GitHubTokenExchangeResponse {
   refresh_token_expires_in?: number;
   error?: string;
   error_description?: string;
+  transient?: boolean;
 }
 
 function toStoredSession(
@@ -364,7 +372,10 @@ async function exchangeOAuthCode(params: {
     }),
   });
   if (!res.ok) {
-    return { error: `http_${res.status}` };
+    return {
+      error: `http_${res.status}`,
+      transient: res.status >= 500 || res.status === 429,
+    };
   }
   return (await res.json()) as GitHubTokenExchangeResponse;
 }
@@ -389,7 +400,10 @@ async function refreshOAuthToken(params: {
     }),
   });
   if (!res.ok) {
-    return { error: `http_${res.status}` };
+    return {
+      error: `http_${res.status}`,
+      transient: res.status >= 500 || res.status === 429,
+    };
   }
   return (await res.json()) as GitHubTokenExchangeResponse;
 }
@@ -398,8 +412,8 @@ async function handleDeviceProxy(request: Request, url: URL, env: WorkerEnv): Pr
   const target = DEVICE_ROUTES[url.pathname];
   if (!target) return jsonResponse({ error: 'Not found' }, 404);
 
-  // When production 1-click OAuth is configured, disable the Device Flow proxy endpoint
-  if (isOAuthConfigured(env)) {
+  // When production 1-click OAuth is configured or PAT/token auth is disabled, disable Device Flow
+  if (isOAuthConfigured(env) || isPatDisabled(env)) {
     return jsonResponse({ error: 'Device Flow is disabled on this host' }, 403);
   }
 
@@ -662,6 +676,7 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
     return jsonResponse({
       oauthEnabled: isOAuthConfigured(env),
       clientId,
+      patDisabled: isPatDisabled(env),
     });
   }
 
@@ -821,6 +836,17 @@ export async function handleRequest(request: Request, env: WorkerEnv): Promise<R
         });
         const nextSession = toStoredSession(refreshed, session.maxSessionExpiresAt);
         if (!nextSession) {
+          if (refreshed.transient) {
+            console.error(
+              JSON.stringify({
+                level: 'warn',
+                event: 'oauth_refresh_transient_failure',
+                error: refreshed.error ?? 'upstream_unavailable',
+              })
+            );
+            // Preserve the encrypted session cookie so the client can retry once GitHub recovers
+            return jsonResponse({ error: 'Token refresh temporarily unavailable' }, 502);
+          }
           console.error(
             JSON.stringify({
               level: 'warn',

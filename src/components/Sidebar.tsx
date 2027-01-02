@@ -29,7 +29,7 @@ import {
   WifiOff,
   Zap,
 } from 'lucide-react';
-import { getEffectiveToken, useAuthSession } from '../services/authSession';
+import { hasLocalSession, useAuthSession } from '../services/authSession';
 import { DEFAULT_GITHUB_APP_SLUG } from '../services/githubDeviceAuth';
 import type {
   AppSettings,
@@ -122,7 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   onLogOut,
 }) => {
   useAuthSession();
-  const isAuthenticated = Boolean(getEffectiveToken(settings.githubToken));
+  const isAuthenticated = hasLocalSession(settings);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const workspaceMenuRef = useRef<HTMLDivElement>(null);
   const [addRepoOpen, setAddRepoOpen] = useState(false);

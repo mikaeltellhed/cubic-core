@@ -4,10 +4,12 @@ import { updateSettings } from '../db/database';
 import {
   clearOAuthSessionOnly,
   getEffectiveToken,
+  hasLocalSession,
   prepareForAccountSwitch,
   signOutAll,
   startOAuthLogin,
   useAuthSession,
+  waitForAuthConfig,
 } from '../services/authSession';
 import { githubApi } from '../services/githubApi';
 import {
@@ -31,6 +33,7 @@ interface GitHubDeviceLoginCardProps {
 export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ settings, onSignedIn }) => {
   const auth = useAuthSession();
   const effectiveToken = getEffectiveToken(settings.githubToken);
+  const hasStoredSession = hasLocalSession(settings);
   const [clientId, setClientId] = useState(
     () => settings.githubClientId || DEFAULT_GITHUB_CLIENT_ID || ''
   );
@@ -77,6 +80,31 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
   }, []);
 
   const handleStartDeviceLogin = async () => {
+    if (auth.configStatus !== 'ready') {
+      setLoading(true);
+      const cfg = await waitForAuthConfig({ force: true });
+      if (cfg.oauthEnabled) {
+        startOAuthLogin();
+        return;
+      }
+      setLoading(false);
+      if (cfg.configStatus !== 'ready') {
+        setError('Could not reach the authentication server. Please try again.');
+        return;
+      }
+      if (cfg.patPolicyStatus !== 'allowed') {
+        setError(
+          'GitHub OAuth is not configured on this host, and Personal Access Tokens are disabled.'
+        );
+        return;
+      }
+    }
+    if (auth.patDisabled) {
+      setError(
+        'GitHub OAuth is not configured on this host, and Personal Access Tokens are disabled.'
+      );
+      return;
+    }
     const trimmedId = clientId.trim();
     if (!trimmedId) {
       setError('Enter your GitHub App Client ID first (e.g. Iv23li...).');
@@ -120,7 +148,9 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
       const rawMsg = err instanceof Error ? err.message : 'GitHub device sign-in failed';
       if (rawMsg.includes('device_flow_disabled')) {
         setError(
-          '1-click OAuth requires Cloudflare Worker secrets (which are not active on localhost Vite dev). Paste a Personal Access Token in the section right below to sign in locally.'
+          auth.patPolicyStatus !== 'allowed'
+            ? '1-click GitHub OAuth requires Cloudflare Worker secrets on this host.'
+            : '1-click OAuth requires Cloudflare Worker secrets (which are not active on localhost Vite dev). Paste a Personal Access Token in the section right below to sign in locally.'
         );
       } else {
         setError(rawMsg);
@@ -154,11 +184,13 @@ export const GitHubDeviceLoginCard: React.FC<GitHubDeviceLoginCardProps> = ({ se
           <Github className="w-4 h-4 text-[var(--text-primary)]" />
           <span className="text-[13px] font-semibold text-[var(--text-primary)]">Sign in with GitHub</span>
         </div>
-        {effectiveToken && settings.viewer && (
+        {hasStoredSession && (
           <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--success)]">
-              <UserAvatar user={settings.viewer} size={16} />@{settings.viewer.login}
-            </span>
+            {settings.viewer && (
+              <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--success)]">
+                <UserAvatar user={settings.viewer} size={16} />@{settings.viewer.login}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => void handleSignOut()}

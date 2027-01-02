@@ -64,13 +64,13 @@ const ShortcutsModal = lazy(() =>
 import { db, DEFAULT_SETTINGS, updateSettings } from './db/database';
 import {
   consumePostAuthPath,
+  getAuthSessionGeneration,
   hydrateOAuthSession,
   initAuthConfig,
-  prepareForAccountSwitch,
   setAuthError,
   signOutAll,
+  subscribeOAuthAuthenticated,
 } from './services/authSession';
-import { githubApi } from './services/githubApi';
 import { syncEngine } from './services/syncEngine';
 import type {
   DisplayOptions,
@@ -206,6 +206,14 @@ export function App() {
         .catch(() => {});
     }
 
+    // Resume outbox flush and sync whenever OAuth becomes authenticated (including
+    // delayed recovery after a transient startup /user or Worker outage).
+    const unsubOAuth = subscribeOAuthAuthenticated(() => {
+      syncEngine.notifyAuthChanged();
+      void syncEngine.flushMutations();
+      void syncEngine.syncAllRepos();
+    });
+
     // Hydrate in-memory OAuth access token from Worker HttpOnly cookie (never persisted to IndexedDB)
     void (async () => {
       // Apply initial URL org/repo context into persisted settings
@@ -215,22 +223,12 @@ export function App() {
         await updateSettings({ activeRepo: initialRoute.repoParam });
       }
 
+      const startAuthGen = getAuthSessionGeneration();
       const cfg = await initAuthConfig();
-      if (cfg.oauthEnabled || authStatus === 'ok') {
-        const res = await hydrateOAuthSession();
-        if (res.authenticated && res.accessToken) {
-          try {
-            const viewer = await githubApi.getViewer(res.accessToken);
-            await prepareForAccountSwitch(viewer.id);
-            // Enforce mutual exclusion: OAuth mode clears any stale persisted PAT
-            await updateSettings({ githubToken: '', viewer });
-          } catch {
-            // Viewer will refresh next time online
-          }
-          syncEngine.notifyAuthChanged();
-          void syncEngine.flushMutations();
-          void syncEngine.syncAllRepos();
-        }
+      // If the user explicitly signed out while config discovery was in flight,
+      // do not automatically re-hydrate their session on startup.
+      if (getAuthSessionGeneration() === startAuthGen && (cfg.oauthEnabled || authStatus === 'ok')) {
+        await hydrateOAuthSession();
       }
 
       // Resolve any initial issue, pull request, or project deep link after auth hydration completes
@@ -293,6 +291,7 @@ export function App() {
     });
     const stopBg = syncEngine.startBackgroundSync();
     return () => {
+      unsubOAuth();
       unsubSync();
       unsubRemap();
       unsubProjectRemap();

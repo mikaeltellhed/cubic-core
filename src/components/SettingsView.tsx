@@ -106,7 +106,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenShortcuts,
   onBack,
 }) => {
-  useAuthSession();
+  const auth = useAuthSession();
+  const patAllowed = auth.patPolicyStatus === 'allowed';
   const effectiveToken = getEffectiveToken(settings.githubToken);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   // Never pre-populate credential inputs from persisted state
@@ -205,6 +206,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     e.preventDefault();
     setError(null);
     setStatusMsg(null);
+    if (!patAllowed) {
+      setError(
+        auth.patDisabled
+          ? 'Personal Access Tokens are disabled on this instance. Please sign in with GitHub.'
+          : 'Could not verify whether Personal Access Tokens are enabled on this host. Please try again.'
+      );
+      return;
+    }
     setBusy(true);
     try {
       const cleaned = tokenInput.trim();
@@ -623,7 +632,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     GitHub Account & Repositories
                   </h2>
                   <p className="text-[12.5px] text-[var(--text-muted)]">
-                    Sign in with GitHub Device Flow, paste a personal access token, or load any public repository.
+                    {patAllowed
+                      ? auth.oauthEnabled
+                        ? 'Sign in with GitHub, paste a personal access token, or load any public repository.'
+                        : 'Sign in with GitHub Device Flow, paste a personal access token, or load any public repository.'
+                      : 'Sign in with GitHub OAuth or load any public repository.'}
                   </p>
                 </div>
 
@@ -635,54 +648,56 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   }}
                 />
 
-                <details
-                  open={isLocalhost && !effectiveToken}
-                  className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45"
-                >
-                  <summary className="px-4 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                    <span>Or connect with a Personal Access Token (PAT)</span>
-                  </summary>
-                  <form onSubmit={(e) => void handleSaveToken(e)} className="px-4 pb-4 pt-1 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <label htmlFor="settings-gh-pat" className="text-[12px] text-[var(--text-muted)]">
-                        Fine-grained or classic token
-                      </label>
-                      {settings.githubToken && settings.viewer && (
-                        <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--success)]">
-                          <UserAvatar user={settings.viewer} size={15} />@{settings.viewer.login}
+                {patAllowed && (
+                  <details
+                    open={isLocalhost && !effectiveToken}
+                    className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45"
+                  >
+                    <summary className="px-4 py-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                      <span>Or connect with a Personal Access Token (PAT)</span>
+                    </summary>
+                    <form onSubmit={(e) => void handleSaveToken(e)} className="px-4 pb-4 pt-1 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <label htmlFor="settings-gh-pat" className="text-[12px] text-[var(--text-muted)]">
+                          Fine-grained or classic token
+                        </label>
+                        {settings.githubToken && settings.viewer && (
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--success)]">
+                            <UserAvatar user={settings.viewer} size={15} />@{settings.viewer.login}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="settings-gh-pat"
+                          type="password"
+                          value={tokenInput}
+                          onChange={(e) => setTokenInput(e.target.value)}
+                          placeholder="ghp_... or github_pat_..."
+                          className="flex-1 h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="h-[32px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                          <span>Verify & Save</span>
+                        </button>
+                      </div>
+
+                      <p className="text-[11.5px] text-[var(--text-muted)] flex items-start gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)] shrink-0 mt-0.5" />
+                        <span>
+                          Stored only in your browser and sent directly to <code>api.github.com</code>. Fine-grained
+                          scopes: <strong>Issues (Read &amp; write)</strong> + <strong>Metadata (Read)</strong>.
                         </span>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <input
-                        id="settings-gh-pat"
-                        type="password"
-                        value={tokenInput}
-                        onChange={(e) => setTokenInput(e.target.value)}
-                        placeholder="ghp_... or github_pat_..."
-                        className="flex-1 h-[32px] px-2.5 rounded-[6px] bg-[var(--bg-input)] border border-[var(--border-default)] font-mono-tabular text-[12px] text-[var(--text-primary)] outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        className="h-[32px] px-3.5 rounded-[6px] bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                      >
-                        {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        <span>Verify & Save</span>
-                      </button>
-                    </div>
-
-                    <p className="text-[11.5px] text-[var(--text-muted)] flex items-start gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[var(--success)] shrink-0 mt-0.5" />
-                      <span>
-                        Stored only in your browser and sent directly to <code>api.github.com</code>. Fine-grained
-                        scopes: <strong>Issues (Read &amp; write)</strong> + <strong>Metadata (Read)</strong>.
-                      </span>
-                    </p>
-                  </form>
-                </details>
+                      </p>
+                    </form>
+                  </details>
+                )}
 
                 {/* Add Repo */}
                 <div className="p-4 rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 space-y-3">
@@ -859,6 +874,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 {/* Report Data Source Tokens (per-repo Fine-Grained PATs, local IndexedDB only) */}
+                {patAllowed && (
                 <div className="rounded-[9px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/55 overflow-hidden">
                   <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-3 flex-wrap">
                     <div className="space-y-0.5">
@@ -1172,6 +1188,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     )}
                   </div>
                 </div>
+                )}
               </>
             )}
 

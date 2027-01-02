@@ -14,6 +14,7 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
+import { useAuthSession } from '../services/authSession';
 import { syncEngine, type SyncRuntimeState } from '../services/syncEngine';
 import type {
   GitHubDiscussion,
@@ -228,6 +229,7 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
   offlineMode,
   isDemo,
 }) => {
+  const auth = useAuthSession();
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('smart');
   const [syncing, setSyncing] = useState(false);
@@ -623,8 +625,8 @@ export const ReportsListView: React.FC<ReportsListViewProps> = ({
               <p className="text-[var(--text-secondary)] leading-relaxed">
                 Cubic stores report definitions in <strong>GitHub Discussions</strong>. Grant{' '}
                 <strong>Discussions: Read-only</strong> (or <strong>Read &amp; write</strong> to
-                create/comment from Cubic) on your GitHub App installation or Personal Access Token,
-                then click Refresh.
+                create/comment from Cubic) on your GitHub App installation
+                {auth.patDisabled ? '' : ' or Personal Access Token'}, then click Refresh.
               </p>
               <div className="flex items-center gap-2 pt-1">
                 <a

@@ -6,6 +6,8 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { getWorkspaceEpoch } from '../../db/database';
+import { useAuthSession, waitForAuthConfig } from '../../services/authSession';
+import { DEFAULT_GITHUB_APP_SLUG } from '../../services/githubDeviceAuth';
 import { compileReport } from '../../services/reports/compiler';
 import {
   loadReportSources,
@@ -102,6 +104,8 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   onClickIssueRef,
   onEngineStatus,
 }) => {
+  const auth = useAuthSession();
+  const patAllowed = auth.patPolicyStatus === 'allowed';
   const compiled = useMemo(
     () => compileReport(markdown, repoFullName),
     [markdown, repoFullName]
@@ -705,6 +709,15 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
   };
 
   const handleSaveDataToken = async (repo: string) => {
+    if (!patAllowed) {
+      setTokenErrors((prev) => ({
+        ...prev,
+        [repo]: auth.patDisabled
+          ? 'Personal Access Tokens are disabled on this instance. Grant Contents: Read-only on the GitHub App installation instead.'
+          : 'Could not verify whether Personal Access Tokens are enabled on this host. Please click Retry.',
+      }));
+      return;
+    }
     const raw = (tokenInputs[repo] ?? '').trim();
     if (!raw) {
       setTokenErrors((prev) => ({
@@ -851,44 +864,89 @@ export const ReportRenderer: React.FC<ReportRendererProps> = ({
               </div>
               <div className="min-w-0 flex-1">
                 <h4 className="text-[13px] font-semibold text-[var(--text-primary)]">
-                  Connect private data repository:{' '}
+                  {!patAllowed
+                    ? 'Private data repository access required: '
+                    : 'Connect private data repository: '}
                   <code className="font-mono-tabular text-[12.5px]">{repo}</code>
                 </h4>
-                <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
-                  Cubic doesn&apos;t request source-code access for your main sign-in. To load{' '}
-                  <code className="font-mono-tabular">{items.map((x) => x.path).join(', ')}</code>,
-                  create a <strong>Fine-Grained PAT</strong> scoped only to{' '}
-                  <code className="font-mono-tabular">{repo}</code> with{' '}
-                  <strong>Contents: Read-only</strong>. It is stored locally in your browser.
-                </p>
-                <div className="mt-2.5 flex items-center gap-2 flex-wrap">
-                  <input
-                    type="password"
-                    value={tokenInputs[repo] ?? ''}
-                    onChange={(e) =>
-                      setTokenInputs((prev) => ({ ...prev, [repo]: e.target.value }))
-                    }
-                    placeholder="github_pat_..."
-                    className="h-[32px] flex-1 min-w-[220px] px-2.5 rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
-                  />
-                  <button
-                    type="button"
-                    disabled={saving}
-                    onClick={() => void handleSaveDataToken(repo)}
-                    className="h-[32px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer disabled:opacity-50"
-                  >
-                    {saving ? 'Verifying…' : 'Save & Load'}
-                  </button>
-                  <a
-                    href="https://github.com/settings/personal-access-tokens/new"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-[32px] px-2.5 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
-                  >
-                    <span>Create token on GitHub</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
+                {!patAllowed ? (
+                  <>
+                    <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                      {auth.patDisabled
+                        ? 'Personal Access Tokens are disabled on this instance.'
+                        : 'Authentication policy is currently unavailable on this host.'}{' '}
+                      To load{' '}
+                      <code className="font-mono-tabular">
+                        {items.map((x) => x.path).join(', ')}
+                      </code>
+                      , make sure your GitHub account has access to{' '}
+                      <code className="font-mono-tabular">{repo}</code> and that the GitHub App is
+                      installed on it with <strong>Contents: Read-only</strong> permission.
+                    </p>
+                    <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+                      <a
+                        href={`https://github.com/apps/${DEFAULT_GITHUB_APP_SLUG}/installations/new`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-[30px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium inline-flex items-center gap-1.5"
+                      >
+                        <span>Manage GitHub App access</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void waitForAuthConfig({ force: true }).finally(() =>
+                            setLocalReloadTick((t) => t + 1)
+                          )
+                        }
+                        className="h-[30px] px-3 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 leading-relaxed">
+                      Cubic doesn&apos;t request source-code access for your main sign-in. To load{' '}
+                      <code className="font-mono-tabular">
+                        {items.map((x) => x.path).join(', ')}
+                      </code>
+                      , create a <strong>Fine-Grained PAT</strong> scoped only to{' '}
+                      <code className="font-mono-tabular">{repo}</code> with{' '}
+                      <strong>Contents: Read-only</strong>. It is stored locally in your browser.
+                    </p>
+                    <div className="mt-2.5 flex items-center gap-2 flex-wrap">
+                      <input
+                        type="password"
+                        value={tokenInputs[repo] ?? ''}
+                        onChange={(e) =>
+                          setTokenInputs((prev) => ({ ...prev, [repo]: e.target.value }))
+                        }
+                        placeholder="github_pat_..."
+                        className="h-[32px] flex-1 min-w-[220px] px-2.5 rounded-md bg-[var(--bg-input)] border border-[var(--border-default)] text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                      />
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSaveDataToken(repo)}
+                        className="h-[32px] px-3 rounded-md bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-white text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {saving ? 'Verifying…' : 'Save & Load'}
+                      </button>
+                      <a
+                        href="https://github.com/settings/personal-access-tokens/new"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-[32px] px-2.5 rounded-md border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
+                      >
+                        <span>Create token on GitHub</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </>
+                )}
                 {repoTokenErr && (
                   <p className="mt-2 text-[12px] text-[var(--danger-fg)]">{repoTokenErr}</p>
                 )}
