@@ -41,7 +41,10 @@ import {
 } from 'lucide-react';
 import { renderMarkdownToHtml } from '../../utils/markdown';
 import { safeSetHTML } from '../../utils/sanitize';
-import { normalizeSparklinePoints } from '../../services/reports/chartHelpers';
+import {
+  computeBarSlotGeometry,
+  normalizeSparklinePoints,
+} from '../../services/reports/chartHelpers';
 import {
   evaluateTemplateString,
   parseTemplate,
@@ -332,6 +335,8 @@ export const ReportInlineSparkline: React.FC<{
   tone?: string | null;
   width?: number;
   height?: number;
+  maxBarWidth?: number;
+  slots?: number;
   valueField?: string;
   labelField?: string;
   toneField?: string;
@@ -344,6 +349,8 @@ export const ReportInlineSparkline: React.FC<{
   tone,
   width,
   height,
+  maxBarWidth,
+  slots,
   valueField = 'value',
   labelField = 'label',
   toneField = 'tone',
@@ -373,12 +380,12 @@ export const ReportInlineSparkline: React.FC<{
   );
 
   const valid = points.map((p) => p.value).filter((v): v is number => v !== null);
-  if (points.length === 0 || valid.length === 0) {
+  const hasPerPointTone = points.some((p) => p.tone !== null);
+  if (points.length === 0 || (valid.length === 0 && !hasPerPointTone)) {
     return <span className="text-[11px] text-[var(--text-faint)]">—</span>;
   }
 
   const safeRovingIdx = Math.max(0, Math.min(points.length - 1, rovingIdx));
-  const hasPerPointTone = points.some((p) => p.tone !== null);
   const fmtVal = (v: number | null) =>
     v === null ? nullLabel : formatReportValue(v, format ?? 'number');
 
@@ -389,26 +396,30 @@ export const ReportInlineSparkline: React.FC<{
   const plotH = Math.max(6, svgHeight - padY * 2);
 
   // Line geometry
-  const lineMin = Math.min(...valid);
-  const lineMax = Math.max(...valid);
+  const lineMin = valid.length > 0 ? Math.min(...valid) : 0;
+  const lineMax = valid.length > 0 ? Math.max(...valid) : 1;
   const lineSpan = lineMax - lineMin || 1;
   const stepX = points.length > 1 ? plotW / (points.length - 1) : 0;
 
-  // Bar geometry (anchored at zero; all-zero series sits on the bottom baseline)
-  const barMin = Math.min(0, ...valid);
-  const barMax = Math.max(0, ...valid);
+  // Bar geometry (anchored at zero; all-zero / all-null series sits on the bottom baseline)
+  const barMin = valid.length > 0 ? Math.min(0, ...valid) : 0;
+  const barMax = valid.length > 0 ? Math.max(0, ...valid) : 0;
   const barSpan = barMax - barMin || 1;
   const baselineY = barMax === barMin ? svgHeight - padY : padY + (barMax / barSpan) * plotH;
-  const slotW = plotW / Math.max(1, points.length);
-  const barGap = slotW > 6 ? 2 : slotW > 3 ? 1 : 0.5;
-  const barW = Math.max(1.5, slotW - barGap);
-  const barRx = barW >= 4 ? 1.5 : 0.5;
+  const barGeom = computeBarSlotGeometry({
+    pointCount: points.length,
+    svgWidth,
+    padX,
+    maxBarWidth,
+    slots,
+  });
+  const { slotW, barW, barRx, originX, totalUsedW } = barGeom;
 
   const coords = points.map((pt, i) => {
     const resolvedTone = pt.tone ? normalizeSemanticTone(pt.tone) : baseTone;
     const color = TONE_BAR_COLOR[resolvedTone];
     if (isBar) {
-      const slotX = padX + i * slotW;
+      const slotX = originX + i * slotW;
       const x = slotX + (slotW - barW) / 2;
       const cx = x + barW / 2;
       let y: number | null = null;
@@ -531,19 +542,23 @@ export const ReportInlineSparkline: React.FC<{
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * svgWidth;
-          let idx = 0;
           if (isBar) {
-            idx = Math.max(
+            if (relX < originX || relX > originX + totalUsedW) {
+              if (focusedIdx === null) hideTooltip();
+              return;
+            }
+            const idx = Math.max(
               0,
-              Math.min(points.length - 1, Math.floor((relX - padX) / Math.max(0.001, slotW)))
+              Math.min(points.length - 1, Math.floor((relX - originX) / Math.max(0.001, slotW)))
             );
+            updateTooltip(idx);
           } else {
-            idx =
+            const idx =
               points.length <= 1
                 ? 0
                 : Math.max(0, Math.min(points.length - 1, Math.round((relX - padX) / Math.max(0.001, stepX))));
+            updateTooltip(idx);
           }
-          updateTooltip(idx);
         }}
         onMouseLeave={() => {
           if (focusedIdx === null) hideTooltip();
@@ -582,14 +597,16 @@ export const ReportInlineSparkline: React.FC<{
                     />
                   ) : (
                     <>
+                      {/* Preserve explicit datum tone on missing-value runs so aborted failures stay visible */}
                       <rect
                         x={c.x}
-                        y={baselineY - 1.5}
+                        y={baselineY - (c.tone ? 3.5 : 1.5)}
                         width={barW}
-                        height={1.5}
-                        rx={0.5}
-                        fill="var(--border-default)"
-                        opacity={isHighlighted ? 1 : 0.7}
+                        height={c.tone ? 3.5 : 1.5}
+                        rx={c.tone ? barRx : 0.5}
+                        fill={c.tone ? c.color : 'var(--border-default)'}
+                        opacity={c.tone ? barOpacity : isHighlighted ? 1 : 0.7}
+                        className="transition-opacity duration-100 motion-reduce:transition-none"
                       />
                       {isFocused && (
                         <rect
@@ -624,8 +641,21 @@ export const ReportInlineSparkline: React.FC<{
             ))}
             {hasPerPointTone
               ? coords.map((c, idx) => {
-                  if (c.y === null) return null;
                   const isHighlighted = activeIdx === idx || focusedIdx === idx;
+                  if (c.y === null) {
+                    if (!c.tone) return null;
+                    return (
+                      <circle
+                        key={`pt-${idx}`}
+                        cx={c.cx}
+                        cy={svgHeight - padY - 1.5}
+                        r={isHighlighted ? 2.8 : 2.1}
+                        fill="var(--bg-canvas)"
+                        stroke={c.color}
+                        strokeWidth={1.5}
+                      />
+                    );
+                  }
                   const isAccentPoint = c.tone !== null && c.resolvedTone !== baseTone;
                   return (
                     <circle
@@ -765,7 +795,7 @@ export const ReportInlineSparkline: React.FC<{
             }}
             className="pointer-events-none z-[140] px-2 py-1 rounded-md border border-[var(--border-popover)] bg-[var(--bg-elevated)] shadow-[var(--shadow-popover)] text-[11.5px] whitespace-nowrap flex items-center gap-1.5"
           >
-            {(hasPerPointTone || hovered.tone !== null) && hovered.value !== null && (
+            {(hovered.tone !== null || (hasPerPointTone && hovered.value !== null)) && (
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: hovered.color }}

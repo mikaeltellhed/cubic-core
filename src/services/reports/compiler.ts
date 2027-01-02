@@ -2114,7 +2114,7 @@ function compileNode(
         [
           'id', 'when', 'active', 'width', 'grow',
           'type', 'fromJson', 'query', 'match', 'valueField', 'labelField', 'toneField',
-          'format', 'tone', 'nullLabel', 'height', 'onClick',
+          'format', 'tone', 'nullLabel', 'height', 'maxBarWidth', 'slots', 'onClick',
         ],
         nodePath,
         line
@@ -2199,6 +2199,45 @@ function compileNode(
         }
       }
 
+      let maxBarWidth: number | undefined;
+      if (obj.maxBarWidth !== undefined) {
+        if (typeof obj.maxBarWidth === 'number' && Number.isFinite(obj.maxBarWidth)) {
+          if (obj.maxBarWidth < 2 || obj.maxBarWidth > 64) {
+            addDiag(ctx, {
+              severity: ctx.strict ? 'error' : 'warning',
+              code: 'INVALID_MAX_BAR_WIDTH',
+              line,
+              path: `${nodePath}.maxBarWidth`,
+              message: `Sparkline "maxBarWidth" (${obj.maxBarWidth}) must be between 2 and 64 px.`,
+            });
+          }
+          maxBarWidth = Math.max(2, Math.min(64, obj.maxBarWidth));
+        } else {
+          addDiag(ctx, {
+            severity: ctx.strict ? 'error' : 'warning',
+            code: 'INVALID_MAX_BAR_WIDTH',
+            line,
+            path: `${nodePath}.maxBarWidth`,
+            message: `Sparkline "maxBarWidth" must be a finite number (2..64 px).`,
+          });
+        }
+      }
+
+      let slots: number | undefined;
+      if (obj.slots !== undefined) {
+        if (typeof obj.slots === 'number' && Number.isInteger(obj.slots) && obj.slots >= 1 && obj.slots <= 500) {
+          slots = obj.slots;
+        } else {
+          addDiag(ctx, {
+            severity: ctx.strict ? 'error' : 'warning',
+            code: 'INVALID_SLOTS',
+            line,
+            path: `${nodePath}.slots`,
+            message: `Sparkline "slots" must be an integer between 1 and 500.`,
+          });
+        }
+      }
+
       const clickAliases = new Set(rowAliases);
       clickAliases.add('row');
       return {
@@ -2215,6 +2254,8 @@ function compileNode(
         tone: compileTemplateField(ctx, obj.tone, `${nodePath}.tone`, rowAliases, activeOverlayBind, line),
         nullLabel: typeof obj.nullLabel === 'string' ? obj.nullLabel : undefined,
         height,
+        maxBarWidth,
+        slots,
         onClick: compileActions(ctx, obj.onClick, `${nodePath}.onClick`, clickAliases, activeOverlayBind, line),
       };
     }

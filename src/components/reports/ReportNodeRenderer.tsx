@@ -1254,6 +1254,8 @@ export const ReportNodeRenderer: React.FC<{
           tone={tone}
           width={typeof node.width === 'number' ? node.width : undefined}
           height={node.height}
+          maxBarWidth={node.maxBarWidth}
+          slots={node.slots}
           valueField={node.valueField}
           labelField={node.labelField}
           toneField={node.toneField}

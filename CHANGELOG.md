@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Interactive Reports Compact Bars, Per-Point Sparklines, Dynamic Text Tone & Row Expansion**:
-  - Extended `sparkline` with `type: line | bar` (default `30px` height for bars, zero axes/legends/titles), `fromJson` object arrays or `query` + `match:` (`valueField`, `labelField`, `toneField`), per-point/bar semantic tones, dialog-aware hover/focus tooltips, roving-tabindex keyboard navigation, and `onClick` (testable headlessly via `pnpm report:check --click <id>[<idx>]`).
+  - Extended `sparkline` with `type: line | bar` (default `30px` height and `12px` `maxBarWidth`, optional `slots`, right-aligned so latest runs line up across rows, zero axes/legends/titles), `fromJson` object arrays or `query` + `match:` (`valueField`, `labelField`, `toneField`), per-point/bar semantic tones (preserved on `null` runs), dialog-aware hover/focus tooltips, roving-tabindex keyboard navigation, and `onClick` (testable headlessly via `pnpm report:check --click <id>[<idx>]`).
   - Allowed dynamic template expressions on `text.tone` (e.g. `tone: "{{row.tone}}"`) while keeping strict validation on static literals.
   - Added inline `expand:` support on `repeat` rows with a built-in leading chevron toggle, click-row-to-expand, lazy panel mounting, and keyboard/ARIA support.
 

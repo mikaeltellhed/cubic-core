@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { compileReport } from './compiler';
 import {
   computeBarBandDomain,
+  computeBarSlotGeometry,
+  DEFAULT_MAX_BAR_WIDTH,
   MAX_SPARKLINE_POINTS,
   normalizeSparklinePoints,
 } from './chartHelpers';
@@ -755,6 +757,8 @@ item:
           format: duration_s
           width: 120
           height: 30
+          maxBarWidth: 10
+          slots: 8
           onClick:
             set: { selected_run: row.run_id }
       - sparkline:
@@ -843,6 +847,8 @@ children:
     expect(sparkSchema.props).toHaveProperty('labelField');
     expect(sparkSchema.props).toHaveProperty('toneField');
     expect(sparkSchema.props).toHaveProperty('height');
+    expect(sparkSchema.props).toHaveProperty('maxBarWidth');
+    expect(sparkSchema.props).toHaveProperty('slots');
     expect(sparkSchema.props).toHaveProperty('onClick');
     const repeatSchema = getReportSchemaDoc('repeat') as { props: Record<string, unknown> };
     expect(repeatSchema.props).toHaveProperty('expand');
@@ -907,7 +913,7 @@ stack:
     - text: { value: "oops", tone: neon }
     - sparkline: { fromJson: queries.q.first.arr, query: q }
     - sparkline: { fromJson: queries.q.first.arr, match: { a: 1 } }
-    - sparkline: { type: pie, fromJson: queries.q.first.arr, height: 900 }
+    - sparkline: { type: pie, fromJson: queries.q.first.arr, height: 900, maxBarWidth: 200, slots: 0 }
     - sparkline: { type: bar, query: q }
     - sparkline: { type: bar, query: q, valueField: missing_val, labelField: missing_lbl, toneField: missing_tone, onClick: { set: { run: row.missing_id } } }
     - repeat:
@@ -923,6 +929,8 @@ stack:
     expect(bad.errors.some((e) => e.code === 'INVALID_MATCH_WITH_FROM_JSON')).toBe(true);
     expect(bad.errors.some((e) => e.code === 'INVALID_ENUM_VALUE' && e.block.endsWith('.type'))).toBe(true);
     expect(bad.errors.some((e) => e.code === 'INVALID_HEIGHT')).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_MAX_BAR_WIDTH')).toBe(true);
+    expect(bad.errors.some((e) => e.code === 'INVALID_SLOTS')).toBe(true);
     // H4: default `value` column is verified when valueField is omitted
     expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('value (default)'))).toBe(true);
     expect(bad.errors.some((e) => e.code === 'UNKNOWN_COLUMN' && e.message.includes('missing_val'))).toBe(true);
@@ -977,5 +985,31 @@ stack:
     const capped = normalizeSparklinePoints(Array.from({ length: MAX_SPARKLINE_POINTS + 25 }, (_, i) => i));
     expect(capped.truncated).toBe(true);
     expect(capped.points).toHaveLength(MAX_SPARKLINE_POINTS);
+
+    // Compact bar slot geometry: default 12px maxBarWidth cap + right alignment + fixed slots
+    const singleRun = computeBarSlotGeometry({ pointCount: 1, svgWidth: 200 });
+    expect(singleRun.barW).toBe(DEFAULT_MAX_BAR_WIDTH);
+    expect(singleRun.originX).toBeGreaterThan(180); // right-aligned, not a 200px block
+
+    const fourRuns = computeBarSlotGeometry({ pointCount: 4, svgWidth: 200 });
+    const tenRuns = computeBarSlotGeometry({ pointCount: 10, svgWidth: 200 });
+    expect(fourRuns.barW).toBe(DEFAULT_MAX_BAR_WIDTH);
+    expect(tenRuns.barW).toBe(DEFAULT_MAX_BAR_WIDTH);
+    // Right edge of latest bar aligns identically across 1, 4, and 10 runs
+    expect(singleRun.originX + singleRun.totalUsedW).toBeCloseTo(199);
+    expect(fourRuns.originX + fourRuns.totalUsedW).toBeCloseTo(199);
+    expect(tenRuns.originX + tenRuns.totalUsedW).toBeCloseTo(199);
+
+    // Explicit `slots: 10` gives identical bar width for 4-run and 10-run cases
+    const slots4 = computeBarSlotGeometry({ pointCount: 4, svgWidth: 160, slots: 10 });
+    const slots10 = computeBarSlotGeometry({ pointCount: 10, svgWidth: 160, slots: 10 });
+    expect(slots4.barW).toBeCloseTo(slots10.barW);
+    expect(slots4.slotW).toBeCloseTo(slots10.slotW);
+    expect(slots4.originX).toBeGreaterThan(slots10.originX);
+    expect(slots4.originX + slots4.totalUsedW).toBeCloseTo(slots10.originX + slots10.totalUsedW);
+
+    // Explicit `maxBarWidth` caps below the default
+    const thin = computeBarSlotGeometry({ pointCount: 4, svgWidth: 140, maxBarWidth: 6 });
+    expect(thin.barW).toBe(6);
   });
 });

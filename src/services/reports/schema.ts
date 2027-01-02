@@ -320,6 +320,8 @@ export interface SparklineNode extends ReportNodeBase {
   tone?: ParsedTemplate;
   nullLabel?: string;
   height?: number;
+  maxBarWidth?: number;
+  slots?: number;
   onClick?: StateAction[];
 }
 
@@ -706,6 +708,8 @@ const SCHEMA_NODES_SPEC: Record<string, Record<string, unknown>> = {
       nullLabel: { type: 'string', default: 'No run' },
       width: { type: 'number (px)', default: '104 (line) | 120 (bar)' },
       height: { type: 'integer (px)', default: '22 (line) | 30 (bar)', range: '16..120' },
+      maxBarWidth: { type: 'number (px)', default: '12 (when `slots` is unset)', range: '2..64', note: 'Caps bar width on `type: bar` so sparse rows stay uniform and right-aligned.' },
+      slots: { type: 'integer', range: '1..500', note: 'Fixed minimum bar slots on `type: bar` (filled from the right so latest runs align across rows).' },
       onClick: 'StateAction | StateAction[] (`row` is shadowed by the clicked datum object; use `as:` on enclosing `repeat` to also read the repeat row)',
       when: 'expression',
       id: 'string',
